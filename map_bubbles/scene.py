@@ -44,15 +44,15 @@ SCENE_BG = QColor(28, 40, 55, 230)
 
 # Ripple tick / interaction
 RIPPLE_FPS_MS = 33          # ~30 fps
-IDLE_DROP_MIN_MS = 2800
-IDLE_DROP_MAX_MS = 5200
-MOVE_DRIP_MIN_DIST = 6.0    # view pixels between path drips
+IDLE_DROP_MIN_MS = 5000
+IDLE_DROP_MAX_MS = 10000
+MOVE_DRIP_MIN_DIST = 20.0   # view pixels between path drips
 MOVE_DRIP_RADIUS = 1.6
-MOVE_DRIP_STRENGTH = 90.0
+MOVE_DRIP_STRENGTH = 40.0
 CLICK_RADIUS = 4.0
-CLICK_STRENGTH = 320.0
-IDLE_RADIUS = 3.2
-IDLE_STRENGTH = 240.0
+CLICK_STRENGTH = 200.0
+IDLE_RADIUS = 1.6
+IDLE_STRENGTH = 100.0
 
 
 class EdgeItem(QGraphicsLineItem):
