@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import sys
 
-from desktop_pet import bridge_section
+from desktop_pet import bridge_chainage_offset, bridge_section
 
 
 def main() -> int:
@@ -63,11 +63,33 @@ def main() -> int:
     # Sign of the fall does not change the reported magnitudes.
     check("negative crossfall", bridge_section(3, 2, -5) == (0.261, 2.989, 0.087, 3.076))
 
+    # Longitudinal fall: same t·sin θ, and it does not change the four crossfall results.
+    chainage = bridge_chainage_offset(3, 5)
+    check("chainage 3 m / 5°", chainage == 0.261, repr(chainage))
+    check(
+        "chainage matches O/S at the same angle",
+        chainage == os_m,
+        repr((chainage, os_m)),
+    )
+    check(
+        "crossfall four unchanged beside a different longitudinal fall",
+        bridge_section(3, 2, 5) == (0.261, 2.989, 0.087, 3.076)
+        and bridge_chainage_offset(3, 0) == 0.0
+        and bridge_chainage_offset(3, 10) == round(3 * math.sin(math.radians(10)), 3),
+    )
+    check("negative longitudinal fall", bridge_chainage_offset(3, -5) == 0.261)
+
     try:
         bridge_section(0, 2, 5)
         check("zero thickness rejected", False)
     except ValueError:
         check("zero thickness rejected", True)
+
+    try:
+        bridge_chainage_offset(3, 90)
+        check("90° longitudinal fall rejected", False)
+    except ValueError:
+        check("90° longitudinal fall rejected", True)
 
     if failures:
         print(f"{len(failures)} failed", file=sys.stderr)
