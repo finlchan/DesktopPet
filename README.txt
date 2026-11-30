@@ -34,7 +34,8 @@ Features
 7. Calculations — Level calc, Slope calc, Free station (resection IMPORT +
    pair Prelim/Mirror/Reject/Use mirror; BS4 left blank for manual entry),
    Alignment(1) (point-list interpolate + 大量運算 batch), Alignment(2)
-   (OSCH design densify, interval, OSCH2_AOut Excel with LEVEL columns).
+   (OSCH design densify, interval, OSCH2_AOut Excel with LEVEL columns),
+   Bridge (deck soffit O/S and level differences).
 8. Pomodoro — Now / Target / Countdown, duration presets and End-at mode.
 9. Translate — auto-detect source; EN / 繁中 / 简中 / 日本語 / 한국어 /
    Français / Deutsch / Español (public web endpoint; no API key).

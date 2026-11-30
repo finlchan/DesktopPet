@@ -1960,6 +1960,53 @@ def level_at_target(high_level, low_level, full_length, target_distance):
     return high_level - (high_level - low_level) * (target_distance / full_length)
 
 
+def _round_metres(value):
+    """Three decimal places, with 0 staying non-negative."""
+    rounded = round(float(value), 3)
+    if rounded == 0:
+        return 0.0
+    return rounded
+
+
+def bridge_section(thickness_m, soffit_width_m, crossfall):
+    """
+    Bridge deck cross-section.
+
+    The carriageway fall θ is the Crossfall entry in degrees. The section
+    sketch labels this "FALL 5%" and draws the carriageway at 5.00°; the
+    worked example (3 m, 2 m, 5) is sin/cos of 5°, not of a 5% grade.
+
+    Deck thickness t is the perpendicular from road centre on the carriageway
+    to the soffit centre, so it leans by θ:
+
+        O/S = t · sin θ
+        路中與 deck底中 level差 = t · cos θ
+        O/S² + (路中與 deck底中 level差)² = t²
+
+    The soffit is parallel to the carriageway, width b, centred on that foot.
+    The downhill end is an extra (b/2) · sin θ below the soffit centre
+    (the example has b/2 = 1, so this equals O/S / t).
+
+        deck底最底位 = (b/2) · sin θ
+        路中與 deck底最底位 = the two level differences added
+
+    Returns (os, centre_diff, lowest, total), each in metres to 3 d.p.
+    `total` is the sum of the rounded level differences.
+    """
+    if thickness_m <= 0:
+        raise ValueError("deck厚 must be greater than 0")
+    if soffit_width_m < 0:
+        raise ValueError("deck底闊 must not be negative")
+    if abs(crossfall) >= 90:
+        raise ValueError("Crossfall must be within ±90°")
+    theta = math.radians(abs(crossfall))
+    os_m = _round_metres(thickness_m * math.sin(theta))
+    centre = _round_metres(thickness_m * math.cos(theta))
+    lowest = _round_metres((soffit_width_m / 2.0) * math.sin(theta))
+    total = _round_metres(centre + lowest)
+    return os_m, centre, lowest, total
+
+
 # ---------------------------------------------------------------------------
 # Alignment(1) — chainage ↔ E/N/level along an imported alignment polyline
 # ---------------------------------------------------------------------------
@@ -6842,11 +6889,68 @@ class TextRecordsSubMenu(PopupPanel):
         self.hide()
 
 
+class BridgeCalcDialog(FramelessCalcDialog):
+    """Bridge — deck soffit offset and level differences from the section."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Bridge")
+        self.setMinimumSize(520, 280)
+        self.resize(560, 320)
+        root = install_ornate_calc_frame(self)
+        root.setSpacing(6)
+
+        root.addWidget(make_draggable_title(self, "Bridge"))
+
+        cluster, fields = build_calc_action_cluster(
+            [
+                ("deck厚 (m)", 3.0, 3, 96),
+                ("deck底闊 (m)", 2.0, 3, 96),
+                ("Crossfall (%)", 5.0, 3, 96),
+            ],
+            "計算",
+            self._calculate,
+        )
+        self.thickness, self.soffit_width, self.crossfall = fields
+        root.addWidget(cluster, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self.result = QLabel("結果會顯示在這裡")
+        self.result.setObjectName("calcResult")
+        self.result.setWordWrap(True)
+        root.addWidget(self.result)
+        root.addStretch()
+
+        close_row = QHBoxLayout()
+        close_row.addStretch()
+        close_btn = QPushButton("關閉")
+        close_btn.clicked.connect(self.accept)
+        close_row.addWidget(close_btn)
+        root.addLayout(close_row)
+        self._calculate()
+
+    def _calculate(self):
+        try:
+            os_m, centre, lowest, total = bridge_section(
+                self.thickness.value(),
+                self.soffit_width.value(),
+                self.crossfall.value(),
+            )
+            self.result.setText(
+                f"◆ 向外圈 O/S: {os_m:.3f} m\n"
+                f"◆ 路中與 deck底中 level差: {centre:.3f} m\n"
+                f"◆ deck底最底位 level: {lowest:.3f} m\n"
+                f"◆ 路中與 deck底最底位 level差: "
+                f"{centre:.3f}+{lowest:.3f} = {total:.3f} m"
+            )
+        except ValueError as exc:
+            self.result.setText(f"輸入錯誤: {exc}")
+
+
 # ---------------------------------------------------------------------------
 # Calculations submenu (third level under Mini programs)
 # ---------------------------------------------------------------------------
 class OperationsSubMenu(PopupPanel):
-    """Third-level menu: Level / Slope / Free station / Alignment(1)/(2)."""
+    """Third-level menu: Level / Slope / Free station / Alignment(1)/(2) / Bridge."""
 
     def __init__(self, config_manager=None):
         super().__init__()
@@ -6856,6 +6960,7 @@ class OperationsSubMenu(PopupPanel):
         self._free_station_dialog = None
         self._alignment_dialog = None
         self._alignment2_dialog = None
+        self._bridge_dialog = None
         self.build_ui()
 
     def build_ui(self):
@@ -6904,6 +7009,12 @@ class OperationsSubMenu(PopupPanel):
         btn_alignment2.setStyleSheet(menu_button_style("#3a6e6a"))
         btn_alignment2.clicked.connect(self.open_alignment2)
         layout.addWidget(btn_alignment2)
+
+        # Steel-blue tile; dialog chrome is the shared gilt frame.
+        btn_bridge = QPushButton("Bridge")
+        btn_bridge.setStyleSheet(menu_button_style("#2a5f7a"))
+        btn_bridge.clicked.connect(self.open_bridge)
+        layout.addWidget(btn_bridge)
 
         self.setStyleSheet(MENU_STYLE + """
             OperationsSubMenu { background-color: transparent; }
@@ -6968,6 +7079,15 @@ class OperationsSubMenu(PopupPanel):
         self._alignment2_dialog.activateWindow()
         QTimer.singleShot(200, self._release_suppress)
 
+    def open_bridge(self):
+        self._suppress_hide = True
+        if self._bridge_dialog is None:
+            self._bridge_dialog = BridgeCalcDialog(None)
+        self._bridge_dialog.show()
+        self._bridge_dialog.raise_()
+        self._bridge_dialog.activateWindow()
+        QTimer.singleShot(200, self._release_suppress)
+
     def _release_suppress(self):
         self._suppress_hide = False
 
@@ -6983,6 +7103,7 @@ class OperationsSubMenu(PopupPanel):
                 FreeStationDialog,
                 AlignmentCalcDialog,
                 Alignment2CalcDialog,
+                BridgeCalcDialog,
             ),
         ):
             return
@@ -6995,6 +7116,8 @@ class OperationsSubMenu(PopupPanel):
         if self._alignment_dialog is not None and self._alignment_dialog.isVisible():
             return
         if self._alignment2_dialog is not None and self._alignment2_dialog.isVisible():
+            return
+        if self._bridge_dialog is not None and self._bridge_dialog.isVisible():
             return
         self.hide()
 
@@ -7615,6 +7738,7 @@ class MiniProgramsSubMenu(PopupPanel):
                 FreeStationDialog,
                 AlignmentCalcDialog,
                 Alignment2CalcDialog,
+                BridgeCalcDialog,
                 PomodoroDialog,
                 TranslateDialog,
                 _HakoniwaIslandDialog,
@@ -8460,6 +8584,7 @@ class PetMenu(PopupPanel):
                 FreeStationDialog,
                 AlignmentCalcDialog,
                 Alignment2CalcDialog,
+                BridgeCalcDialog,
                 PomodoroDialog,
                 TranslateDialog,
                 _HakoniwaIslandDialog,
