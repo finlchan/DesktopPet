@@ -1972,7 +1972,7 @@ def bridge_section(thickness_m, soffit_width_m, crossfall):
     """
     Bridge deck cross-section.
 
-    The carriageway fall θ is the Crossfall entry in degrees. The section
+    The carriageway fall θ is the Crossfall (°) entry in degrees. The section
     sketch labels this "FALL 5%" and draws the carriageway at 5.00°; the
     worked example (3 m, 2 m, 5) is sin/cos of 5°, not of a 5% grade.
 
@@ -2005,6 +2005,23 @@ def bridge_section(thickness_m, soffit_width_m, crossfall):
     lowest = _round_metres((soffit_width_m / 2.0) * math.sin(theta))
     total = _round_metres(centre + lowest)
     return os_m, centre, lowest, total
+
+
+def bridge_chainage_offset(thickness_m, longitudinal_fall):
+    """
+    Chainage offset along the road from deck thickness and longitudinal fall.
+
+    Same method as the crossfall O/S: θ is the Longitudinal fall (°) entry
+    in degrees, t is deck厚, and the offset is t · sin θ, rounded to 3 d.p.
+    The sign of the fall does not change the reported magnitude. This offset
+    does not enter the four crossfall section results.
+    """
+    if thickness_m <= 0:
+        raise ValueError("deck厚 must be greater than 0")
+    if abs(longitudinal_fall) >= 90:
+        raise ValueError("Longitudinal fall must be within ±90°")
+    theta = math.radians(abs(longitudinal_fall))
+    return _round_metres(thickness_m * math.sin(theta))
 
 
 # ---------------------------------------------------------------------------
@@ -6890,28 +6907,33 @@ class TextRecordsSubMenu(PopupPanel):
 
 
 class BridgeCalcDialog(FramelessCalcDialog):
-    """Bridge — deck soffit offset and level differences from the section."""
+    """Bridge — pier location: soffit offset, chainage, and level differences."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Bridge")
-        self.setMinimumSize(520, 280)
-        self.resize(560, 320)
+        self.setMinimumSize(560, 320)
+        self.resize(600, 350)
         root = install_ornate_calc_frame(self)
         root.setSpacing(6)
 
         root.addWidget(make_draggable_title(self, "Bridge"))
 
+        pier = QLabel("1.PIER LOCATION")
+        pier.setObjectName("calcSectionTitle")
+        root.addWidget(pier, 0, Qt.AlignmentFlag.AlignLeft)
+
         cluster, fields = build_calc_action_cluster(
             [
                 ("deck厚 (m)", 3.0, 3, 96),
                 ("deck底闊 (m)", 2.0, 3, 96),
-                ("Crossfall (%)", 5.0, 3, 96),
+                ("Crossfall (°)", 5.0, 3, 96),
+                ("Longitudinal fall (°)", 5.0, 3, 96),
             ],
             "計算",
             self._calculate,
         )
-        self.thickness, self.soffit_width, self.crossfall = fields
+        self.thickness, self.soffit_width, self.crossfall, self.longitudinal = fields
         root.addWidget(cluster, 0, Qt.AlignmentFlag.AlignLeft)
 
         self.result = QLabel("結果會顯示在這裡")
@@ -6935,8 +6957,13 @@ class BridgeCalcDialog(FramelessCalcDialog):
                 self.soffit_width.value(),
                 self.crossfall.value(),
             )
+            chainage = bridge_chainage_offset(
+                self.thickness.value(),
+                self.longitudinal.value(),
+            )
             self.result.setText(
                 f"◆ 向外圈 O/S: {os_m:.3f} m\n"
+                f"◆ 向 chainage: {chainage:.3f} m\n"
                 f"◆ 路中與 deck底中 level差: {centre:.3f} m\n"
                 f"◆ deck底最底位 level: {lowest:.3f} m\n"
                 f"◆ 路中與 deck底最底位 level差: "
