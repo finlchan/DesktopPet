@@ -1979,24 +1979,24 @@ def bridge_section(thickness_m, soffit_width_m, crossfall):
     Deck thickness t is the perpendicular from road centre on the carriageway
     to the soffit centre, so it leans by θ:
 
-        O/S = t · sin θ
-        路中與 deck底中 level差 = t · cos θ
-        O/S² + (路中與 deck底中 level差)² = t²
+        Outward O/S = t · sin θ
+        Road CL to soffit CL = t · cos θ
+        (Outward O/S)² + (Road CL to soffit CL)² = t²
 
     The soffit is parallel to the carriageway, width b, centred on that foot.
     The downhill end is an extra (b/2) · sin θ below the soffit centre
-    (the example has b/2 = 1, so this equals O/S / t).
+    (the example has b/2 = 1, so this equals Outward O/S / t).
 
-        deck底最底位 = (b/2) · sin θ
-        路中與 deck底最底位 = the two level differences added
+        Lowest soffit below CL = (b/2) · sin θ
+        Road CL to lowest soffit = the two level differences added
 
     Returns (os, centre_diff, lowest, total), each in metres to 3 d.p.
     `total` is the sum of the rounded level differences.
     """
     if thickness_m <= 0:
-        raise ValueError("deck厚 must be greater than 0")
+        raise ValueError("Deck thickness must be greater than 0")
     if soffit_width_m < 0:
-        raise ValueError("deck底闊 must not be negative")
+        raise ValueError("Deck soffit width must not be negative")
     if abs(crossfall) >= 90:
         raise ValueError("Crossfall must be within ±90°")
     theta = math.radians(abs(crossfall))
@@ -2012,12 +2012,12 @@ def bridge_chainage_offset(thickness_m, longitudinal_fall):
     Chainage offset along the road from deck thickness and longitudinal fall.
 
     Same method as the crossfall O/S: θ is the Longitudinal fall (°) entry
-    in degrees, t is deck厚, and the offset is t · sin θ, rounded to 3 d.p.
-    The sign of the fall does not change the reported magnitude. This offset
-    does not enter the four crossfall section results.
+    in degrees, t is deck thickness, and the offset is t · sin θ, rounded
+    to 3 d.p. The sign of the fall does not change the reported magnitude.
+    This offset does not enter the four crossfall section results.
     """
     if thickness_m <= 0:
-        raise ValueError("deck厚 must be greater than 0")
+        raise ValueError("Deck thickness must be greater than 0")
     if abs(longitudinal_fall) >= 90:
         raise ValueError("Longitudinal fall must be within ±90°")
     theta = math.radians(abs(longitudinal_fall))
@@ -4936,8 +4936,8 @@ class Alignment2CalcDialog(FramelessCalcDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Alignment(2)")
-        self.setMinimumSize(580, 500)
-        self.resize(640, 540)
+        self.setMinimumSize(640, 560)
+        self.resize(680, 640)
         self._points = []  # densified (ch, E, N, Lv); session-only
         self._aout = []  # densified AOut rows; session-only
         self._horiz = []
@@ -5171,11 +5171,24 @@ class Alignment2CalcDialog(FramelessCalcDialog):
                 f"◆ Northing: {des['northing']:.3f}",
                 f"◆ Level: {des['level']:.4f}",
             ]
+            grade = a2.vertical_grade_at(self._verts, self.ch_in.value())
+            if grade is not None:
+                fall_pct = grade * 100.0
+                if abs(fall_pct) < 0.005:
+                    fall_pct = 0.0
+                lines.append(f"◆ Longitudinal fall: {fall_pct:.2f}%")
             if "left_level" in des:
+                edges = a2.edge_en_at_chainage(
+                    self._aout, self.ch_in.value(), self._cross
+                )
+                lines.append(f"◆ LHS E: {edges['left_easting']:.3f}")
+                lines.append(f"◆ LHS N: {edges['left_northing']:.3f}")
                 lines.append(
                     f"◆ LHS Lv: {des['left_level']:.4f}  "
                     f"(fall {des['left_fall']:.2f}%)"
                 )
+                lines.append(f"◆ RHS E: {edges['right_easting']:.3f}")
+                lines.append(f"◆ RHS N: {edges['right_northing']:.3f}")
                 lines.append(
                     f"◆ RHS Lv: {des['right_level']:.4f}  "
                     f"(fall {des['right_fall']:.2f}%)"
@@ -6912,31 +6925,31 @@ class BridgeCalcDialog(FramelessCalcDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Bridge")
-        self.setMinimumSize(560, 320)
-        self.resize(600, 350)
+        self.setMinimumSize(680, 300)
+        self.resize(740, 340)
         root = install_ornate_calc_frame(self)
         root.setSpacing(6)
 
         root.addWidget(make_draggable_title(self, "Bridge"))
 
-        pier = QLabel("1.PIER LOCATION")
+        pier = QLabel("1. PIER LOCATION")
         pier.setObjectName("calcSectionTitle")
         root.addWidget(pier, 0, Qt.AlignmentFlag.AlignLeft)
 
         cluster, fields = build_calc_action_cluster(
             [
-                ("deck厚 (m)", 3.0, 3, 96),
-                ("deck底闊 (m)", 2.0, 3, 96),
+                ("Deck thickness (m)", 3.0, 3, 96),
+                ("Deck soffit width (m)", 2.0, 3, 110),
                 ("Crossfall (°)", 5.0, 3, 96),
-                ("Longitudinal fall (°)", 5.0, 3, 96),
+                ("Longitudinal fall (°)", 5.0, 3, 110),
             ],
-            "計算",
+            "Calculate",
             self._calculate,
         )
         self.thickness, self.soffit_width, self.crossfall, self.longitudinal = fields
         root.addWidget(cluster, 0, Qt.AlignmentFlag.AlignLeft)
 
-        self.result = QLabel("結果會顯示在這裡")
+        self.result = QLabel("")
         self.result.setObjectName("calcResult")
         self.result.setWordWrap(True)
         root.addWidget(self.result)
@@ -6944,7 +6957,7 @@ class BridgeCalcDialog(FramelessCalcDialog):
 
         close_row = QHBoxLayout()
         close_row.addStretch()
-        close_btn = QPushButton("關閉")
+        close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.accept)
         close_row.addWidget(close_btn)
         root.addLayout(close_row)
@@ -6962,15 +6975,15 @@ class BridgeCalcDialog(FramelessCalcDialog):
                 self.longitudinal.value(),
             )
             self.result.setText(
-                f"◆ 向外圈 O/S: {os_m:.3f} m\n"
-                f"◆ 向 chainage: {chainage:.3f} m\n"
-                f"◆ 路中與 deck底中 level差: {centre:.3f} m\n"
-                f"◆ deck底最底位 level: {lowest:.3f} m\n"
-                f"◆ 路中與 deck底最底位 level差: "
+                f"◆ Outward O/S: {os_m:.3f} m\n"
+                f"◆ Chainage offset: {chainage:.3f} m\n"
+                f"◆ Road CL to soffit CL: {centre:.3f} m\n"
+                f"◆ Lowest soffit below CL: {lowest:.3f} m\n"
+                f"◆ Road CL to lowest soffit: "
                 f"{centre:.3f}+{lowest:.3f} = {total:.3f} m"
             )
         except ValueError as exc:
-            self.result.setText(f"輸入錯誤: {exc}")
+            self.result.setText(f"Input error: {exc}")
 
 
 # ---------------------------------------------------------------------------

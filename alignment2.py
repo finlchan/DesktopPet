@@ -245,6 +245,34 @@ def vertical_level_at(verts: Sequence[VertSeg], chainage: float) -> Optional[flo
     return b["level"] + (ch - b["chainage"]) * b["grade"]
 
 
+def vertical_grade_at(verts: Sequence[VertSeg], chainage: float) -> Optional[float]:
+    """Instantaneous d(level)/d(chainage) on the same piece as ``vertical_level_at``.
+
+    ``GRADE%`` is stored as a rise/run ratio (0.0123 raises the level 1.23 m
+    per 100 m). Positive is uphill in the direction of increasing chainage,
+    the sign the profile already uses. Multiply by 100 to show a percent.
+    """
+    if len(verts) < 2:
+        return None
+    ch = float(chainage)
+    for i in range(len(verts) - 1):
+        a, b = verts[i], verts[i + 1]
+        if ch < a["chainage"] or ch > b["chainage"]:
+            continue
+        start_g = a["grade"]
+        end_g = b["grade"]
+        if a["type"] != "PAR":
+            return start_g
+        vc = a.get("vc_length")
+        if vc is None or abs(vc) < 1e-12:
+            return start_g
+        t = ch - a["chainage"]
+        return start_g + (end_g - start_g) * (t / vc)
+    if ch < verts[0]["chainage"]:
+        return verts[0]["grade"]
+    return verts[-1]["grade"]
+
+
 def crossfall_at(cross: Sequence[CrossSeg], chainage: float) -> Tuple[float, float, float, float]:
     """Linear interpolate L/R crossfall % and widths. Returns (lcf, rcf, llen, rlen)."""
     if not cross:
@@ -720,6 +748,93 @@ def design_at_chainage(
         out["left_level"] = level + (lcf / 100.0) * llen
         out["right_level"] = level + (rcf / 100.0) * rlen
     return out
+
+
+def _lerp_fields(
+    rows: Sequence[Dict[str, float]],
+    chainage: float,
+    fields: Sequence[str],
+) -> Dict[str, float]:
+    """Linear interpolate named fields. Same bracket and end extrapolation as design_at_chainage."""
+    if len(rows) < 2:
+        raise ValueError("Import a design alignment first")
+    ch = float(chainage)
+    if ch <= rows[0]["chainage"]:
+        a, b = rows[0], rows[1]
+    elif ch >= rows[-1]["chainage"]:
+        a, b = rows[-2], rows[-1]
+    else:
+        a = b = rows[0]
+        for i in range(len(rows) - 1):
+            if rows[i]["chainage"] <= ch <= rows[i + 1]["chainage"]:
+                a, b = rows[i], rows[i + 1]
+                break
+    span = b["chainage"] - a["chainage"]
+    t = 0.0 if abs(span) < 1e-15 else (ch - a["chainage"]) / span
+    return {
+        name: float(a[name]) + (float(b[name]) - float(a[name])) * t
+        for name in fields
+    }
+
+
+def _point_at_offset(east, north, edge_e, edge_n, length):
+    """Place a point ``length`` metres from centre toward an existing edge."""
+    de = edge_e - east
+    dn = edge_n - north
+    dist = math.hypot(de, dn)
+    if dist < 1e-9:
+        return float(east), float(north)
+    if abs(dist - length) <= 1e-6:
+        return float(edge_e), float(edge_n)
+    scale = length / dist
+    return float(east + de * scale), float(north + dn * scale)
+
+
+def edge_en_at_chainage(
+    aout: Sequence[Dict[str, float]],
+    chainage: float,
+    cross: Optional[Sequence[CrossSeg]] = None,
+) -> Dict[str, float]:
+    """LHS/RHS easting and northing of the points whose levels Box 1 reports.
+
+    Densified AOut stores the horizontal-offset edge. LHS/RHS level is the
+    centreline level plus crossfall over the crossfall length, so the plan
+    point is that same side at the crossfall length. When the two distances
+    already match, the point is the interpolated AOut edge.
+    """
+    interp = _lerp_fields(
+        aout,
+        chainage,
+        (
+            "easting",
+            "northing",
+            "lhs_easting",
+            "lhs_northing",
+            "rhs_easting",
+            "rhs_northing",
+        ),
+    )
+    east = interp["easting"]
+    north = interp["northing"]
+    if cross:
+        _lcf, _rcf, llen, rlen = crossfall_at(cross, chainage)
+    else:
+        llen = math.hypot(interp["lhs_easting"] - east, interp["lhs_northing"] - north)
+        rlen = math.hypot(interp["rhs_easting"] - east, interp["rhs_northing"] - north)
+    left_e, left_n = _point_at_offset(
+        east, north, interp["lhs_easting"], interp["lhs_northing"], llen
+    )
+    right_e, right_n = _point_at_offset(
+        east, north, interp["rhs_easting"], interp["rhs_northing"], rlen
+    )
+    return {
+        "easting": east,
+        "northing": north,
+        "left_easting": left_e,
+        "left_northing": left_n,
+        "right_easting": right_e,
+        "right_northing": right_n,
+    }
 
 
 def survey_vs_design(
