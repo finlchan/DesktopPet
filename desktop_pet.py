@@ -5227,6 +5227,193 @@ class Alignment2CalcDialog(FramelessCalcDialog):
             self.result2.show()
 
 
+class Alignment3CalcDialog(FramelessCalcDialog):
+    """Alignment(3) — import an OSCH2_AOut workbook and query it.
+
+    Same two sections and the same math as Alignment(2). The workbook
+    already holds centreline (SOP) and LHS/RHS easting, northing, and
+    level, so there is no design-element import and no resampling step.
+    Steel-blue panel on the shared gilt frame.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Alignment(3)")
+        self.setMinimumSize(660, 560)
+        self.resize(700, 640)
+        self.setStyleSheet(
+            self.styleSheet()
+            + """
+            QFrame#calcSection {
+                background-color: rgba(32, 58, 82, 220);
+                border: 1px solid rgba(201, 168, 76, 190);
+            }
+            QLabel#calcSectionTitle { color: #e8d48b; }
+            QPushButton#calcAction {
+                border: 1px solid #c9a84c;
+                color: #f5e6c8;
+            }
+            """
+        )
+        self._bundle = None
+        root = install_ornate_calc_frame(self)
+        # Steel-blue interior; the ornate ring stays gilt (gold).
+        self._calc_window_center._fill = QColor(16, 36, 54, WINDOW_CENTER_ALPHA)
+        self._calc_ornate_inner._fill = QColor(24, 48, 68, CALC_PANEL_ALPHA)
+        root.setSpacing(6)
+        root.addWidget(make_draggable_title(self, "Alignment(3)"))
+
+        import_row = QHBoxLayout()
+        import_row.setSpacing(6)
+        import_btn = QPushButton("IMPORT")
+        import_btn.setObjectName("calcAction")
+        import_btn.setFixedHeight(24)
+        import_btn.setToolTip(
+            "Import an Alignment(2) OSCH2_AOut workbook "
+            "(CHAINAGE, centreline / SOP E·N·Lv, LHS and RHS E·N·Lv)"
+        )
+        import_btn.clicked.connect(self._import_from_excel)
+        import_row.addWidget(import_btn)
+        self.status = QLabel("No OSCH2_AOut loaded")
+        self.status.setObjectName("calcFieldCaption")
+        self.status.setWordWrap(True)
+        import_row.addWidget(self.status, 1)
+        root.addLayout(import_row)
+
+        box1, box1_l = self._section_frame(
+            "1", "Design chainage → Easting / Northing / level"
+        )
+        cluster1, fields1 = build_calc_action_cluster(
+            [("Chainage", 0.0, 3, 100)],
+            "Calc E/N/Lv",
+            self._calc_from_chainage,
+        )
+        self.ch_in = fields1[0]
+        box1_l.addWidget(cluster1, 0, Qt.AlignmentFlag.AlignLeft)
+        self.result1 = QLabel("")
+        self.result1.setObjectName("calcResult")
+        self.result1.setWordWrap(True)
+        self.result1.hide()
+        box1_l.addWidget(self.result1)
+        root.addWidget(box1)
+
+        box2, box2_l = self._section_frame(
+            "2", "Survey Northing / Easting / level → O/S + chainage"
+        )
+        cluster2, fields2 = build_calc_action_cluster(
+            [
+                ("Northing", 0.0, 3, 100),
+                ("Easting", 0.0, 3, 100),
+                ("Level", 0.0, 4, 90),
+            ],
+            "Calc O/S",
+            self._calc_from_survey,
+        )
+        self.n_in, self.e_in, self.lv_in = fields2
+        box2_l.addWidget(cluster2, 0, Qt.AlignmentFlag.AlignLeft)
+        self.result2 = QLabel("")
+        self.result2.setObjectName("calcResult")
+        self.result2.setWordWrap(True)
+        self.result2.hide()
+        box2_l.addWidget(self.result2)
+        root.addWidget(box2)
+
+        root.addStretch()
+        close_row = QHBoxLayout()
+        close_row.addStretch()
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        close_row.addWidget(close_btn)
+        root.addLayout(close_row)
+
+    def _section_frame(self, number, title):
+        frame = QFrame()
+        frame.setObjectName("calcSection")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(8, 6, 8, 8)
+        layout.setSpacing(4)
+        head = QLabel(f"{number}  {title}")
+        head.setObjectName("calcSectionTitle")
+        layout.addWidget(head)
+        return frame, layout
+
+    def _require_bundle(self):
+        if not self._bundle or len(self._bundle.get("points") or []) < 2:
+            raise ValueError("Import an OSCH2_AOut Excel first")
+
+    def load_aout(self, path, *, seed_inputs=True):
+        """Load an OSCH2_AOut workbook. Used by IMPORT and by tests."""
+        import alignment3 as a3
+
+        data = a3.parse_aout_workbook(path)
+        self._bundle = data
+        meta = data["meta"]
+        self.status.setText(
+            f"Loaded {meta['count']} AOut pts  ·  "
+            f"chainage {meta['ch_start']:g} → {meta['ch_end']:g}"
+        )
+        if not seed_inputs:
+            return data
+        mid = 0.5 * (meta["ch_start"] + meta["ch_end"])
+        self.ch_in.setValue(mid)
+        try:
+            import alignment3 as a3
+
+            des = a3.query_chainage(data, mid)
+            self.n_in.setValue(des["northing"])
+            self.e_in.setValue(des["easting"])
+            self.lv_in.setValue(des["level"])
+        except ValueError:
+            pass
+        return data
+
+    def _import_from_excel(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import OSCH2_AOut alignment",
+            "",
+            "Excel workbooks (*.xlsx *.xlsm *.xls);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            self.load_aout(path, seed_inputs=True)
+        except Exception as exc:
+            self.status.setText(f"Import failed: {exc}")
+            QMessageBox.warning(self, "Alignment(3)", f"Import failed:\n{exc}")
+
+    def _calc_from_chainage(self):
+        try:
+            import alignment3 as a3
+
+            self._require_bundle()
+            self.result1.setText(
+                a3.format_chainage_result(self._bundle, self.ch_in.value())
+            )
+            self.result1.show()
+        except ValueError as exc:
+            self.result1.setText(f"Input error: {exc}")
+            self.result1.show()
+
+    def _calc_from_survey(self):
+        try:
+            import alignment3 as a3
+
+            self._require_bundle()
+            self.result2.setText(
+                a3.format_survey_result(
+                    self._bundle,
+                    self.n_in.value(),
+                    self.e_in.value(),
+                    self.lv_in.value(),
+                )
+            )
+            self.result2.show()
+        except ValueError as exc:
+            self.result2.setText(f"Input error: {exc}")
+            self.result2.show()
+
+
 class FreeStationDialog(FramelessCalcDialog):
     """
     Free Station (resection) — mirrors the Free_Station_FAI.xls sheet math.
@@ -6990,7 +7177,7 @@ class BridgeCalcDialog(FramelessCalcDialog):
 # Calculations submenu (third level under Mini programs)
 # ---------------------------------------------------------------------------
 class OperationsSubMenu(PopupPanel):
-    """Third-level menu: Level / Slope / Free station / Alignment(1)/(2) / Bridge."""
+    """Third-level menu: Level / Slope / Free station / Alignment(1)/(2)/(3) / Bridge."""
 
     def __init__(self, config_manager=None):
         super().__init__()
@@ -7000,6 +7187,7 @@ class OperationsSubMenu(PopupPanel):
         self._free_station_dialog = None
         self._alignment_dialog = None
         self._alignment2_dialog = None
+        self._alignment3_dialog = None
         self._bridge_dialog = None
         self.build_ui()
 
@@ -7049,6 +7237,12 @@ class OperationsSubMenu(PopupPanel):
         btn_alignment2.setStyleSheet(menu_button_style("#3a6e6a"))
         btn_alignment2.clicked.connect(self.open_alignment2)
         layout.addWidget(btn_alignment2)
+
+        # Directly under Alignment(2). Steel-blue tile; gilt frame on the dialog.
+        btn_alignment3 = QPushButton("Alignment(3)")
+        btn_alignment3.setStyleSheet(menu_button_style("#2f6284"))
+        btn_alignment3.clicked.connect(self.open_alignment3)
+        layout.addWidget(btn_alignment3)
 
         # Steel-blue tile; dialog chrome is the shared gilt frame.
         btn_bridge = QPushButton("Bridge")
@@ -7119,6 +7313,15 @@ class OperationsSubMenu(PopupPanel):
         self._alignment2_dialog.activateWindow()
         QTimer.singleShot(200, self._release_suppress)
 
+    def open_alignment3(self):
+        self._suppress_hide = True
+        if self._alignment3_dialog is None:
+            self._alignment3_dialog = Alignment3CalcDialog(None)
+        self._alignment3_dialog.show()
+        self._alignment3_dialog.raise_()
+        self._alignment3_dialog.activateWindow()
+        QTimer.singleShot(200, self._release_suppress)
+
     def open_bridge(self):
         self._suppress_hide = True
         if self._bridge_dialog is None:
@@ -7143,6 +7346,7 @@ class OperationsSubMenu(PopupPanel):
                 FreeStationDialog,
                 AlignmentCalcDialog,
                 Alignment2CalcDialog,
+                Alignment3CalcDialog,
                 BridgeCalcDialog,
             ),
         ):
@@ -7156,6 +7360,8 @@ class OperationsSubMenu(PopupPanel):
         if self._alignment_dialog is not None and self._alignment_dialog.isVisible():
             return
         if self._alignment2_dialog is not None and self._alignment2_dialog.isVisible():
+            return
+        if self._alignment3_dialog is not None and self._alignment3_dialog.isVisible():
             return
         if self._bridge_dialog is not None and self._bridge_dialog.isVisible():
             return
@@ -7778,6 +7984,7 @@ class MiniProgramsSubMenu(PopupPanel):
                 FreeStationDialog,
                 AlignmentCalcDialog,
                 Alignment2CalcDialog,
+                Alignment3CalcDialog,
                 BridgeCalcDialog,
                 PomodoroDialog,
                 TranslateDialog,
@@ -8624,6 +8831,7 @@ class PetMenu(PopupPanel):
                 FreeStationDialog,
                 AlignmentCalcDialog,
                 Alignment2CalcDialog,
+                Alignment3CalcDialog,
                 BridgeCalcDialog,
                 PomodoroDialog,
                 TranslateDialog,
