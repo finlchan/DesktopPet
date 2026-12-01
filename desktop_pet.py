@@ -611,7 +611,7 @@ class ShortcutPromptDialog(QDialog):
 # Settings dialog
 # ---------------------------------------------------------------------------
 class SettingsDialog(QDialog):
-    """Settings dialog."""
+    """Settings — one gold border, steel-blue panel, same controls as before."""
 
     config_changed = Signal()
 
@@ -619,64 +619,118 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.cfg = config_manager
         self.setWindowTitle("Desktop Pet Settings")
-        self.setMinimumSize(600, 520)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Dialog
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        self.setStyleSheet(CALC_DIALOG_STYLE + SETTINGS_EXTRA_STYLE)
+        self._drag_grips = []
+        self.setMinimumSize(720, 560)
+        self.resize(860, 660)
         self.build_ui()
         self.load_data()
 
     def build_ui(self):
-        layout = QVBoxLayout(self)
+        root = install_ornate_calc_frame(self)
+        root.setSpacing(10)
+        root.addWidget(make_dialog_title("Desktop Pet Settings"))
+
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)
+        root.addWidget(self.tabs, 1)
 
-        pet_tab = QWidget()
-        pet_layout = QFormLayout(pet_tab)
+        def _page():
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            layout.setContentsMargins(2, 10, 2, 4)
+            layout.setSpacing(10)
+            return page, layout
 
+        def _form():
+            form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setHorizontalSpacing(12)
+            form.setVerticalSpacing(8)
+            form.setFieldGrowthPolicy(
+                QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
+            )
+            return form
+
+        def _section(layout, title):
+            label = QLabel(title)
+            label.setObjectName("calcSectionTitle")
+            layout.addWidget(label)
+
+        def _buttons(layout, buttons):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            for button in buttons:
+                row.addWidget(button)
+            row.addStretch()
+            layout.addLayout(row)
+
+        pet_tab, pet_layout = _page()
+
+        _section(pet_layout, "Image")
+        pet_form = _form()
         self.image_path_edit = QLineEdit()
         self.btn_browse_image = QPushButton("Browse")
         self.btn_browse_image.clicked.connect(self.browse_image)
         h1 = QHBoxLayout()
+        h1.setSpacing(8)
         h1.addWidget(self.image_path_edit)
         h1.addWidget(self.btn_browse_image)
-        pet_layout.addRow("Custom Image:", h1)
+        pet_form.addRow("Custom Image:", h1)
 
         self.image_folder_edit = QLineEdit()
         self.btn_browse_folder = QPushButton("Browse")
         self.btn_browse_folder.clicked.connect(self.browse_image_folder)
         h2 = QHBoxLayout()
+        h2.setSpacing(8)
         h2.addWidget(self.image_folder_edit)
         h2.addWidget(self.btn_browse_folder)
-        pet_layout.addRow("Auto-switch Image Set:", h2)
+        pet_form.addRow("Auto-switch Image Set:", h2)
+        pet_layout.addLayout(pet_form)
 
+        _section(pet_layout, "Size and playback")
+        play_form = _form()
         self.auto_change_check = QCheckBox("Enable auto-switch")
-        pet_layout.addRow("Auto-switch:", self.auto_change_check)
+        play_form.addRow("Auto-switch:", self.auto_change_check)
 
         self.interval_spin = QSpinBox()
         self.interval_spin.setRange(1, 3600)
         self.interval_spin.setSuffix(" sec")
-        pet_layout.addRow("Switch Interval:", self.interval_spin)
+        play_form.addRow("Switch Interval:", self.interval_spin)
 
         self.switch_mode = QComboBox()
         self.switch_mode.addItems(["Sequential", "Loop", "Random"])
-        pet_layout.addRow("Switch Mode:", self.switch_mode)
+        play_form.addRow("Switch Mode:", self.switch_mode)
 
         self.size_spin = QSpinBox()
         self.size_spin.setRange(40, 400)
         self.size_spin.setSuffix(" px")
-        pet_layout.addRow("Pet Size:", self.size_spin)
+        play_form.addRow("Pet Size:", self.size_spin)
 
         self.opacity_spin = QSpinBox()
         self.opacity_spin.setRange(20, 100)
         self.opacity_spin.setSuffix(" %")
-        pet_layout.addRow("Pet Opacity:", self.opacity_spin)
+        play_form.addRow("Pet Opacity:", self.opacity_spin)
+        pet_layout.addLayout(play_form)
+        pet_layout.addStretch()
 
         self.tabs.addTab(pet_tab, "Pet Image")
 
         # --- Folder shortcuts (existing config key: "shortcuts") ---
-        shortcut_tab = QWidget()
-        shortcut_layout = QVBoxLayout(shortcut_tab)
+        shortcut_tab, shortcut_layout = _page()
 
+        _section(shortcut_layout, "Folder shortcuts")
         self.shortcut_list = QListWidget()
-        self.shortcut_list.setMaximumHeight(180)
+        self.shortcut_list.setMaximumHeight(160)
         shortcut_layout.addWidget(QLabel("Item list (Name | Path | Description):"))
         self.shortcut_filter = QLineEdit()
         self.shortcut_filter.setPlaceholderText("Search / filter folder shortcuts…")
@@ -686,12 +740,14 @@ class SettingsDialog(QDialog):
         shortcut_layout.addWidget(self.shortcut_filter)
         shortcut_layout.addWidget(self.shortcut_list)
 
-        sc_form = QFormLayout()
+        _section(shortcut_layout, "Edit shortcut")
+        sc_form = _form()
         self.sc_name = QLineEdit()
         self.sc_path = QLineEdit()
         self.btn_sc_browse = QPushButton("Browse")
         self.btn_sc_browse.clicked.connect(self.browse_shortcut_folder)
         h_sc = QHBoxLayout()
+        h_sc.setSpacing(8)
         h_sc.addWidget(self.sc_path)
         h_sc.addWidget(self.btn_sc_browse)
         self.sc_desc = QLineEdit()
@@ -700,7 +756,6 @@ class SettingsDialog(QDialog):
         sc_form.addRow("Description:", self.sc_desc)
         shortcut_layout.addLayout(sc_form)
 
-        btn_layout = QHBoxLayout()
         self.btn_add_sc = QPushButton("Add")
         self.btn_update_sc = QPushButton("Update")
         self.btn_delete_sc = QPushButton("Delete")
@@ -711,22 +766,27 @@ class SettingsDialog(QDialog):
         self.btn_delete_sc.clicked.connect(self.delete_shortcut)
         self.btn_move_up_sc.clicked.connect(self.move_up_shortcut)
         self.btn_move_down_sc.clicked.connect(self.move_down_shortcut)
-        btn_layout.addWidget(self.btn_add_sc)
-        btn_layout.addWidget(self.btn_update_sc)
-        btn_layout.addWidget(self.btn_delete_sc)
-        btn_layout.addWidget(self.btn_move_up_sc)
-        btn_layout.addWidget(self.btn_move_down_sc)
-        shortcut_layout.addLayout(btn_layout)
+        _buttons(
+            shortcut_layout,
+            [
+                self.btn_add_sc,
+                self.btn_update_sc,
+                self.btn_delete_sc,
+                self.btn_move_up_sc,
+                self.btn_move_down_sc,
+            ],
+        )
+        shortcut_layout.addStretch()
 
         self.shortcut_list.currentRowChanged.connect(self.load_shortcut_to_form)
         self.tabs.addTab(shortcut_tab, "Folder Shortcuts")
 
         # --- File / URL shortcuts (config key: "file_shortcuts") ---
-        file_sc_tab = QWidget()
-        file_sc_layout = QVBoxLayout(file_sc_tab)
+        file_sc_tab, file_sc_layout = _page()
 
+        _section(file_sc_layout, "File and URL shortcuts")
         self.file_shortcut_list = QListWidget()
-        self.file_shortcut_list.setMaximumHeight(180)
+        self.file_shortcut_list.setMaximumHeight(160)
         file_sc_layout.addWidget(
             QLabel("Item list (Type | Name | Path/URL | Description):")
         )
@@ -740,7 +800,8 @@ class SettingsDialog(QDialog):
         file_sc_layout.addWidget(self.file_shortcut_filter)
         file_sc_layout.addWidget(self.file_shortcut_list)
 
-        fsc_form = QFormLayout()
+        _section(file_sc_layout, "Edit shortcut")
+        fsc_form = _form()
         self.fsc_name = QLineEdit()
         self.fsc_type = QComboBox()
         self.fsc_type.addItem("File", "file")
@@ -750,6 +811,7 @@ class SettingsDialog(QDialog):
         self.btn_fsc_browse = QPushButton("Browse")
         self.btn_fsc_browse.clicked.connect(self.browse_file_shortcut)
         h_fsc = QHBoxLayout()
+        h_fsc.setSpacing(8)
         h_fsc.addWidget(self.fsc_path)
         h_fsc.addWidget(self.btn_fsc_browse)
         self.fsc_path_row = QWidget()
@@ -762,7 +824,6 @@ class SettingsDialog(QDialog):
         fsc_form.addRow("Description:", self.fsc_desc)
         file_sc_layout.addLayout(fsc_form)
 
-        fsc_btn_layout = QHBoxLayout()
         self.btn_add_fsc = QPushButton("Add")
         self.btn_update_fsc = QPushButton("Update")
         self.btn_delete_fsc = QPushButton("Delete")
@@ -773,20 +834,25 @@ class SettingsDialog(QDialog):
         self.btn_delete_fsc.clicked.connect(self.delete_file_shortcut)
         self.btn_move_up_fsc.clicked.connect(self.move_up_file_shortcut)
         self.btn_move_down_fsc.clicked.connect(self.move_down_file_shortcut)
-        fsc_btn_layout.addWidget(self.btn_add_fsc)
-        fsc_btn_layout.addWidget(self.btn_update_fsc)
-        fsc_btn_layout.addWidget(self.btn_delete_fsc)
-        fsc_btn_layout.addWidget(self.btn_move_up_fsc)
-        fsc_btn_layout.addWidget(self.btn_move_down_fsc)
-        file_sc_layout.addLayout(fsc_btn_layout)
+        _buttons(
+            file_sc_layout,
+            [
+                self.btn_add_fsc,
+                self.btn_update_fsc,
+                self.btn_delete_fsc,
+                self.btn_move_up_fsc,
+                self.btn_move_down_fsc,
+            ],
+        )
+        file_sc_layout.addStretch()
 
         self.file_shortcut_list.currentRowChanged.connect(self.load_file_shortcut_to_form)
         self.tabs.addTab(file_sc_tab, "File Shortcuts")
 
-        doc_tab = QWidget()
-        doc_layout = QVBoxLayout(doc_tab)
+        doc_tab, doc_layout = _page()
 
-        doc_form = QFormLayout()
+        _section(doc_layout, "Record")
+        doc_form = _form()
         self.doc_title_edit = QLineEdit()
         doc_form.addRow("Document Record Title:", self.doc_title_edit)
 
@@ -796,6 +862,7 @@ class SettingsDialog(QDialog):
         doc_form.addRow("Sort by:", self.doc_sort_by)
         doc_layout.addLayout(doc_form)
 
+        _section(doc_layout, "Storage folders")
         doc_folder_label = QLabel("Data Storage Folders:")
         doc_layout.addWidget(doc_folder_label)
 
@@ -807,21 +874,21 @@ class SettingsDialog(QDialog):
         self.btn_doc_browse = QPushButton("Browse")
         self.btn_doc_browse.clicked.connect(self.browse_doc_folder)
         h_doc = QHBoxLayout()
+        h_doc.setSpacing(8)
         h_doc.addWidget(self.doc_folder_edit)
         h_doc.addWidget(self.btn_doc_browse)
         doc_layout.addLayout(h_doc)
 
-        doc_btn_layout = QHBoxLayout()
         self.btn_doc_add = QPushButton("Add")
         self.btn_doc_update = QPushButton("Update")
         self.btn_doc_delete = QPushButton("Delete")
         self.btn_doc_add.clicked.connect(self.add_doc_folder)
         self.btn_doc_update.clicked.connect(self.update_doc_folder)
         self.btn_doc_delete.clicked.connect(self.delete_doc_folder)
-        doc_btn_layout.addWidget(self.btn_doc_add)
-        doc_btn_layout.addWidget(self.btn_doc_update)
-        doc_btn_layout.addWidget(self.btn_doc_delete)
-        doc_layout.addLayout(doc_btn_layout)
+        _buttons(
+            doc_layout,
+            [self.btn_doc_add, self.btn_doc_update, self.btn_doc_delete],
+        )
         self.doc_folder_list.currentRowChanged.connect(self.load_doc_folder_to_form)
 
         info = QLabel(
@@ -836,12 +903,12 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(doc_tab, "Document Record")
 
         # --- Text records ---
-        text_tab = QWidget()
-        text_layout = QVBoxLayout(text_tab)
+        text_tab, text_layout = _page()
 
+        _section(text_layout, "Text records")
         text_layout.addWidget(QLabel("Item list (Title):"))
         self.text_record_list = QListWidget()
-        self.text_record_list.setMaximumHeight(160)
+        self.text_record_list.setMaximumHeight(140)
         self.text_record_filter = QLineEdit()
         self.text_record_filter.setPlaceholderText("Search / filter text records…")
         self.text_record_filter.textChanged.connect(
@@ -850,15 +917,15 @@ class SettingsDialog(QDialog):
         text_layout.addWidget(self.text_record_filter)
         text_layout.addWidget(self.text_record_list)
 
-        text_form = QFormLayout()
+        _section(text_layout, "Edit record")
+        text_form = _form()
         self.tr_title = QLineEdit()
         self.tr_body = QPlainTextEdit()
-        self.tr_body.setMinimumHeight(120)
+        self.tr_body.setMinimumHeight(100)
         text_form.addRow("Title:", self.tr_title)
         text_form.addRow("Body:", self.tr_body)
         text_layout.addLayout(text_form)
 
-        tr_btn_layout = QHBoxLayout()
         self.btn_add_tr = QPushButton("Add")
         self.btn_update_tr = QPushButton("Update")
         self.btn_delete_tr = QPushButton("Delete")
@@ -869,12 +936,16 @@ class SettingsDialog(QDialog):
         self.btn_delete_tr.clicked.connect(self.delete_text_record)
         self.btn_move_up_tr.clicked.connect(self.move_up_text_record)
         self.btn_move_down_tr.clicked.connect(self.move_down_text_record)
-        tr_btn_layout.addWidget(self.btn_add_tr)
-        tr_btn_layout.addWidget(self.btn_update_tr)
-        tr_btn_layout.addWidget(self.btn_delete_tr)
-        tr_btn_layout.addWidget(self.btn_move_up_tr)
-        tr_btn_layout.addWidget(self.btn_move_down_tr)
-        text_layout.addLayout(tr_btn_layout)
+        _buttons(
+            text_layout,
+            [
+                self.btn_add_tr,
+                self.btn_update_tr,
+                self.btn_delete_tr,
+                self.btn_move_up_tr,
+                self.btn_move_down_tr,
+            ],
+        )
 
         tr_info = QLabel(
             "Text records appear under Mini programs → Text records in the pet menu. "
@@ -887,8 +958,10 @@ class SettingsDialog(QDialog):
         self.text_record_list.currentRowChanged.connect(self.load_text_record_to_form)
         self.tabs.addTab(text_tab, "Text records")
 
-        sys_tab = QWidget()
-        sys_layout = QFormLayout(sys_tab)
+        sys_tab, sys_page = _page()
+        _section(sys_page, "Window")
+        sys_layout = _form()
+        sys_page.addLayout(sys_layout)
 
         self.window_mode = QComboBox()
         for code, label in WINDOW_LABELS.items():
@@ -905,11 +978,11 @@ class SettingsDialog(QDialog):
                 "Available on Windows only (login autostart via registry Run key)."
             )
         sys_layout.addRow("Startup:", self.start_with_windows_check)
+        sys_page.addStretch()
 
         self.tabs.addTab(sys_tab, "System")
 
-        about_tab = QWidget()
-        about_layout = QVBoxLayout(about_tab)
+        about_tab, about_layout = _page()
 
         about_text = QTextEdit()
         about_text.setReadOnly(True)
@@ -919,6 +992,7 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(about_tab, "About")
 
         bottom = QHBoxLayout()
+        bottom.setSpacing(8)
         bottom.addStretch()
         self.btn_save = QPushButton("Save")
         self.btn_cancel = QPushButton("Cancel")
@@ -926,7 +1000,7 @@ class SettingsDialog(QDialog):
         self.btn_cancel.clicked.connect(self.reject)
         bottom.addWidget(self.btn_save)
         bottom.addWidget(self.btn_cancel)
-        layout.addLayout(bottom)
+        root.addLayout(bottom)
 
     def load_data(self):
         self.image_path_edit.setText(self.cfg.get("pet", "image_path") or "")
@@ -1533,10 +1607,74 @@ CALC_DIALOG_STYLE = f"""
     }}
 """
 
+# Settings-only chrome. Tabs are labels, not a second window frame.
+# The dialog itself uses the same single gold line as MAP.
+SETTINGS_EXTRA_STYLE = """
+QTabWidget::pane {
+    border: none;
+    background: transparent;
+    top: 0px;
+}
+QTabBar::tab {
+    background: rgba(16, 36, 54, 200);
+    color: #d6e4ee;
+    border: 1px solid rgba(201, 168, 76, 90);
+    border-bottom: none;
+    border-top-left-radius: 3px;
+    border-top-right-radius: 3px;
+    padding: 6px 10px;
+    margin-right: 3px;
+}
+QTabBar::tab:selected {
+    background: rgba(36, 64, 88, 235);
+    color: #f5e6c8;
+    border: 1px solid rgba(201, 168, 76, 210);
+    border-bottom: none;
+}
+QTabBar::tab:hover { color: #ffffff; }
+QListWidget, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {
+    background-color: rgba(20, 28, 38, 230);
+    color: #f0f6fa;
+    border: 1px solid #5a6a78;
+    border-radius: 3px;
+    padding: 2px 4px;
+}
+QListWidget::item { padding: 3px 4px; }
+QListWidget::item:selected {
+    background-color: rgba(61, 90, 128, 230);
+    color: #ffffff;
+}
+QCheckBox {
+    color: #e8f2f8;
+    spacing: 6px;
+    background: transparent;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #c9a84c;
+    border-radius: 2px;
+    background: rgba(20, 28, 38, 230);
+}
+QCheckBox::indicator:checked {
+    background: #c9a84c;
+    border: 1px solid #e8d48b;
+}
+QLabel#calcSectionTitle {
+    color: #e8d48b;
+    font-weight: bold;
+    font-size: 10pt;
+    padding-top: 2px;
+}
+"""
 
-# Ornate frame layout margins (px) — only this band is a window-drag zone.
-ORNATE_OUTER_MARGIN = 8
-ORNATE_MID_MARGIN = 6
+
+# Single gold border (same 1px line as the MAP window).
+# The pad is only a drag hit-band; it is painted the same steel-blue as the
+# content so it does not read as a second or third frame.
+SINGLE_FRAME_PAD = 8
+GOLD_LINE = QColor(201, 168, 76)          # #c9a84c
+STEEL_PANEL = QColor(24, 48, 68, CALC_PANEL_ALPHA)
 
 
 def _point_in_border_band(pos, rect, thickness):
@@ -1614,13 +1752,54 @@ def enable_frame_border_drag(window, widget, border_thickness):
     return filt
 
 
+class SingleGoldFrame(QFrame):
+    """One thin gold line around a steel-blue fill. Same chrome as the MAP window.
+
+    The outer pad is the drag band. It uses the same steel-blue as the content
+    panel, so the window reads as a single border rather than stacked rings.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("calcOrnateOuter")
+        self._fill = QColor(STEEL_PANEL)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+
+    def paintEvent(self, event):
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        # Fill only the drag pad. The content panel paints the hole itself,
+        # so the two layers do not stack into a darker inner rectangle.
+        r = self.rect()
+        t = SINGLE_FRAME_PAD
+        if r.width() > 2 * t and r.height() > 2 * t:
+            outer = QPainterPath()
+            outer.addRect(float(r.x()), float(r.y()), float(r.width()), float(r.height()))
+            hole = QPainterPath()
+            hole.addRect(
+                float(r.x() + t),
+                float(r.y() + t),
+                float(r.width() - 2 * t),
+                float(r.height() - 2 * t),
+            )
+            painter.fillPath(outer.subtracted(hole), self._fill)
+        else:
+            painter.fillRect(r, self._fill)
+        painter.setPen(QPen(GOLD_LINE, 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(r.adjusted(0, 0, -1, -1))
+        painter.end()
+
+
 class OrnateBorderFrame(QFrame):
     """
-    Ornate picture-frame layer that paints ONLY a border ring.
+    Legacy thick gilt/wood ring. Dialogs no longer install this.
 
-    Root cause of “no transparency”: a QSS gradient background on this frame
-    filled the entire rect (including under the translucent content panel), so
-    the panel composited against opaque frame pixels instead of the desktop.
+    Kept so older experiments can still construct it. New chrome is
+    SingleGoldFrame via install_ornate_calc_frame.
     """
 
     def __init__(self, object_name, band_thickness, kind, parent=None):
@@ -1718,68 +1897,42 @@ class TranslucentFillFrame(QFrame):
 
 
 def install_ornate_calc_frame(dialog):
-    """
-    Nested gilt/wood picture-frame chrome inside a mini-program dialog.
+    """Single gold border and steel-blue panel. Returns the content layout.
 
-    Outer/mid paint border rings only. Window center (~70%) and gray panel
-    (~80%) are TranslucentFillFrame layers with real ARGB paint. Only the
-    border bands drag the window. Returns innermost content layout.
+    One line only — no nested gilt/wood rings and no inset second frame.
+    The pad around the content is the drag band, painted the same steel-blue
+    as the panel so it does not read as another frame.
     """
     shell = QVBoxLayout(dialog)
-    shell.setContentsMargins(7, 7, 7, 7)
+    shell.setContentsMargins(0, 0, 0, 0)
     shell.setSpacing(0)
 
-    outer = OrnateBorderFrame(
-        "calcOrnateOuter", ORNATE_OUTER_MARGIN, "gilt", dialog
-    )
+    outer = SingleGoldFrame(dialog)
     outer_l = QVBoxLayout(outer)
     outer_l.setContentsMargins(
-        ORNATE_OUTER_MARGIN,
-        ORNATE_OUTER_MARGIN,
-        ORNATE_OUTER_MARGIN,
-        ORNATE_OUTER_MARGIN,
+        SINGLE_FRAME_PAD,
+        SINGLE_FRAME_PAD,
+        SINGLE_FRAME_PAD,
+        SINGLE_FRAME_PAD,
     )
     outer_l.setSpacing(0)
 
-    mid = OrnateBorderFrame("calcOrnateMid", ORNATE_MID_MARGIN, "wood", outer)
-    mid_l = QVBoxLayout(mid)
-    mid_l.setContentsMargins(
-        ORNATE_MID_MARGIN,
-        ORNATE_MID_MARGIN,
-        ORNATE_MID_MARGIN,
-        ORNATE_MID_MARGIN,
-    )
-    mid_l.setSpacing(0)
-
-    # ~70% opaque window center (behind the gray content panel).
-    center_fill = QColor(28, 28, 28, WINDOW_CENTER_ALPHA)
-    center = TranslucentFillFrame("calcWindowCenter", center_fill, mid)
-    center_l = QVBoxLayout(center)
-    center_l.setContentsMargins(0, 0, 0, 0)
-    center_l.setSpacing(0)
-
-    # ~80% opaque gray content panel (QPainter ARGB, not QSS rgba).
-    panel_fill = QColor(30, 30, 30, CALC_PANEL_ALPHA)
     inner = TranslucentFillFrame(
-        "calcOrnateInner", panel_fill, center, draw_inset_border=True
+        "calcOrnateInner", QColor(STEEL_PANEL), outer, draw_inset_border=False
     )
     # Content must keep a normal arrow cursor (not inherit SizeAll from frame).
     inner.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
     inner_l = QVBoxLayout(inner)
-    inner_l.setContentsMargins(10, 10, 10, 10)
+    inner_l.setContentsMargins(12, 12, 12, 12)
     inner_l.setSpacing(8)
 
-    center_l.addWidget(inner)
-    mid_l.addWidget(center)
-    outer_l.addWidget(mid)
+    outer_l.addWidget(inner)
     shell.addWidget(outer)
     dialog._calc_ornate_outer = outer
-    dialog._calc_ornate_mid = mid
-    dialog._calc_window_center = center
+    dialog._calc_ornate_mid = None
+    dialog._calc_window_center = inner
     dialog._calc_ornate_inner = inner
-    # Drag grips: gilt outer ring + wood mid ring only (hit-tested to the band).
-    enable_frame_border_drag(dialog, outer, ORNATE_OUTER_MARGIN)
-    enable_frame_border_drag(dialog, mid, ORNATE_MID_MARGIN)
+    enable_frame_border_drag(dialog, outer, SINGLE_FRAME_PAD)
     return inner_l
 
 
@@ -1804,9 +1957,9 @@ def make_draggable_title(dialog_or_text, text=None):
 
 class FramelessCalcDialog(QDialog):
     """
-    Shared mini-program shell: frameless (no OS title bar), ornate border-ring
-    chrome, ~60% opaque content panel that composites against the desktop.
-    Window drag only on the ornate border band.
+    Shared mini-program shell: frameless (no OS title bar), one gold border,
+    steel-blue panel that composites against the desktop.
+    Window drag only on that border band.
     """
 
     def __init__(self, parent=None):
@@ -5233,7 +5386,7 @@ class Alignment3CalcDialog(FramelessCalcDialog):
     Same two sections and the same math as Alignment(2). The workbook
     already holds centreline (SOP) and LHS/RHS easting, northing, and
     level, so there is no design-element import and no resampling step.
-    Steel-blue panel on the shared gilt frame.
+    Steel-blue panel on the shared single gold border.
     """
 
     def __init__(self, parent=None):
@@ -5257,7 +5410,7 @@ class Alignment3CalcDialog(FramelessCalcDialog):
         )
         self._bundle = None
         root = install_ornate_calc_frame(self)
-        # Steel-blue interior; the ornate ring stays gilt (gold).
+        # Steel-blue interior; the window border stays one gold line.
         self._calc_window_center._fill = QColor(16, 36, 54, WINDOW_CENTER_ALPHA)
         self._calc_ornate_inner._fill = QColor(24, 48, 68, CALC_PANEL_ALPHA)
         root.setSpacing(6)

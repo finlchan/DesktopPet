@@ -11,6 +11,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QImage,
     QPainter,
     QPen,
     QRadialGradient,
@@ -509,6 +510,47 @@ class MapView(QGraphicsView):
         """Force sea-texture re-stamp (resize / show). Bubbles are not stamped."""
         self._backdrop_dirty = True
 
+    def set_ripple_enabled(self, enabled: bool) -> None:
+        """Turn the water simulation on or off. The sea backdrop stays either way."""
+        self.ripple_enabled = bool(enabled)
+        self._cached_frame = None
+        self._backdrop_dirty = True
+        if self.ripple_enabled:
+            if self.isVisible():
+                if not self._tick.isActive():
+                    self._tick.start()
+                self._arm_idle_drop()
+                self._on_ripple_tick()
+            else:
+                self.viewport().update()
+            return
+        self._tick.stop()
+        self._idle.stop()
+        self._ripple.calm()
+        self._cache_still_backdrop()
+
+    def set_sea_image(self, image: Optional[QImage]) -> None:
+        """Replace the sea photo. None restores the bundled ocean image."""
+        self._ripple.set_sea_source(image)
+        self._backdrop_dirty = True
+        self._cached_frame = None
+        if not self.ripple_enabled:
+            self._cache_still_backdrop()
+        elif self.isVisible():
+            self._on_ripple_tick()
+        else:
+            self.viewport().update()
+
+    def _cache_still_backdrop(self) -> None:
+        vw = max(1, self.viewport().width())
+        vh = max(1, self.viewport().height())
+        if vw < 2 or vh < 2:
+            self.viewport().update()
+            return
+        self._cached_frame = self._ripple.still_backdrop(vw, vh)
+        self._backdrop_dirty = False
+        self.viewport().update()
+
     # --- ripple simulation ----------------------------------------------
 
     def _arm_idle_drop(self) -> None:
@@ -563,12 +605,14 @@ class MapView(QGraphicsView):
     # --- painting -------------------------------------------------------
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
-        if not self.ripple_enabled:
-            painter.fillRect(rect, SCENE_BG)
-            return
         painter.save()
         painter.setWorldTransform(QTransform())
         frame = self._cached_frame
+        if (frame is None or frame.isNull()) and not self.ripple_enabled:
+            vw = max(1, self.viewport().width())
+            vh = max(1, self.viewport().height())
+            frame = self._ripple.still_backdrop(vw, vh)
+            self._cached_frame = frame
         if frame is None or frame.isNull():
             painter.fillRect(self.viewport().rect(), SCENE_BG)
         else:
@@ -579,10 +623,17 @@ class MapView(QGraphicsView):
         super().resizeEvent(event)
         self._backdrop_dirty = True
         self._cached_frame = None
+        if not self.ripple_enabled:
+            self._cache_still_backdrop()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._backdrop_dirty = True
+        if not self.ripple_enabled:
+            self._tick.stop()
+            self._idle.stop()
+            self._cache_still_backdrop()
+            return
         self._on_ripple_tick()
         if not self._tick.isActive():
             self._tick.start()
