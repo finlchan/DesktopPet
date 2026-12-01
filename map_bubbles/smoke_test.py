@@ -330,6 +330,13 @@ def test_fill_opacity_and_pan_chrome() -> None:
     assert title is not None
     assert dlg.btn_add.y() == title.y() or abs(dlg.btn_add.y() - title.y()) <= 6
     assert dlg.btn_add.x() > title.x() + title.width() - 2
+    assert dlg.btn_settings.text() == "設定"
+    assert dlg.view.ripple_enabled is True
+    assert dlg.btn_settings.y() == title.y() or abs(dlg.btn_settings.y() - title.y()) <= 6
+    dlg.btn_settings.click()
+    app.processEvents()
+    assert dlg._settings_panel.isVisible()
+    assert dlg._settings_panel.ripple_check.isChecked()
     dlg.hide()
     # Open path/URL toolbar button removed — double-click / Enter open instead.
     assert not hasattr(dlg, "btn_activate")
@@ -337,6 +344,99 @@ def test_fill_opacity_and_pan_chrome() -> None:
     assert dlg.btn_delete is not None
     assert dlg.btn_disconnect is not None
     dlg.close()
+    del app
+
+
+def test_appearance_blank_and_roundtrip() -> None:
+    from map_bubbles.save import load_appearance, make_bubble, save_appearance, save_map
+
+    cfg = {"map_bubbles": {"bubbles": [], "edges": []}}
+    ripples, background = load_appearance(cfg)
+    assert ripples is True and background == ""
+    junk = {"map_bubbles": {"bubbles": [], "edges": [], "ripples": "yes", "background": 3}}
+    ripples, background = load_appearance(junk)
+    assert ripples is True and background == ""
+
+    save_appearance(cfg, False, "")
+    assert cfg["map_bubbles"]["ripples"] is False
+    assert cfg["map_bubbles"]["background"] == ""
+    bubble = make_bubble(topic="T")
+    save_map(cfg, [bubble], [])
+    assert cfg["map_bubbles"]["ripples"] is False
+    assert cfg["map_bubbles"]["background"] == ""
+    assert len(cfg["map_bubbles"]["bubbles"]) == 1
+    assert load_appearance(cfg) == (False, "")
+    # A blank template must not grow a personal path when bubbles are saved.
+    blank = {"map_bubbles": {"bubbles": [], "edges": []}}
+    save_map(blank, [], [])
+    assert "background" not in blank["map_bubbles"]
+    assert "ripples" not in blank["map_bubbles"]
+
+
+def test_ripples_off_keeps_backdrop() -> None:
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    from map_bubbles.scene import MapScene, MapView
+
+    scene = MapScene()
+    view = MapView(scene)
+    view.resize(320, 200)
+    view.show()
+    app.processEvents()
+    view.set_ripple_enabled(False)
+    app.processEvents()
+    assert view.ripple_enabled is False
+    assert not view._tick.isActive()
+    frame = view._cached_frame
+    assert frame is not None and not frame.isNull()
+    assert frame.width() == view.viewport().width()
+    assert frame.height() == view.viewport().height()
+
+    red = QImage(64, 48, QImage.Format.Format_RGB32)
+    red.fill(QColor(220, 20, 20))
+    blue = QImage(64, 48, QImage.Format.Format_RGB32)
+    blue.fill(QColor(20, 40, 220))
+    view.set_sea_image(red)
+    app.processEvents()
+    red_px = view._cached_frame.pixelColor(frame.width() // 2, frame.height() // 2)
+    view.set_sea_image(blue)
+    app.processEvents()
+    blue_px = view._cached_frame.pixelColor(frame.width() // 2, frame.height() // 2)
+    assert red_px != blue_px
+    assert not view._tick.isActive()
+    view.hide()
+    del app
+
+
+def test_dialogs_single_gold_border() -> None:
+    """Settings, a calculator, and Bridge use one gold line — no stacked rings."""
+    import tempfile
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    import desktop_pet as dp
+
+    tmp = Path(tempfile.mkdtemp()) / "config.json"
+    cfg = dp.ConfigManager(tmp)
+    settings = dp.SettingsDialog(cfg)
+    level = dp.LevelCalcDialog()
+    bridge = dp.BridgeCalcDialog()
+    for dlg in (settings, level, bridge):
+        assert isinstance(dlg._calc_ornate_outer, dp.SingleGoldFrame)
+        assert dlg._calc_ornate_mid is None
+        assert dlg.findChildren(dp.OrnateBorderFrame) == []
+        assert dlg._calc_ornate_inner._draw_inset_border is False
+    assert settings.tabs.count() == 7
+    assert settings.btn_save.text() == "Save"
+    assert settings.image_path_edit is not None
+    assert settings.window_mode.count() == 3
+    settings.close()
+    level.close()
+    bridge.close()
     del app
 
 
@@ -384,6 +484,9 @@ def main() -> int:
     test_rename_refreshes_label()
     test_fill_opacity_and_pan_chrome()
     test_double_click_requests_activate()
+    test_appearance_blank_and_roundtrip()
+    test_ripples_off_keeps_backdrop()
+    test_dialogs_single_gold_border()
     print("map_bubbles smoke_test: OK")
     return 0
 

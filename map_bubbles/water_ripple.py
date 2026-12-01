@@ -211,6 +211,7 @@ class WaterRippleSim:
         self._view_base: Optional[QImage] = None  # faded, returned when calm
         self._view_src: Optional[QImage] = None  # same sea, no vignette (sample source)
         self._view_base_size: Tuple[int, int] = (0, 0)
+        self._sea_override: Optional[QImage] = None  # user backdrop; None = bundled sea
 
     def ensure_size(self, view_w: int, view_h: int) -> Tuple[int, int]:
         """Size the sim from the viewport; returns (sim_w, sim_h)."""
@@ -236,12 +237,39 @@ class WaterRippleSim:
         self.paint_base_water()
         return self.w, self.h
 
+    def set_sea_source(self, image: Optional[QImage]) -> None:
+        """Use a caller-supplied sea photo, or None for the bundled default."""
+        if image is not None and not image.isNull():
+            self._sea_override = image.convertToFormat(QImage.Format.Format_RGB32)
+        else:
+            self._sea_override = None
+        self._view_base = None
+        self._view_src = None
+        self._view_base_size = (0, 0)
+
+    def _current_sea(self) -> Optional[QImage]:
+        if self._sea_override is not None and not self._sea_override.isNull():
+            return self._sea_override
+        return load_sea_surface()
+
+    def calm(self) -> None:
+        """Flatten the height field so the next frame is an unwarped backdrop."""
+        n = len(self._curr)
+        if n:
+            self._curr = array("f", [0.0] * n)
+            self._prev = array("f", [0.0] * n)
+        self._active = False
+
+    def still_backdrop(self, view_w: int, view_h: int) -> QImage:
+        """Cover-fitted sea with edge fade and no refraction."""
+        return self._ensure_view_base(max(1, int(view_w)), max(1, int(view_h)))
+
     def paint_base_water(self) -> None:
         """Stamp cover-fitted sea into the low-res sim buffer (physics / legacy)."""
         img = self._backdrop
         if img is None or img.isNull():
             return
-        paint_cover_sea(img)
+        paint_cover_sea(img, self._current_sea())
         # Viewport base is rebuilt lazily in render_upscaled.
         self._view_base = None
         self._view_src = None
@@ -256,7 +284,7 @@ class WaterRippleSim:
             and self._view_base_size == (vw, vh)
         ):
             return self._view_base
-        sea = load_sea_surface()
+        sea = self._current_sea()
         if sea is not None and not sea.isNull():
             bw, bh = sea_paint_size(vw, vh, sea.width(), sea.height())
         else:

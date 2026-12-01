@@ -7,12 +7,24 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QDesktopServices,
+    QFont,
+    QIcon,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .save import load_map, make_bubble, save_map
+from .save import load_appearance, load_map, make_bubble, save_appearance, save_map
 from .scene import BubbleItem, MapScene, MapView
 from .water_ripple import _assets_root
 
@@ -91,6 +103,18 @@ QPushButton:hover { background-color: rgba(61, 90, 128, 230); }
 QPushButton:checked {
     background-color: rgba(201, 168, 76, 220);
     color: #1e2832;
+}
+QFrame#mapSettingsPanel {
+    background-color: rgba(24, 48, 68, 238);
+    color: #e8f2f8;
+    border: 1px solid #c9a84c;
+    border-radius: 4px;
+}
+QFrame#mapSettingsPanel QLabel { color: #e8f2f8; background: transparent; }
+QFrame#mapSettingsPanel QCheckBox {
+    color: #f5e6c8;
+    spacing: 6px;
+    background: transparent;
 }
 """
 
@@ -464,6 +488,63 @@ class MapGoldShell(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class MapSettingsPanel(QFrame):
+    """Small MAP panel: water ripples on/off, and the sea backdrop image."""
+
+    def __init__(self, host: "MapDialog", parent=None):
+        super().__init__(parent or host)
+        self.host = host
+        self.setObjectName("mapSettingsPanel")
+        self.setFixedWidth(248)
+        self.hide()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        title = QLabel("設定")
+        title.setObjectName("mapTitle")
+        layout.addWidget(title)
+
+        self.ripple_check = QCheckBox("水波紋")
+        self.ripple_check.setToolTip("Water ripple effect. The sea picture stays either way.")
+        self.ripple_check.toggled.connect(host._on_ripple_toggled)
+        layout.addWidget(self.ripple_check)
+
+        self.bg_label = QLabel("背景：預設海面")
+        self.bg_label.setWordWrap(True)
+        layout.addWidget(self.bg_label)
+
+        pick = QPushButton("選擇背景圖片…")
+        pick.clicked.connect(host._pick_background)
+        layout.addWidget(pick)
+
+        reset = QPushButton("預設背景")
+        reset.setToolTip("Use the bundled sea picture")
+        reset.clicked.connect(host._reset_background)
+        layout.addWidget(reset)
+
+        close = QPushButton("關閉")
+        close.clicked.connect(lambda: host._set_settings_open(False))
+        layout.addWidget(close)
+
+    def sync(self, ripples_on: bool, background_path: str) -> None:
+        self.ripple_check.blockSignals(True)
+        self.ripple_check.setChecked(bool(ripples_on))
+        self.ripple_check.blockSignals(False)
+        path = (background_path or "").strip()
+        if not path:
+            self.bg_label.setText("背景：預設海面")
+            self.bg_label.setToolTip("")
+            return
+        name = Path(path).name or path
+        if Path(path).is_file():
+            self.bg_label.setText(f"背景：{name}")
+        else:
+            self.bg_label.setText(f"背景：找不到 {name}")
+        self.bg_label.setToolTip(path)
+
+
 class MapDialog(QDialog):
     """MAP: interconnected bubbles for topic / local path / website.
 
@@ -528,6 +609,12 @@ class MapDialog(QDialog):
         title.setFont(QFont("Microsoft JhengHei", 11, QFont.Weight.Bold))
         bar.addWidget(title)
 
+        self.btn_settings = QPushButton("設定")
+        self.btn_settings.setCheckable(True)
+        self.btn_settings.setToolTip("水波紋與背景圖片")
+        self.btn_settings.clicked.connect(self._on_settings_clicked)
+        bar.addWidget(self.btn_settings)
+
         self.btn_add = QPushButton("Add bubble")
         self.btn_connect = QPushButton("Connect")
         self.btn_connect.setCheckable(True)
@@ -571,6 +658,9 @@ class MapDialog(QDialog):
 
         self._body.installEventFilter(self)
 
+        self._background_path = ""
+        self._settings_panel = MapSettingsPanel(self, self._body)
+
         self.btn_add.clicked.connect(self._add_bubble)
         self.btn_connect.toggled.connect(self._toggle_connect)
         self.btn_disconnect.clicked.connect(self._disconnect_selected)
@@ -592,6 +682,7 @@ class MapDialog(QDialog):
         self._persist_timer.timeout.connect(self._persist)
 
         self._load()
+        self._apply_saved_appearance()
         QTimer.singleShot(0, self._layout_overlays)
 
     def eventFilter(self, obj, event):  # noqa: N802
@@ -613,10 +704,77 @@ class MapDialog(QDialog):
         self._bottom.setGeometry(0, r.height() - bot_h, r.width(), bot_h)
         self._top.raise_()
         self._bottom.raise_()
+        if self._settings_panel.isVisible():
+            self._settings_panel.adjustSize()
+            ph = max(self._settings_panel.sizeHint().height(), self._settings_panel.height())
+            pw = self._settings_panel.width()
+            x = 8
+            y = top_h + 6
+            if y + ph > r.height() - 8:
+                y = max(8, r.height() - ph - 8)
+            self._settings_panel.setGeometry(x, y, pw, ph)
+            self._settings_panel.raise_()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._layout_overlays()
+
+    def _on_settings_clicked(self, checked: bool) -> None:
+        self._set_settings_open(bool(checked))
+
+    def _set_settings_open(self, open_: bool) -> None:
+        self.btn_settings.setChecked(open_)
+        self._settings_panel.setVisible(open_)
+        self._layout_overlays()
+
+    def _apply_saved_appearance(self) -> None:
+        ripples, background = load_appearance(self.cfg)
+        self._background_path = background
+        self._apply_background_path(background, persist=False)
+        self.view.set_ripple_enabled(ripples)
+        self._settings_panel.sync(self.view.ripple_enabled, self._background_path)
+
+    def _persist_appearance(self) -> None:
+        save_appearance(self.cfg, self.view.ripple_enabled, self._background_path)
+        self._settings_panel.sync(self.view.ripple_enabled, self._background_path)
+
+    def _on_ripple_toggled(self, checked: bool) -> None:
+        self.view.set_ripple_enabled(bool(checked))
+        self._persist_appearance()
+
+    def _apply_background_path(self, path: str, *, persist: bool) -> bool:
+        """Point the sea at ``path``. Empty path restores the bundled picture."""
+        text = (path or "").strip()
+        if not text:
+            self._background_path = ""
+            self.view.set_sea_image(None)
+            if persist:
+                self._persist_appearance()
+            return True
+        image = QImage(text)
+        if image.isNull():
+            return False
+        self._background_path = text
+        self.view.set_sea_image(image)
+        if persist:
+            self._persist_appearance()
+        return True
+
+    def _pick_background(self) -> None:
+        start = self._background_path or str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "選擇背景圖片",
+            start,
+            "Images (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*)",
+        )
+        if not path:
+            return
+        if not self._apply_background_path(path, persist=True):
+            QMessageBox.warning(self, "MAP", "Could not open that image.\n無法開啟這張圖片。")
+
+    def _reset_background(self) -> None:
+        self._apply_background_path("", persist=True)
 
     def _load(self) -> None:
         bubbles, edges = load_map(self.cfg)
