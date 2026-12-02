@@ -6,7 +6,7 @@ import math
 import random
 from typing import Dict, List, Optional, Set, Tuple
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -54,6 +54,12 @@ CLICK_RADIUS = 4.0
 CLICK_STRENGTH = 200.0
 IDLE_RADIUS = 1.6
 IDLE_STRENGTH = 100.0
+
+# Hovered ring: one full fade-down and fade-up. Cosine eases through the
+# bright and dim ends so the opacity never steps.
+RING_PULSE_PERIOD_MS = 2200
+RING_PULSE_FLOOR = 0.25
+RING_PULSE_TICK_MS = 33
 
 
 class EdgeItem(QGraphicsLineItem):
@@ -140,6 +146,9 @@ class BubbleItem(QGraphicsEllipseItem):
         self._refresh_label()
         # Labels stay on the live item (above water) so text is never refracted.
         self._label.setOpacity(1.0)
+        # Pointer-inside ring pulse. Phase 0 is full opacity (same as at rest).
+        self._pointer_inside = False
+        self._ring_phase = 0.0
 
     def attach_edge(self, edge: EdgeItem) -> None:
         self._edges.add(edge)
@@ -226,6 +235,36 @@ class BubbleItem(QGraphicsEllipseItem):
     def _outline_color(self) -> QColor:
         return BUBBLE_OUTLINE_SEL if self.isSelected() else BUBBLE_OUTLINE
 
+    def set_pointer_inside(self, inside: bool) -> None:
+        """Track whether the pointer is inside this bubble.
+
+        Enter and leave both sit at full ring opacity, so the pulse eases
+        away from the normal ring instead of jumping.
+        """
+        inside = bool(inside)
+        if self._pointer_inside == inside:
+            return
+        self._pointer_inside = inside
+        self._ring_phase = 0.0
+        self.update()
+
+    def advance_ring_pulse(self, dt_ms: float) -> None:
+        """Step the hover pulse. No-op unless the pointer is inside."""
+        if not self._pointer_inside or dt_ms <= 0:
+            return
+        self._ring_phase += 2.0 * math.pi * (float(dt_ms) / float(RING_PULSE_PERIOD_MS))
+        twopi = 2.0 * math.pi
+        if self._ring_phase >= twopi:
+            self._ring_phase = math.fmod(self._ring_phase, twopi)
+        self.update()
+
+    def ring_opacity_scale(self) -> float:
+        """1.0 at rest. Inside, a cosine from 1.0 down to the floor and back."""
+        if not self._pointer_inside:
+            return 1.0
+        wave = 0.5 * (1.0 + math.cos(self._ring_phase))
+        return RING_PULSE_FLOOR + (1.0 - RING_PULSE_FLOOR) * wave
+
     def itemChange(self, change, value):  # noqa: N802
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             for edge in list(self._edges):
@@ -277,9 +316,17 @@ class BubbleItem(QGraphicsEllipseItem):
             int(fill.blue() * 0.45 + outline.blue() * 0.55),
             max(fill.alpha(), outline.alpha()),
         )
-        grad.setColorAt(0.88, blend)
         rim = QColor(outline)
         rim.setAlpha(min(255, int(outline.alpha() * 0.85)))
+        # Hover pulse fades only the ring (outer band + stroke), not the fill.
+        scale = self.ring_opacity_scale()
+        if self._pointer_inside and scale < 0.999:
+            blend.setAlpha(max(0, min(255, int(round(blend.alpha() * scale)))))
+            rim.setAlpha(max(0, min(255, int(round(rim.alpha() * scale)))))
+            faded = QColor(outline)
+            faded.setAlpha(max(0, min(255, int(round(outline.alpha() * scale)))))
+            outline = faded
+        grad.setColorAt(0.88, blend)
         grad.setColorAt(0.97, rim)
         grad.setColorAt(1.0, outline)
 
@@ -307,6 +354,7 @@ class MapScene(QGraphicsScene):
     request_activate = Signal(object)  # BubbleItem
     changed_graph = Signal()
     connect_picked = Signal(object)  # BubbleItem while linking
+    bubble_hovered = Signal(object)  # BubbleItem, or None when the pointer leaves
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -316,6 +364,12 @@ class MapScene(QGraphicsScene):
         self._edges: Dict[Tuple[str, str], EdgeItem] = {}
         self.connect_mode = False
         self._connect_from: Optional[BubbleItem] = None
+        self._hovered_bubble: Optional[BubbleItem] = None
+        self._pulse_clock = QElapsedTimer()
+        self._pulse_last_ms = 0
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(RING_PULSE_TICK_MS)
+        self._pulse_timer.timeout.connect(self._on_ring_pulse)
 
     def bubbles(self) -> List[BubbleItem]:
         return list(self._bubbles.values())
@@ -324,10 +378,50 @@ class MapScene(QGraphicsScene):
         return list(self._edges.values())
 
     def clear_graph(self) -> None:
+        self.set_pointer_bubble(None)
         self.clear()
         self._bubbles.clear()
         self._edges.clear()
         self._connect_from = None
+
+    def set_pointer_bubble(self, item: Optional[BubbleItem]) -> None:
+        """The bubble under the pointer, or None. Starts/stops the ring pulse."""
+        if item is not None and (
+            not isinstance(item, BubbleItem)
+            or item.scene() is not self
+            or item.bubble_id not in self._bubbles
+        ):
+            item = None
+        if item is self._hovered_bubble:
+            return
+        if self._hovered_bubble is not None:
+            self._hovered_bubble.set_pointer_inside(False)
+        self._hovered_bubble = item
+        if item is not None:
+            item.set_pointer_inside(True)
+            self._pulse_clock.restart()
+            self._pulse_last_ms = 0
+            if not self._pulse_timer.isActive():
+                self._pulse_timer.start()
+        elif self._pulse_timer.isActive():
+            self._pulse_timer.stop()
+        self.bubble_hovered.emit(item)
+
+    def _on_ring_pulse(self) -> None:
+        item = self._hovered_bubble
+        if item is None or item.scene() is not self:
+            self._hovered_bubble = None
+            if self._pulse_timer.isActive():
+                self._pulse_timer.stop()
+            self.bubble_hovered.emit(None)
+            return
+        now = int(self._pulse_clock.elapsed())
+        dt = now - self._pulse_last_ms
+        self._pulse_last_ms = now
+        # Cap a stall so a late tick eases forward instead of jumping a cycle.
+        if dt <= 0:
+            return
+        item.advance_ring_pulse(min(dt, RING_PULSE_TICK_MS * 2))
 
     def add_bubble_from_dict(self, data: dict) -> BubbleItem:
         item = BubbleItem(
@@ -375,6 +469,8 @@ class MapScene(QGraphicsScene):
         return len(edges)
 
     def remove_bubble(self, item: BubbleItem) -> None:
+        if self._hovered_bubble is item:
+            self.set_pointer_bubble(None)
         for edge in list(item.edges()):
             self.remove_edge(edge)
         self._bubbles.pop(item.bubble_id, None)
@@ -642,6 +738,9 @@ class MapView(QGraphicsView):
     def hideEvent(self, event) -> None:  # noqa: N802
         self._tick.stop()
         self._idle.stop()
+        scene = self.scene()
+        if isinstance(scene, MapScene):
+            scene.set_pointer_bubble(None)
         super().hideEvent(event)
 
     # --- input → ripples ------------------------------------------------
@@ -654,9 +753,18 @@ class MapView(QGraphicsView):
         self.scale(factor, factor)
         # Sea texture is viewport-locked; zoom only moves scene items above it.
 
+    def _sync_pointer_bubble(self, view_pos: QPointF) -> None:
+        """Ring pulse + path hint follow whichever bubble contains the pointer."""
+        scene = self.scene()
+        if not isinstance(scene, MapScene):
+            return
+        item = self._item_under(view_pos)
+        scene.set_pointer_bubble(item if isinstance(item, BubbleItem) else None)
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position() if hasattr(event, "position") else event.localPos()
         pt = QPointF(pos)
+        self._sync_pointer_bubble(pt)
         if self._panning and self._pan_last is not None:
             delta = pt - self._pan_last
             self._pan_last = QPointF(pt)
@@ -724,10 +832,23 @@ class MapView(QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
+    def _clear_pointer_bubble(self) -> None:
+        scene = self.scene()
+        if isinstance(scene, MapScene):
+            scene.set_pointer_bubble(None)
+
+    def viewportEvent(self, event) -> bool:  # noqa: N802
+        # Moves onto the toolbar (or out of the window) leave the viewport,
+        # not the QGraphicsView widget, so the ring pulse stops here.
+        if event.type() == QEvent.Type.Leave:
+            self._clear_pointer_bubble()
+        return super().viewportEvent(event)
+
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._last_drip = None
         if self._panning:
             self._panning = False
             self._pan_last = None
             self.viewport().unsetCursor()
+        self._clear_pointer_bubble()
         super().leaveEvent(event)

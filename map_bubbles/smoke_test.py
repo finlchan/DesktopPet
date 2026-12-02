@@ -544,6 +544,185 @@ def test_double_click_requests_activate() -> None:
     del app
 
 
+def test_bubble_hover_pulses_ring_and_shows_path() -> None:
+    """Pointer inside a bubble fades its ring and puts its path on the hint."""
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QEnterEvent, QImage, QMouseEvent, QPainter
+    from PySide6.QtWidgets import QApplication, QStyleOptionGraphicsItem
+
+    app = QApplication.instance() or QApplication([])
+    from map_bubbles.save import make_bubble
+    from map_bubbles.scene import (
+        RING_PULSE_FLOOR,
+        RING_PULSE_PERIOD_MS,
+        BubbleItem,
+        MapScene,
+        MapView,
+    )
+
+    scene = MapScene()
+    path_a = "/survey/jobs/station-12/field-book.txt"
+    bubble = scene.add_bubble_from_dict(
+        make_bubble(x=0, y=0, r=52, topic="Station 12", path=path_a)
+    )
+    other = scene.add_bubble_from_dict(
+        make_bubble(x=180, y=0, r=52, topic="Bench", path="/survey/jobs/bench/notes.txt")
+    )
+    assert bubble.ring_opacity_scale() == 1.0
+    assert other.ring_opacity_scale() == 1.0
+
+    scene.set_pointer_bubble(bubble)
+    assert scene._hovered_bubble is bubble
+    assert scene._pulse_timer.isActive()
+    # Enter starts at the normal ring — the fade eases away, it does not snap dim.
+    assert bubble.ring_opacity_scale() == 1.0
+    assert other.ring_opacity_scale() == 1.0
+
+    samples = [bubble.ring_opacity_scale()]
+    steps = 24
+    dt = RING_PULSE_PERIOD_MS / 2 / steps
+    for _ in range(steps):
+        bubble.advance_ring_pulse(dt)
+        samples.append(bubble.ring_opacity_scale())
+    for i in range(len(samples) - 1):
+        assert samples[i + 1] <= samples[i] + 1e-9, samples
+    assert max(samples[i] - samples[i + 1] for i in range(len(samples) - 1)) < 0.08
+    assert samples[-1] <= RING_PULSE_FLOOR + 0.02
+    for _ in range(steps):
+        bubble.advance_ring_pulse(dt)
+    assert bubble.ring_opacity_scale() > 0.97
+
+    def _rim_alpha(item: BubbleItem) -> int:
+        side = 160
+        img = QImage(side, side, QImage.Format.Format_ARGB32)
+        img.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(img)
+        painter.translate(side / 2.0, side / 2.0)
+        item.paint(painter, QStyleOptionGraphicsItem(), None)
+        painter.end()
+        # Just inside the outer stroke, on the ring band.
+        px = img.pixelColor(int(side / 2 + item.radius - 3), int(side / 2))
+        return px.alpha()
+
+    bubble.advance_ring_pulse(0)  # keep phase; sample at the bright end
+    # Force the dim end for a paint check, then restore by leaving.
+    bubble._ring_phase = 3.141592653589793
+    dim = _rim_alpha(bubble)
+    scene.set_pointer_bubble(None)
+    assert bubble.ring_opacity_scale() == 1.0
+    assert not scene._pulse_timer.isActive()
+    bright = _rim_alpha(bubble)
+    assert dim < bright - 40, (dim, bright)
+    assert bubble._label.opacity() == 1.0
+
+    # Deleting the bubble under the pointer clears the hover.
+    scene.set_pointer_bubble(bubble)
+    scene.remove_bubble(bubble)
+    assert scene._hovered_bubble is None
+    assert other.ring_opacity_scale() == 1.0
+
+    from map_bubbles.dialog import MapDialog
+
+    cfg = {
+        "map_bubbles": {
+            "bubbles": [
+                make_bubble(
+                    x=0,
+                    y=40,
+                    r=64,
+                    topic="Station 12",
+                    path=path_a,
+                    bubble_id="hover-a",
+                ),
+                make_bubble(
+                    x=220,
+                    y=40,
+                    r=64,
+                    topic="Bench",
+                    path="/survey/jobs/bench/notes.txt",
+                    bubble_id="hover-b",
+                ),
+            ],
+            "edges": [],
+        }
+    }
+    dlg = MapDialog(cfg)
+    dlg.resize(880, 600)
+    dlg.show()
+    app.processEvents()
+    base = dlg.status.text()
+    assert "Pan empty space" in base
+    target = next(b for b in dlg.scene.bubbles() if b.bubble_id == "hover-a")
+    dlg.view.centerOn(target)
+    app.processEvents()
+    vp = dlg.view.viewport()
+    center = dlg.view.mapFromScene(target.scenePos())
+
+    def _move(widget, point: QPoint) -> None:
+        local = QPointF(point)
+        event = QMouseEvent(
+            QEvent.Type.MouseMove,
+            local,
+            local,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(widget, event)
+
+    _move(vp, QPoint(int(center.x()), int(center.y())))
+    app.processEvents()
+    assert dlg.scene._hovered_bubble is target, dlg.scene._hovered_bubble
+    assert dlg.status.text() == path_a
+    assert target.ring_opacity_scale() == 1.0
+
+    # A status change while the pointer is inside is what leave restores.
+    dlg._set_status("Connect mode: click first bubble, then second.")
+    assert dlg.status.text() == path_a
+
+    # Toolbar icon names still win while the pointer is on an icon.
+    pos = QPointF(dlg.btn_edit.width() / 2, dlg.btn_edit.height() / 2)
+    dlg.btn_edit.enterEvent(QEnterEvent(pos, pos, pos))
+    assert dlg.status.text() == "Edit"
+    dlg.btn_edit.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert dlg.status.text() == path_a
+
+    outside = QPoint(4, dlg.view.viewport().height() - 4)
+    _move(vp, outside)
+    app.processEvents()
+    assert dlg.scene._hovered_bubble is None
+    assert dlg.status.text() == "Connect mode: click first bubble, then second."
+    assert target.ring_opacity_scale() == 1.0
+
+    # Leaving the canvas (toolbar / outside the window) also restores the hint.
+    _move(vp, QPoint(int(center.x()), int(center.y())))
+    assert dlg.status.text() == path_a
+    QApplication.sendEvent(vp, QEvent(QEvent.Type.Leave))
+    assert dlg.scene._hovered_bubble is None
+    assert dlg.status.text() == "Connect mode: click first bubble, then second."
+    assert target.ring_opacity_scale() == 1.0
+
+    # Click, connect, and settings still do what they did.
+    dlg._set_status(base)
+    before = len(dlg.scene.bubbles())
+    dlg.btn_connect.click()
+    app.processEvents()
+    assert dlg.btn_connect.isChecked()
+    assert "Connect mode" in dlg.status.text()
+    dlg.btn_connect.setChecked(False)
+    assert not dlg.btn_connect.isChecked()
+    dlg.btn_settings.click()
+    app.processEvents()
+    assert dlg._settings_panel.isVisible()
+    dlg.btn_settings.click()
+    app.processEvents()
+    assert not dlg._settings_panel.isVisible()
+    assert len(dlg.scene.bubbles()) == before
+    dlg.hide()
+    dlg.close()
+    del app
+
+
 def main() -> int:
     test_blank_packaging_template()
     test_save_roundtrip()
@@ -557,6 +736,7 @@ def main() -> int:
     test_appearance_blank_and_roundtrip()
     test_ripples_off_keeps_backdrop()
     test_dialogs_single_gold_border()
+    test_bubble_hover_pulses_ring_and_shows_path()
     print("map_bubbles smoke_test: OK")
     return 0
 

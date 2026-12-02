@@ -552,8 +552,10 @@ class MapDialog(QDialog):
     One composition: sea water + title/toolbar chrome inside a single gold border.
     Title and toolbar share one horizontal row (MAP … then circular icons).
     Hovering an icon puts that action's name on the hint line; leaving restores
-    the previous hint. 『 / 』 corner brackets resize; top-right 4-way grip
-    (or gold border) moves the window; empty-canvas drag pans the view.
+    the previous hint. Hovering a bubble fades its ring up and down and puts
+    that bubble's path on the same hint line (an icon name still wins while
+    the pointer is on a toolbar icon). 『 / 』 corner brackets resize; top-right
+    4-way grip (or gold border) moves the window; empty-canvas drag pans the view.
     """
 
     def __init__(self, config_manager, parent=None):
@@ -630,6 +632,7 @@ class MapDialog(QDialog):
             self.btn_fit,
         )
         self._hover_button = None
+        self._hover_bubble = None
         for b in self._rail_buttons:
             b.hover_entered.connect(self._on_rail_hover)
             b.hover_left.connect(self._on_rail_leave)
@@ -673,6 +676,7 @@ class MapDialog(QDialog):
         self.scene.request_activate.connect(self._activate_bubble)
         self.scene.changed_graph.connect(self._persist)
         self.scene.bubble_moved.connect(self._schedule_persist)
+        self.scene.bubble_hovered.connect(self._on_bubble_hover)
         self.scene.connect_picked.connect(
             lambda _b: self._set_status("Connect: click the second bubble…")
         )
@@ -720,11 +724,21 @@ class MapDialog(QDialog):
         super().showEvent(event)
         self._layout_overlays()
 
+    def _show_hint(self) -> None:
+        """Icon name wins, then the hovered bubble's path, then the base hint."""
+        if self._hover_button is not None:
+            self.status.setText(self._hover_button.action_name)
+            return
+        bubble = self._hover_bubble
+        if bubble is not None:
+            self.status.setText((bubble.path or "").strip())
+            return
+        self.status.setText(self._status_base)
+
     def _set_status(self, text: str) -> None:
-        """Remember the real hint. A hovered icon keeps its action name up."""
+        """Remember the real hint. Icon names and bubble paths stay on top."""
         self._status_base = text
-        if self._hover_button is None:
-            self.status.setText(text)
+        self._show_hint()
 
     def _on_rail_hover(self, name: str) -> None:
         self._hover_button = self.sender()
@@ -734,7 +748,11 @@ class MapDialog(QDialog):
         if self._hover_button is not self.sender():
             return
         self._hover_button = None
-        self.status.setText(self._status_base)
+        self._show_hint()
+
+    def _on_bubble_hover(self, item: object) -> None:
+        self._hover_bubble = item if isinstance(item, BubbleItem) else None
+        self._show_hint()
 
     def _on_settings_clicked(self, checked: bool) -> None:
         self._set_settings_open(bool(checked))
