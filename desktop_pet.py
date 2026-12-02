@@ -5386,14 +5386,16 @@ class Alignment3CalcDialog(FramelessCalcDialog):
     Same two sections and the same math as Alignment(2). The workbook
     already holds centreline (SOP) and LHS/RHS easting, northing, and
     level, so there is no design-element import and no resampling step.
+    Section 2 keeps the SOP comparison and also compares the survey to
+    the LHS and RHS edges with the same offset and level difference.
     Steel-blue panel on the shared single gold border.
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Alignment(3)")
-        self.setMinimumSize(660, 560)
-        self.resize(700, 640)
+        self.setMinimumSize(680, 640)
+        self.resize(720, 780)
         self.setStyleSheet(
             self.styleSheet()
             + """
@@ -5451,7 +5453,7 @@ class Alignment3CalcDialog(FramelessCalcDialog):
         root.addWidget(box1)
 
         box2, box2_l = self._section_frame(
-            "2", "Survey Northing / Easting / level → O/S + chainage"
+            "2", "Survey Northing / Easting / level → O/S vs SOP, LHS, RHS"
         )
         cluster2, fields2 = build_calc_action_cluster(
             [

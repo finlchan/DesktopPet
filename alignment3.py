@@ -11,6 +11,8 @@ are already on the row:
 
 Chainage and survey queries call the same Alignment(2) functions
 (``design_at_chainage``, ``edge_en_at_chainage``, ``survey_vs_design``).
+Section 2 keeps the centreline (SOP) comparison and repeats that same
+``survey_vs_design`` comparison against the LHS and RHS edge lines.
 Crossfall % and width are recovered per station from the edge columns
 (the AOut file does not store OSCH3_LRHS). Longitudinal fall is the
 instantaneous rise/run of the centreline LEVEL column, the same
@@ -261,11 +263,75 @@ def query_chainage(bundle: Dict[str, Any], chainage: float) -> Dict[str, float]:
     return des
 
 
+def _offset_side(offset: float) -> str:
+    """Same side words Alignment(2) prints beside Offset (O/S)."""
+    shown = round(float(offset), 3)
+    if shown < 0:
+        return "left (−)"
+    if shown > 0:
+        return "right (+)"
+    return "on line"
+
+
+def _edge_points(bundle: Dict[str, Any], side: str) -> List[AlignPoint]:
+    """Edge polyline in the same (chainage, E, N, level) order as the centreline."""
+    return [
+        (
+            row["chainage"],
+            row[f"{side}_easting"],
+            row[f"{side}_northing"],
+            row[f"{side}_level"],
+        )
+        for row in bundle["rows"]
+    ]
+
+
+def _edge_compare(
+    bundle: Dict[str, Any],
+    side: str,
+    northing: float,
+    easting: float,
+    level: float,
+) -> Dict[str, float]:
+    """Survey versus one edge with the same ``survey_vs_design`` as SOP.
+
+    Design E / N / level are the point that function hits on the edge.
+    Design O/S is the offset the same function returns for that point
+    against the centreline — the O/S Alignment(2) already uses.
+    """
+    hit = a2.survey_vs_design(
+        _edge_points(bundle, side), northing, easting, level
+    )
+    design_offset = a2.survey_vs_design(
+        bundle["points"],
+        hit["design_northing"],
+        hit["design_easting"],
+        hit["design_level"],
+    )["offset"]
+    return {
+        "chainage": hit["chainage"],
+        "offset": hit["offset"],
+        "level_diff": hit["level_diff"],
+        "design_easting": hit["design_easting"],
+        "design_northing": hit["design_northing"],
+        "design_level": hit["design_level"],
+        "design_offset": design_offset,
+    }
+
+
 def query_survey(
     bundle: Dict[str, Any], northing: float, easting: float, level: float
-) -> Dict[str, float]:
-    """Section 2 — survey N / E / level → offset and chainage."""
-    return a2.survey_vs_design(bundle["points"], northing, easting, level)
+) -> Dict[str, Any]:
+    """Section 2 — survey N / E / level versus SOP, LHS, and RHS.
+
+    The top-level keys are the centreline ``survey_vs_design`` result.
+    ``lhs`` and ``rhs`` are that same comparison against each edge.
+    """
+    sop = a2.survey_vs_design(bundle["points"], northing, easting, level)
+    out: Dict[str, Any] = dict(sop)
+    out["lhs"] = _edge_compare(bundle, "lhs", northing, easting, level)
+    out["rhs"] = _edge_compare(bundle, "rhs", northing, easting, level)
+    return out
 
 
 def format_chainage_result(bundle: Dict[str, Any], chainage: float) -> str:
@@ -293,19 +359,37 @@ def format_chainage_result(bundle: Dict[str, Any], chainage: float) -> str:
     return "\n".join(lines)
 
 
+def _signed(value: float, digits: int) -> str:
+    """Fixed-decimal signed number. A rounded zero stays ``+0``."""
+    rounded = round(float(value), digits)
+    if rounded == 0:
+        rounded = 0.0
+    return f"{rounded:+.{digits}f}"
+
+
+def _format_survey_block(out: Dict[str, float], *, design_offset: Optional[float] = None) -> str:
+    """SOP result lines. Edges add the design O/S Alignment(2) already uses."""
+    lines = [
+        f"◆ Chainage: {out['chainage']:.3f}",
+        f"◆ Offset (O/S): {_signed(out['offset'], 3)} m  ({_offset_side(out['offset'])})",
+        f"◆ Level diff: {_signed(out['level_diff'], 4)} m",
+        f"◆ Design E: {out['design_easting']:.3f}",
+        f"◆ Design N: {out['design_northing']:.3f}",
+        f"◆ Design Lv: {out['design_level']:.4f}",
+    ]
+    if design_offset is not None:
+        lines.append(
+            f"◆ Design O/S: {_signed(design_offset, 3)} m  ({_offset_side(design_offset)})"
+        )
+    return "\n".join(lines)
+
+
 def format_survey_result(
     bundle: Dict[str, Any], northing: float, easting: float, level: float
 ) -> str:
-    """Same result lines as Alignment(2) section 2."""
+    """SOP comparison, then the same comparison against LHS and RHS."""
     out = query_survey(bundle, northing, easting, level)
-    side = "left (−)" if out["offset"] < 0 else (
-        "right (+)" if out["offset"] > 0 else "on line"
-    )
-    return (
-        f"◆ Chainage: {out['chainage']:.3f}\n"
-        f"◆ Offset (O/S): {out['offset']:+.3f} m  ({side})\n"
-        f"◆ Level diff: {out['level_diff']:+.4f} m\n"
-        f"◆ Design E: {out['design_easting']:.3f}\n"
-        f"◆ Design N: {out['design_northing']:.3f}\n"
-        f"◆ Design Lv: {out['design_level']:.4f}"
-    )
+    sop = _format_survey_block(out)
+    lhs = _format_survey_block(out["lhs"], design_offset=out["lhs"]["design_offset"])
+    rhs = _format_survey_block(out["rhs"], design_offset=out["rhs"]["design_offset"])
+    return f"SOP\n{sop}\n\nLHS\n{lhs}\n\nRHS\n{rhs}"
