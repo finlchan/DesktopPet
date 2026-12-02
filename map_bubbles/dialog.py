@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .icon_rail import MapRailIconButton
 from .save import load_appearance, load_map, make_bubble, save_appearance, save_map
 from .scene import BubbleItem, MapScene, MapView
 from .water_ripple import _assets_root
@@ -549,9 +550,10 @@ class MapDialog(QDialog):
     """MAP: interconnected bubbles for topic / local path / website.
 
     One composition: sea water + title/toolbar chrome inside a single gold border.
-    Title and toolbar share one horizontal row (MAP … then buttons).
-    『 / 』 corner brackets resize; top-right 4-way grip (or gold border) moves the window;
-    empty-canvas drag pans the view.
+    Title and toolbar share one horizontal row (MAP … then circular icons).
+    Hovering an icon puts that action's name on the hint line; leaving restores
+    the previous hint. 『 / 』 corner brackets resize; top-right 4-way grip
+    (or gold border) moves the window; empty-canvas drag pans the view.
     """
 
     def __init__(self, config_manager, parent=None):
@@ -603,45 +605,44 @@ class MapDialog(QDialog):
         top_col.setSpacing(4)
 
         bar = QHBoxLayout()
-        bar.setSpacing(6)
+        bar.setSpacing(8)
+        bar.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         title = QLabel("MAP")
         title.setObjectName("mapTitle")
         title.setFont(QFont("Microsoft JhengHei", 11, QFont.Weight.Bold))
-        bar.addWidget(title)
+        bar.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.btn_settings = QPushButton("設定")
-        self.btn_settings.setCheckable(True)
-        self.btn_settings.setToolTip("水波紋與背景圖片")
+        self.btn_settings = MapRailIconButton("settings", "設定", checkable=True)
         self.btn_settings.clicked.connect(self._on_settings_clicked)
-        bar.addWidget(self.btn_settings)
-
-        self.btn_add = QPushButton("Add bubble")
-        self.btn_connect = QPushButton("Connect")
-        self.btn_connect.setCheckable(True)
-        self.btn_disconnect = QPushButton("Disconnect")
-        self.btn_disconnect.setToolTip(
-            "消除指定泡泡的連結 — select a bubble, then clear its links"
-        )
-        self.btn_edit = QPushButton("Edit")
-        self.btn_delete = QPushButton("Delete")
-        self.btn_fit = QPushButton("Fit")
-        for b in (
+        self.btn_add = MapRailIconButton("add", "Add bubble")
+        self.btn_connect = MapRailIconButton("connect", "Connect", checkable=True)
+        self.btn_disconnect = MapRailIconButton("disconnect", "Disconnect")
+        self.btn_edit = MapRailIconButton("edit", "Edit")
+        self.btn_delete = MapRailIconButton("delete", "Delete")
+        self.btn_fit = MapRailIconButton("fit", "Fit")
+        self._rail_buttons = (
+            self.btn_settings,
             self.btn_add,
             self.btn_connect,
             self.btn_disconnect,
             self.btn_edit,
             self.btn_delete,
             self.btn_fit,
-        ):
-            bar.addWidget(b)
+        )
+        self._hover_button = None
+        for b in self._rail_buttons:
+            b.hover_entered.connect(self._on_rail_hover)
+            b.hover_left.connect(self._on_rail_leave)
+            bar.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
         bar.addStretch()
         top_col.addLayout(bar)
 
-        self.status = QLabel(
+        self._status_base = (
             "Pan empty space · Wheel zoom · 『』 resize · "
             "Top-right ↕↔ moves window · Drag bubbles · Double-click open · "
             "Connect / Disconnect"
         )
+        self.status = QLabel(self._status_base)
         self.status.setObjectName("mapStatus")
         self.status.setWordWrap(True)
         top_col.addWidget(self.status)
@@ -673,7 +674,7 @@ class MapDialog(QDialog):
         self.scene.changed_graph.connect(self._persist)
         self.scene.bubble_moved.connect(self._schedule_persist)
         self.scene.connect_picked.connect(
-            lambda _b: self.status.setText("Connect: click the second bubble…")
+            lambda _b: self._set_status("Connect: click the second bubble…")
         )
 
         self._persist_timer = QTimer(self)
@@ -718,6 +719,22 @@ class MapDialog(QDialog):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._layout_overlays()
+
+    def _set_status(self, text: str) -> None:
+        """Remember the real hint. A hovered icon keeps its action name up."""
+        self._status_base = text
+        if self._hover_button is None:
+            self.status.setText(text)
+
+    def _on_rail_hover(self, name: str) -> None:
+        self._hover_button = self.sender()
+        self.status.setText(name)
+
+    def _on_rail_leave(self) -> None:
+        if self._hover_button is not self.sender():
+            return
+        self._hover_button = None
+        self.status.setText(self._status_base)
 
     def _on_settings_clicked(self, checked: bool) -> None:
         self._set_settings_open(bool(checked))
@@ -825,10 +842,10 @@ class MapDialog(QDialog):
         self.scene.set_connect_mode(checked)
         if checked:
             self.view.setDragMode(self.view.DragMode.NoDrag)
-            self.status.setText("Connect mode: click first bubble, then second.")
+            self._set_status("Connect mode: click first bubble, then second.")
         else:
             self.view.setDragMode(self.view.DragMode.ScrollHandDrag)
-            self.status.setText(
+            self._set_status(
                 "Pan empty space · Wheel zoom · 『』 resize · "
                 "Top-right ↕↔ moves window · Drag bubbles · Double-click open · "
                 "Connect / Disconnect"
@@ -849,10 +866,10 @@ class MapDialog(QDialog):
         for item in items:
             removed += self.scene.disconnect_bubble(item)
         if removed:
-            self.status.setText(f"Disconnected {removed} link(s) / 已消除 {removed} 條連結")
+            self._set_status(f"Disconnected {removed} link(s) / 已消除 {removed} 條連結")
             self._persist()
         else:
-            self.status.setText("Selected bubble has no links / 選取的泡泡沒有連結")
+            self._set_status("Selected bubble has no links / 選取的泡泡沒有連結")
 
     def _edit_selected(self) -> None:
         items = self._selected_bubbles()
@@ -901,7 +918,7 @@ class MapDialog(QDialog):
             except Exception as exc:
                 errors.append(str(exc))
         if opened:
-            self.status.setText("Opened: " + "; ".join(opened))
+            self._set_status("Opened: " + "; ".join(opened))
         if errors:
             QMessageBox.warning(self, "MAP", "\n".join(errors))
 

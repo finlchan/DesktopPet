@@ -324,19 +324,89 @@ def test_fill_opacity_and_pan_chrome() -> None:
     assert mg.x() > dlg._gold.width() // 2
     assert mg.y() < 40
     # Toolbar is to the RIGHT of the MAP title (same horizontal row).
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
     from PySide6.QtWidgets import QLabel
+
+    from map_bubbles.icon_rail import MapRailIconButton
 
     title = dlg._top.findChild(QLabel, "mapTitle")
     assert title is not None
-    assert dlg.btn_add.y() == title.y() or abs(dlg.btn_add.y() - title.y()) <= 6
+
+    def _same_row(widget, label) -> bool:
+        return widget.y() < label.y() + label.height() and label.y() < widget.y() + widget.height()
+
+    assert _same_row(dlg.btn_add, title)
     assert dlg.btn_add.x() > title.x() + title.width() - 2
-    assert dlg.btn_settings.text() == "設定"
+    assert isinstance(dlg.btn_settings, MapRailIconButton)
+    assert dlg.btn_settings.action_name == "設定"
+    assert dlg.btn_settings.text() == ""
+    names = [b.action_name for b in dlg._rail_buttons]
+    assert names == [
+        "設定",
+        "Add bubble",
+        "Connect",
+        "Disconnect",
+        "Edit",
+        "Delete",
+        "Fit",
+    ]
+    for b in dlg._rail_buttons:
+        assert b.text() == ""
+        assert b.findChildren(QLabel) == []
+        assert _same_row(b, title)
+        assert b.width() == b.height()
     assert dlg.view.ripple_enabled is True
-    assert dlg.btn_settings.y() == title.y() or abs(dlg.btn_settings.y() - title.y()) <= 6
+    assert _same_row(dlg.btn_settings, title)
     dlg.btn_settings.click()
     app.processEvents()
+    assert dlg.btn_settings.isChecked()
     assert dlg._settings_panel.isVisible()
     assert dlg._settings_panel.ripple_check.isChecked()
+    # Ripples and background controls stay in the panel.
+    dlg._settings_panel.ripple_check.setChecked(False)
+    app.processEvents()
+    assert dlg.view.ripple_enabled is False
+    dlg._settings_panel.ripple_check.setChecked(True)
+    app.processEvents()
+    assert dlg.view.ripple_enabled is True
+    dlg.btn_settings.click()
+    app.processEvents()
+    assert not dlg._settings_panel.isVisible()
+
+    # Hovering an icon names it on the hint line; leaving restores the previous hint.
+    base = dlg.status.text()
+    assert "Pan empty space" in base
+
+    def _enter(button) -> None:
+        pos = QPointF(button.width() / 2, button.height() / 2)
+        button.enterEvent(QEnterEvent(pos, pos, pos))
+
+    def _leave(button) -> None:
+        button.leaveEvent(QEvent(QEvent.Type.Leave))
+
+    _enter(dlg.btn_add)
+    assert dlg.status.text() == "Add bubble"
+    _enter(dlg.btn_fit)
+    assert dlg.status.text() == "Fit"
+    # Leaving the previous icon must not wipe the icon now under the pointer.
+    _leave(dlg.btn_add)
+    assert dlg.status.text() == "Fit"
+    # A status change while hovering is what leave restores.
+    dlg._set_status("Connect mode: click first bubble, then second.")
+    assert dlg.status.text() == "Fit"
+    _leave(dlg.btn_fit)
+    assert dlg.status.text() == "Connect mode: click first bubble, then second."
+    dlg._set_status(base)
+    assert dlg.status.text() == base
+
+    dlg.btn_connect.click()
+    app.processEvents()
+    assert dlg.btn_connect.isChecked()
+    assert "Connect mode" in dlg.status.text()
+    dlg.btn_connect.setChecked(False)
+    assert not dlg.btn_connect.isChecked()
+    assert "Pan empty space" in dlg.status.text()
     dlg.hide()
     # Open path/URL toolbar button removed — double-click / Enter open instead.
     assert not hasattr(dlg, "btn_activate")
