@@ -88,6 +88,111 @@ def main() -> int:
         )
         check("survey chainage", "◆ Chainage: 1804.901" in survey, survey)
         check("survey on line", "(on line)" in survey, survey)
+        check("survey starts with SOP", survey.startswith("SOP\n"), survey)
+        check("survey has LHS", "\n\nLHS\n" in survey, survey)
+        check("survey has RHS", "\n\nRHS\n" in survey, survey)
+        sop_text, rest = survey.split("\n\nLHS\n", 1)
+        lhs_text, rhs_text = rest.split("\n\nRHS\n", 1)
+        check("SOP keeps its own lines", "◆ Design O/S:" not in sop_text, sop_text)
+        check("LHS design O/S line", "◆ Design O/S:" in lhs_text, lhs_text)
+        check("RHS design O/S line", "◆ Design O/S:" in rhs_text, rhs_text)
+        got = a3.query_survey(
+            bundle, report["northing"], report["easting"], report["level"]
+        )
+        check(
+            "LHS design E",
+            f"◆ Design E: {got['lhs']['design_easting']:.3f}" in survey,
+            survey,
+        )
+        check(
+            "RHS design N",
+            f"◆ Design N: {got['rhs']['design_northing']:.3f}" in survey,
+            survey,
+        )
+        check(
+            "LHS design level",
+            f"◆ Design Lv: {got['lhs']['design_level']:.4f}" in survey,
+            survey,
+        )
+        check(
+            "RHS design level",
+            f"◆ Design Lv: {got['rhs']['design_level']:.4f}" in survey,
+            survey,
+        )
+        check(
+            "LHS design near section 1",
+            abs(got["lhs"]["design_easting"] - report["left_easting"]) < 0.01
+            and abs(got["lhs"]["design_level"] - report["left_level"]) < 0.001,
+            repr((got["lhs"]["design_easting"], report["left_easting"])),
+        )
+        check(
+            "LHS design offset about -4 m",
+            abs(got["lhs"]["design_offset"] + 4.0) < 0.02,
+            repr(got["lhs"]["design_offset"]),
+        )
+        check(
+            "RHS design offset about +4 m",
+            abs(got["rhs"]["design_offset"] - 4.0) < 0.02,
+            repr(got["rhs"]["design_offset"]),
+        )
+        check(
+            "centreline survey is +4 m from LHS",
+            abs(got["lhs"]["offset"] - 4.0) < 0.02,
+            repr(got["lhs"]["offset"]),
+        )
+        check(
+            "centreline survey is -4 m from RHS",
+            abs(got["rhs"]["offset"] + 4.0) < 0.02,
+            repr(got["rhs"]["offset"]),
+        )
+        check(
+            "LHS level diff is survey minus design",
+            abs(
+                got["lhs"]["level_diff"]
+                - (report["level"] - got["lhs"]["design_level"])
+            )
+            < 1e-9,
+            repr(got["lhs"]["level_diff"]),
+        )
+        lhs_pts = [
+            (row["chainage"], row["lhs_easting"], row["lhs_northing"], row["lhs_level"])
+            for row in bundle["rows"]
+        ]
+        rhs_pts = [
+            (row["chainage"], row["rhs_easting"], row["rhs_northing"], row["rhs_level"])
+            for row in bundle["rows"]
+        ]
+        lhs_hit = a2.survey_vs_design(
+            lhs_pts, report["northing"], report["easting"], report["level"]
+        )
+        rhs_hit = a2.survey_vs_design(
+            rhs_pts, report["northing"], report["easting"], report["level"]
+        )
+        check(
+            "LHS offset is Alignment(2) survey_vs_design",
+            abs(got["lhs"]["offset"] - lhs_hit["offset"]) < 1e-9,
+            repr((got["lhs"]["offset"], lhs_hit["offset"])),
+        )
+        check(
+            "RHS level diff is Alignment(2) survey_vs_design",
+            abs(got["rhs"]["level_diff"] - rhs_hit["level_diff"]) < 1e-9,
+            repr((got["rhs"]["level_diff"], rhs_hit["level_diff"])),
+        )
+        # A survey on the LHS design point is on that edge.
+        on_lhs = a3.query_survey(
+            bundle, report["left_northing"], report["left_easting"], report["left_level"]
+        )
+        check("survey on LHS offset", abs(on_lhs["lhs"]["offset"]) < 1e-4, repr(on_lhs["lhs"]["offset"]))
+        check(
+            "survey on LHS level",
+            abs(on_lhs["lhs"]["level_diff"]) < 1e-4,
+            repr(on_lhs["lhs"]["level_diff"]),
+        )
+        check(
+            "survey on LHS matches its design O/S",
+            abs(on_lhs["offset"] - on_lhs["lhs"]["design_offset"]) < 1e-5,
+            repr((on_lhs["offset"], on_lhs["lhs"]["design_offset"])),
+        )
 
         # Round-trip: Alignment(2) design → AOut file → Alignment(3).
         design = a2.parse_alignment2_workbook(
@@ -141,6 +246,40 @@ def main() -> int:
                     f"survey {key} @ {ch:g}",
                     abs(survey_got[key] - survey_pt[key]) < 1e-6,
                     repr((survey_got[key], survey_pt[key])),
+                )
+            for side, e_key, lv_key in (
+                ("lhs", "left_easting", "left_level"),
+                ("rhs", "right_easting", "right_level"),
+            ):
+                edge = survey_got[side]
+                at_ch = a3.query_chainage(loaded, edge["chainage"])
+                check(
+                    f"{side} design E @ {ch:g}",
+                    abs(edge["design_easting"] - at_ch[e_key]) < 1e-4,
+                    repr((edge["design_easting"], at_ch[e_key])),
+                )
+                check(
+                    f"{side} design Lv @ {ch:g}",
+                    abs(edge["design_level"] - at_ch[lv_key]) < 1e-4,
+                    repr((edge["design_level"], at_ch[lv_key])),
+                )
+                # Same offset as projecting the survey onto that edge line.
+                edge_pts = [
+                    (row["chainage"], row[f"{side}_easting"], row[f"{side}_northing"], row[f"{side}_level"])
+                    for row in loaded["rows"]
+                ]
+                projected = a2.survey_vs_design(
+                    edge_pts, want["northing"] + 1.5, want["easting"] - 0.4, want["level"] + 0.2
+                )
+                check(
+                    f"{side} offset matches edge projection @ {ch:g}",
+                    abs(edge["offset"] - projected["offset"]) < 1e-9,
+                    repr((edge["offset"], projected["offset"])),
+                )
+                check(
+                    f"{side} level matches edge projection @ {ch:g}",
+                    abs(edge["level_diff"] - projected["level_diff"]) < 1e-9,
+                    repr((edge["level_diff"], projected["level_diff"])),
                 )
 
     if failures:
