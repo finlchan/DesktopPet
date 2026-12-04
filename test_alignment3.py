@@ -282,6 +282,174 @@ def main() -> int:
                     repr((edge["level_diff"], projected["level_diff"])),
                 )
 
+        # Bulk sheet: every survey row uses query_survey (SOP, LHS, and RHS).
+        on_line = a3.query_chainage(bundle, 1804.901)
+        on_lhs = a3.query_chainage(bundle, 1805.2)
+        surveys = [
+            (on_line["northing"], on_line["easting"], on_line["level"]),
+            (on_lhs["left_northing"], on_lhs["left_easting"], on_lhs["left_level"]),
+            (on_line["northing"] + 1.5, on_line["easting"] - 0.4, on_line["level"] + 0.2),
+            (on_line["northing"] - 0.8, on_line["easting"] + 2.2, on_line["level"] - 0.05),
+        ]
+
+        def _batch_book(path, *, chainage=False):
+            from openpyxl import Workbook
+
+            wb = Workbook()
+            ws = wb.active
+            headers = ["northing", "easting", "level"]
+            if chainage:
+                headers = ["chainage", *headers]
+            ws.append(headers)
+            for index, (north, east, level) in enumerate(surveys):
+                row = [north, east, level]
+                if chainage:
+                    row = [1800.0 + index, *row]
+                ws.append(row)
+            # Blank row and a half-filled row must not be treated as points.
+            ws.append([None, None, None] if not chainage else [None, None, None, None])
+            if chainage:
+                ws.append([1810.0, None, 1.0, None])
+            else:
+                ws.append([None, 1.0, None])
+            wb.save(path)
+            wb.close()
+
+        plain = Path(tmp) / "survey_plain.xlsx"
+        _batch_book(plain)
+        wb, ws, layout = a3.load_survey_batch_workbook(plain)
+        check("plain sheet upgraded", layout["sop"] and layout["lhs"] and layout["rhs"])
+        check("plain sheet has no chainage input", layout["chainage_in"] is None)
+        stats = a3.fill_survey_batch_sheet(ws, bundle, layout)
+        check("bulk filled 4", stats["filled"] == 4, repr(stats["filled"]))
+        check("bulk skipped 0", stats["skipped"] == 0, repr(stats))
+        check("bulk one partial error", stats["errors"] == 1, repr(stats["errors"]))
+        lines = a3.batch_result_lines(stats["rows"])
+        check("dialog has SOP LHS RHS rows", len(lines) == 4 * 3 + 1, repr(len(lines)))
+        check("dialog lines cycle", [line["line"] for line in lines[:3]] == ["SOP", "LHS", "RHS"])
+        check("SOP design O/S blank", lines[0]["design_offset"] == "", lines[0])
+        check("LHS design O/S shown", lines[1]["design_offset"] != "")
+        check("RHS design O/S shown", lines[2]["design_offset"] != "")
+        for index, (north, east, level) in enumerate(surveys):
+            want = a3.query_survey(bundle, north, east, level)
+            item = stats["rows"][index]["survey"]
+            # Sheet values round-trip through Excel, so allow a tiny tolerance.
+            same = True
+            for side in ("sop", "lhs", "rhs"):
+                got = item if side == "sop" else item[side]
+                ref = want if side == "sop" else want[side]
+                keys = (
+                    "chainage",
+                    "offset",
+                    "level_diff",
+                    "design_easting",
+                    "design_northing",
+                    "design_level",
+                )
+                if side != "sop":
+                    keys = keys + ("design_offset",)
+                for key in keys:
+                    if abs(got[key] - ref[key]) >= 1e-9:
+                        same = False
+            check(f"bulk point {index} is query_survey", same, repr(item["chainage"]))
+            sop_col = layout["sop"]["offset"]
+            lhs_col = layout["lhs"]["design_offset"]
+            rhs_col = layout["rhs"]["design_level"]
+            excel_row = layout["data_start"] + index
+            check(
+                f"excel SOP offset {index}",
+                abs(ws.cell(excel_row, sop_col).value - want["offset"]) < 1e-9,
+            )
+            check(
+                f"excel LHS design O/S {index}",
+                abs(ws.cell(excel_row, lhs_col).value - want["lhs"]["design_offset"]) < 1e-9,
+            )
+            check(
+                f"excel RHS design Lv {index}",
+                abs(ws.cell(excel_row, rhs_col).value - want["rhs"]["design_level"]) < 1e-9,
+            )
+            # Centreline-only would leave the edge offset equal to the SOP offset.
+            if abs(want["offset"] - want["lhs"]["offset"]) > 0.05:
+                check(
+                    f"edge offset differs from SOP {index}",
+                    abs(ws.cell(excel_row, layout["lhs"]["offset"]).value - want["offset"]) > 0.05,
+                )
+        # Point on the centreline is not on the LHS edge.
+        centre = stats["rows"][0]["survey"]
+        check(
+            "centreline point is off the LHS",
+            abs(centre["lhs"]["offset"]) > 1.0,
+            repr(centre["lhs"]["offset"]),
+        )
+        saved = Path(tmp) / "survey_out.xlsx"
+        a3.save_survey_batch_workbook(wb, saved)
+        wb.close()
+        again, again_ws, again_layout = a3.load_survey_batch_workbook(saved)
+        check(
+            "saved sheet reloads without a second upgrade",
+            again_layout["data_start"] == layout["data_start"],
+            repr((again_layout["data_start"], layout["data_start"])),
+        )
+        # Existing output cells stay put. Clear nothing; fill should skip.
+        second = a3.fill_survey_batch_sheet(again_ws, bundle, again_layout)
+        check("refill skips written rows", second["skipped"] == 4, repr(second))
+        check(
+            "refill keeps SOP offset",
+            abs(
+                again_ws.cell(again_layout["data_start"], again_layout["sop"]["offset"]).value
+                - centre["offset"]
+            )
+            < 1e-9,
+        )
+        again.close()
+
+        # Chainage column is kept and does not change the comparison.
+        with_ch = Path(tmp) / "survey_chainage.xlsx"
+        _batch_book(with_ch, chainage=True)
+        ch_wb, ch_ws, ch_layout = a3.load_survey_batch_workbook(with_ch)
+        check("chainage column kept", ch_layout["chainage_in"] is not None)
+        ch_stats = a3.fill_survey_batch_sheet(ch_ws, bundle, ch_layout)
+        check(
+            "chainage does not change SOP chainage",
+            abs(ch_stats["rows"][0]["survey"]["chainage"] - centre["chainage"]) < 1e-9,
+        )
+        check(
+            "chainage does not change LHS offset",
+            abs(ch_stats["rows"][1]["survey"]["lhs"]["offset"] - stats["rows"][1]["survey"]["lhs"]["offset"])
+            < 1e-9,
+        )
+        ch_lines = a3.batch_result_lines(ch_stats["rows"])
+        check("given chainage shown on SOP", ch_lines[0]["given_chainage"] == "1800.000", ch_lines[0])
+        # One SOP cell already filled: that group is left alone, edges still fill.
+        ch_wb.close()
+        ch_wb, ch_ws, ch_layout = a3.load_survey_batch_workbook(with_ch)
+        ch_ws.cell(ch_layout["data_start"], ch_layout["sop"]["chainage"]).value = 12345.0
+        partial = a3.fill_survey_batch_sheet(ch_ws, bundle, ch_layout)
+        check(
+            "prefilled SOP chainage kept",
+            ch_ws.cell(ch_layout["data_start"], ch_layout["sop"]["chainage"]).value == 12345.0,
+        )
+        check(
+            "prefilled row still writes LHS",
+            abs(
+                ch_ws.cell(ch_layout["data_start"], ch_layout["lhs"]["offset"]).value
+                - centre["lhs"]["offset"]
+            )
+            < 1e-9,
+        )
+        check("partial row still counts as filled", partial["rows"][0]["wrote"] is True)
+        ch_wb.close()
+
+        try:
+            a3.load_survey_batch_workbook(Path("testdata/alignment_batch_queries.xlsx"))
+            check("reject Alignment(1) batch sheet", False)
+        except ValueError as exc:
+            check(
+                "reject Alignment(1) batch sheet",
+                "OUTPUT SOP" in str(exc),
+                str(exc),
+            )
+
     if failures:
         print(f"{len(failures)} failed", file=sys.stderr)
         return 1
