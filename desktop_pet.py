@@ -5388,14 +5388,15 @@ class Alignment3CalcDialog(FramelessCalcDialog):
     level, so there is no design-element import and no resampling step.
     Section 2 keeps the SOP comparison and also compares the survey to
     the LHS and RHS edges with the same offset and level difference.
+    Section 3 runs that same comparison for every row of a survey Excel.
     Steel-blue panel on the shared single gold border.
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Alignment(3)")
-        self.setMinimumSize(680, 640)
-        self.resize(720, 780)
+        self.setMinimumSize(980, 820)
+        self.resize(1080, 900)
         self.setStyleSheet(
             self.styleSheet()
             + """
@@ -5408,9 +5409,36 @@ class Alignment3CalcDialog(FramelessCalcDialog):
                 border: 1px solid #c9a84c;
                 color: #f5e6c8;
             }
+            QTableWidget#a3Batch {
+                background-color: rgba(16, 36, 54, 230);
+                color: #f5e6c8;
+                gridline-color: rgba(201, 168, 76, 120);
+                border: 1px solid rgba(201, 168, 76, 160);
+                font-size: 8pt;
+            }
+            QTableWidget#a3Batch QHeaderView {
+                background-color: rgba(24, 48, 68, 230);
+                border: none;
+            }
+            QTableWidget#a3Batch QHeaderView::section {
+                background-color: rgba(24, 48, 68, 230);
+                color: #e8d48b;
+                border: none;
+                padding: 2px 4px;
+                font-size: 8pt;
+            }
+            QTableWidget#a3Batch QTableCornerButton::section {
+                background-color: rgba(24, 48, 68, 230);
+                border: none;
+            }
             """
         )
         self._bundle = None
+        self._batch_wb = None
+        self._batch_ws = None
+        self._batch_layout = None
+        self._batch_source_path = None
+        self._batch_filled = False
         root = install_ornate_calc_frame(self)
         # Steel-blue interior; the window border stays one gold line.
         self._calc_window_center._fill = QColor(16, 36, 54, WINDOW_CENTER_ALPHA)
@@ -5472,6 +5500,69 @@ class Alignment3CalcDialog(FramelessCalcDialog):
         self.result2.hide()
         box2_l.addWidget(self.result2)
         root.addWidget(box2)
+
+        # Box 3 — 大量運算. Same Import / Compute / Output as Alignment(1).
+        # Each survey row is compared with SOP, LHS, and RHS.
+        box3, box3_l = self._section_frame(
+            "3", "大量運算 (batch) — every survey point vs SOP, LHS, RHS"
+        )
+        batch_row = QHBoxLayout()
+        batch_row.setSpacing(6)
+        batch_import_btn = QPushButton("Import batch")
+        batch_import_btn.setObjectName("calcAction")
+        batch_import_btn.setFixedHeight(24)
+        batch_import_btn.setToolTip(
+            "Import a survey-point Excel "
+            "(northing, easting, level; chainage when the sheet has that column). "
+            "OUTPUT SOP / LHS / RHS are filled on Compute. "
+            "A plain header of those fields is enough — output columns are added."
+        )
+        batch_import_btn.clicked.connect(self._import_batch_excel)
+        batch_row.addWidget(batch_import_btn)
+        compute_btn = QPushButton("Compute")
+        compute_btn.setObjectName("calcAction")
+        compute_btn.setFixedHeight(24)
+        compute_btn.setToolTip(
+            "For every survey point, fill empty SOP, LHS, and RHS cells "
+            "with the same offset, level diff, and design E/N/Lv/O/S as section 2"
+        )
+        compute_btn.clicked.connect(self._compute_batch)
+        batch_row.addWidget(compute_btn)
+        batch_out_btn = QPushButton("Output")
+        batch_out_btn.setObjectName("calcAction")
+        batch_out_btn.setFixedHeight(24)
+        batch_out_btn.setToolTip(
+            "Save the completed batch workbook as Excel "
+            "(computes first if needed)"
+        )
+        batch_out_btn.clicked.connect(self._output_batch_excel)
+        batch_row.addWidget(batch_out_btn)
+        batch_row.addStretch()
+        box3_l.addLayout(batch_row)
+        self.batch_status = QLabel("No batch sheet loaded")
+        self.batch_status.setObjectName("calcFieldCaption")
+        self.batch_status.setWordWrap(True)
+        box3_l.addWidget(self.batch_status)
+        import alignment3 as a3
+
+        self.batch_table = QTableWidget(0, len(a3.BATCH_LINE_HEADERS))
+        self.batch_table.setObjectName("a3Batch")
+        self.batch_table.setHorizontalHeaderLabels(list(a3.BATCH_LINE_HEADERS))
+        self.batch_table.verticalHeader().setVisible(False)
+        self.batch_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.batch_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.batch_table.setWordWrap(False)
+        self.batch_table.setMinimumHeight(310)
+        self.batch_table.verticalHeader().setDefaultSectionSize(22)
+        self.batch_table.horizontalHeader().setStretchLastSection(True)
+        self.batch_table.horizontalHeader().setMinimumSectionSize(36)
+        for col, width in enumerate(
+            [36, 72, 96, 96, 72, 44, 78, 72, 78, 96, 96, 72, 78]
+        ):
+            self.batch_table.setColumnWidth(col, width)
+        self.batch_table.setColumnHidden(1, True)
+        box3_l.addWidget(self.batch_table)
+        root.addWidget(box3)
 
         root.addStretch()
         close_row = QHBoxLayout()
@@ -5567,6 +5658,142 @@ class Alignment3CalcDialog(FramelessCalcDialog):
         except ValueError as exc:
             self.result2.setText(f"Input error: {exc}")
             self.result2.show()
+
+    def _close_batch_workbook(self):
+        if self._batch_wb is None:
+            return
+        try:
+            self._batch_wb.close()
+        except Exception:
+            pass
+        self._batch_wb = None
+        self._batch_ws = None
+
+    def load_batch(self, path):
+        """Load a survey batch workbook. Used by Import batch and by tests."""
+        import alignment3 as a3
+
+        wb, ws, layout = a3.load_survey_batch_workbook(path)
+        self._close_batch_workbook()
+        self._batch_wb = wb
+        self._batch_ws = ws
+        self._batch_layout = layout
+        self._batch_source_path = str(path)
+        self._batch_filled = False
+        self.batch_table.setRowCount(0)
+        self.batch_table.setColumnHidden(1, not layout.get("chainage_in"))
+        n_rows = max(0, (ws.max_row or 0) - layout["data_start"] + 1)
+        chain = " · chainage column kept" if layout.get("chainage_in") else ""
+        self.batch_status.setText(
+            f"Batch loaded · {n_rows} data rows{chain} · Output empty until Compute"
+        )
+        return layout
+
+    def _import_batch_excel(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Alignment(3) survey batch",
+            "",
+            "Excel workbooks (*.xlsx *.xlsm);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            self.load_batch(path)
+        except Exception as exc:
+            self.batch_status.setText(f"Batch import failed: {exc}")
+            QMessageBox.warning(
+                self, "Alignment(3)", f"Batch import failed:\n{exc}"
+            )
+
+    def _reload_batch_from_source(self):
+        if not self._batch_source_path:
+            raise ValueError("Import a batch sheet first")
+        import alignment3 as a3
+
+        wb, ws, layout = a3.load_survey_batch_workbook(self._batch_source_path)
+        self._close_batch_workbook()
+        self._batch_wb = wb
+        self._batch_ws = ws
+        self._batch_layout = layout
+        self._batch_filled = False
+
+    def _show_batch_table(self, lines):
+        import alignment3 as a3
+
+        self.batch_table.setRowCount(len(lines))
+        for row, line in enumerate(lines):
+            for col, key in enumerate(a3.BATCH_LINE_KEYS):
+                item = QTableWidgetItem(line.get(key, ""))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.batch_table.setItem(row, col, item)
+        if self._batch_layout is not None:
+            self.batch_table.setColumnHidden(
+                1, not self._batch_layout.get("chainage_in")
+            )
+
+    def compute_batch(self):
+        """Fill the batch sheet and show SOP / LHS / RHS for every point."""
+        import alignment3 as a3
+
+        self._require_bundle()
+        if self._batch_source_path is None and self._batch_ws is None:
+            raise ValueError("Import a batch sheet first")
+        if self._batch_source_path:
+            self._reload_batch_from_source()
+        stats = a3.fill_survey_batch_sheet(
+            self._batch_ws, self._bundle, self._batch_layout
+        )
+        lines = a3.batch_result_lines(stats["rows"])
+        self._show_batch_table(lines)
+        self._batch_filled = True
+        points = len(stats["rows"])
+        self.batch_status.setText(
+            f"Computed · {points} points  ·  "
+            f"filled {stats['filled']}  ·  "
+            f"skipped {stats['skipped']}  ·  "
+            f"errors {stats['errors']}"
+        )
+        return stats
+
+    def _compute_batch(self):
+        try:
+            self.compute_batch()
+        except ValueError as exc:
+            self.batch_status.setText(str(exc))
+            QMessageBox.warning(self, "Alignment(3)", str(exc))
+        except Exception as exc:
+            self.batch_status.setText(f"Compute failed: {exc}")
+            QMessageBox.warning(self, "Alignment(3)", f"Compute failed:\n{exc}")
+
+    def _output_batch_excel(self):
+        if self._batch_wb is None or self._batch_ws is None:
+            QMessageBox.warning(
+                self,
+                "Alignment(3)",
+                "Import a batch sheet first, then Output.",
+            )
+            return
+        if not self._batch_filled:
+            self._compute_batch()
+            if not self._batch_filled:
+                return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Alignment(3) batch Output",
+            "Alignment_3_batch_out.xlsx",
+            "Excel workbooks (*.xlsx);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            import alignment3 as a3
+
+            saved = a3.save_survey_batch_workbook(self._batch_wb, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Alignment(3)", f"Output failed:\n{exc}")
+            return
+        self.batch_status.setText(f"Saved batch Output → {saved}")
 
 
 class FreeStationDialog(FramelessCalcDialog):
