@@ -114,6 +114,22 @@ Fallback when a file is absent: buildings／monsters → solid color; terrain �
 `assets/tiles/{sea,shallow,dirt,grass,oilfield,crater}-01.png` (or color if that is missing too). Hook:
 `hakoniwa.user_art` + `TileAtlas` / map paint in `view.py`.
 
+## Standalone acceptance (獨立箱庭島)
+
+Open only the island window (ocean skill path) without the full Desktop Pet tray:
+
+```bat
+run_hakoniwa_island.bat
+```
+
+```bash
+./run_hakoniwa_island.sh
+# or
+python -m hakoniwa --auto-skill-browser
+```
+
+See `hakoniwa/ACCEPTANCE.md`.
+
 ## Checklist after any map/view change
 
 1. Open the island map (or render the offscreen preview).

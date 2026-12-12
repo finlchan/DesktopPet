@@ -2881,7 +2881,6 @@ def test_tool_enabled_rules():
 
 def test_ocean_web_skill_files():
     """AI+Three.js ocean-water skill assets ship with the package."""
-    from pathlib import Path
     from hakoniwa.ocean_web import WEB_ROOT, webengine_available
 
     assert (WEB_ROOT / "index.html").is_file()
@@ -2891,6 +2890,15 @@ def test_ocean_web_skill_files():
         "ocean_web: skill files OK; webengine_available=",
         webengine_available(),
     )
+
+
+def test_standalone_entry_imports():
+    """``python -m hakoniwa`` entry modules import cleanly."""
+    import hakoniwa.__main__  # noqa: F401
+    from hakoniwa import standalone
+
+    assert callable(standalone.main)
+    print("hakoniwa standalone entry OK")
 
 
 def test_ocean_gl_offscreen_fallback():
@@ -4950,6 +4958,7 @@ def main():
     test_tool_enabled_rules()
     test_odometer_status_seen_skip()
     test_ocean_web_skill_files()
+    test_standalone_entry_imports()
     test_ocean_gl_offscreen_fallback()
     test_dialog_import_offscreen()
     test_oblique_preview_png_if_possible()
