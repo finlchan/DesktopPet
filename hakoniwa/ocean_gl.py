@@ -98,12 +98,13 @@ void main() {
     vec3 pos = vec3(xz.x, 0.0, xz.y);
 
     Wave waves[5];
-    // Dominant directions ≈ diamond edges (NE–SW / NW–SE), calm aerial swell.
-    waves[0] = Wave(normalize(vec2(1.0, 1.0)), 0.28, 9.5, 0.38, 0.1);
-    waves[1] = Wave(normalize(vec2(1.0, -1.0)), 0.22, 7.0, 0.34, 1.7);
-    waves[2] = Wave(normalize(vec2(0.2, 1.0)), 0.12, 4.2, 0.28, 0.9);
-    waves[3] = Wave(normalize(vec2(-0.85, 0.4)), 0.08, 2.6, 0.24, 2.4);
-    waves[4] = Wave(normalize(vec2(0.7, -0.3)), 0.05, 1.5, 0.20, 0.4);
+    // Dominant directions ≈ diamond edges (NE–SW / NW–SE). Amps/speeds
+    // kept readable in the map margins (in-grid tiles cover the center).
+    waves[0] = Wave(normalize(vec2(1.0, 1.0)), 0.55, 8.0, 0.42, 0.1);
+    waves[1] = Wave(normalize(vec2(1.0, -1.0)), 0.40, 5.5, 0.38, 1.7);
+    waves[2] = Wave(normalize(vec2(0.2, 1.0)), 0.22, 3.2, 0.32, 0.9);
+    waves[3] = Wave(normalize(vec2(-0.85, 0.4)), 0.14, 2.0, 0.28, 2.4);
+    waves[4] = Wave(normalize(vec2(0.7, -0.3)), 0.09, 1.2, 0.24, 0.4);
 
     float h = 0.0;
     vec3 N = vec3(0.0, 1.0, 0.0);
@@ -193,9 +194,11 @@ class OceanGLWidget(QOpenGLWidget):
         self._failed = False
         self._t0 = time.perf_counter()
         self._timer = QTimer(self)
-        self._timer.setInterval(33)  # ~30 fps — calm backdrop
-        self._timer.timeout.connect(self.update)
+        self._timer.setInterval(33)  # ~30 fps
+        # repaint() forces a synchronous GL frame even when stacked under the map.
+        self._timer.timeout.connect(self._tick)
         self.frameSwapped.connect(self._emit_frame)
+        self._locs: dict[str, int] = {}
 
     @property
     def is_alive(self) -> bool:
@@ -208,6 +211,11 @@ class OceanGLWidget(QOpenGLWidget):
     def stop(self) -> None:
         self._timer.stop()
 
+    def _tick(self) -> None:
+        """Drive animation; stacked-under widgets may skip paintEvent(update)."""
+        if self._ready and not self._failed and self.isVisible():
+            self.repaint()
+
     def initializeGL(self) -> None:
         try:
             prog = QOpenGLShaderProgram(self)
@@ -218,6 +226,15 @@ class OceanGLWidget(QOpenGLWidget):
             if not prog.link():
                 raise RuntimeError(prog.log())
             self._program = prog
+            self._locs = {
+                "uTime": prog.uniformLocation("uTime"),
+                "uRes": prog.uniformLocation("uRes"),
+                "uDeep": prog.uniformLocation("uDeep"),
+                "uShallow": prog.uniformLocation("uShallow"),
+                "uSkyLow": prog.uniformLocation("uSkyLow"),
+                "uSkyHigh": prog.uniformLocation("uSkyHigh"),
+                "uSunDir": prog.uniformLocation("uSunDir"),
+            }
 
             verts = array.array(
                 "f",
@@ -278,25 +295,19 @@ class OceanGLWidget(QOpenGLWidget):
         prog = self._program
         prog.bind()
         t = time.perf_counter() - self._t0
-        # Use int locations — PySide6 name overloads are picky about str/bytes.
-        loc_time = prog.uniformLocation("uTime")
-        loc_res = prog.uniformLocation("uRes")
-        loc_deep = prog.uniformLocation("uDeep")
-        loc_shallow = prog.uniformLocation("uShallow")
-        loc_sky_lo = prog.uniformLocation("uSkyLow")
-        loc_sky_hi = prog.uniformLocation("uSkyHigh")
-        loc_sun = prog.uniformLocation("uSunDir")
-        prog.setUniformValue(loc_time, float(t * 0.55))
+        # PySide6: setUniformValue(int, float) does NOT upload floats reliably —
+        # use setUniformValue1f or waves freeze on the first frame (uTime stuck).
+        prog.setUniformValue1f(self._locs["uTime"], float(t * 1.35))
         prog.setUniformValue(
-            loc_res,
+            self._locs["uRes"],
             QVector2D(float(max(self.width(), 1)), float(max(self.height(), 1))),
         )
         # Deep teal glass / cyan HUD palette (dialog overlays).
-        prog.setUniformValue(loc_deep, QVector3D(0.05, 0.14, 0.18))
-        prog.setUniformValue(loc_shallow, QVector3D(0.12, 0.42, 0.48))
-        prog.setUniformValue(loc_sky_lo, QVector3D(0.22, 0.38, 0.44))
-        prog.setUniformValue(loc_sky_hi, QVector3D(0.55, 0.72, 0.78))
-        prog.setUniformValue(loc_sun, QVector3D(-0.35, 0.55, 0.75))
+        prog.setUniformValue(self._locs["uDeep"], QVector3D(0.05, 0.14, 0.18))
+        prog.setUniformValue(self._locs["uShallow"], QVector3D(0.14, 0.48, 0.54))
+        prog.setUniformValue(self._locs["uSkyLow"], QVector3D(0.22, 0.38, 0.44))
+        prog.setUniformValue(self._locs["uSkyHigh"], QVector3D(0.55, 0.72, 0.78))
+        prog.setUniformValue(self._locs["uSunDir"], QVector3D(-0.35, 0.55, 0.75))
 
         self._vao.bind()
         fn.glDrawArrays(0x0004, 0, 6)  # GL_TRIANGLES
@@ -304,13 +315,14 @@ class OceanGLWidget(QOpenGLWidget):
         prog.release()
 
     def _emit_frame(self) -> None:
-        """After swap: hand FBO to the map blit path (not from inside paintGL)."""
+        """After swap: hand a *copy* of the FBO to the map blit path."""
         if not self._ready or self._failed:
             return
         try:
             img = self.grabFramebuffer()
             if img is not None and not img.isNull():
-                self.frameReady.emit(img)
+                # Detach from GL backing store so later frames cannot alias.
+                self.frameReady.emit(img.copy())
         except Exception:
             pass
 
