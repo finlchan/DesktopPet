@@ -36,7 +36,7 @@ void main() {
 """
 
 # Aerial oblique look-down (same language as the tile grid H/W≈0.65).
-# Full-viewport water plane — NO shoreline horizon / sky half-screen.
+# Multi-direction Gerstner + crest foam (Vault 80–style fold / dissolve).
 FRAG_SRC = """
 #version 330 core
 in vec2 vUv;
@@ -51,8 +51,8 @@ uniform vec3  uSkyHigh;
 uniform vec3  uSunDir;
 
 const float PI = 3.14159265;
-// Match hakoniwa.grid.OBLIQUE_Y_SCALE — foreshorten world Z on screen.
-const float OBLIQUE_Y = 0.65;
+const float OBLIQUE_Y = 0.65;  // hakoniwa.grid.OBLIQUE_Y_SCALE
+const int WAVE_COUNT = 12;
 
 struct Wave {
     vec2  dir;
@@ -62,86 +62,183 @@ struct Wave {
     float phase;
 };
 
-float gerstnerH(vec2 xz, Wave w, float t, out vec3 N) {
-    float k = 2.0 * PI / w.len;
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+// Cheap Worley (squared dist) for foam raft dissolve.
+float worley(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    float d = 1.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 g = vec2(float(x), float(y));
+            vec2 o = vec2(hash21(i + g), hash21(i + g + 19.7));
+            vec2 r = g + o - f;
+            d = min(d, dot(r, r));
+        }
+    }
+    return d;
+}
+
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; ++i) {
+        v += a * valueNoise(p);
+        a *= 0.5;
+        p = p * 2.07 + vec2(17.1, 9.3);
+    }
+    return v;
+}
+
+// Classic Gerstner: height A*sin, chop Q*A*dir*cos, fold Q*A*k*sin.
+void gerstner(
+    vec2 xz, Wave w, float t,
+    inout float h,
+    inout vec3 tangent, inout vec3 binormal,
+    inout float foldSum, inout float foldMax
+) {
+    float k = 2.0 * PI / max(w.len, 0.01);
     float c = sqrt(9.81 / k);
-    float d = dot(w.dir, xz) * k + c * t + w.phase;
-    float sinD = sin(d);
-    float cosD = cos(d);
-    float wa = w.amp * k;
-    N = normalize(vec3(
-        -w.dir.x * wa * cosD,
-        1.0 - w.steep * wa * sinD,
-        -w.dir.y * wa * cosD
-    ));
-    return w.amp * sinD;
+    float theta = dot(w.dir, xz) * k - c * t + w.phase;
+    float s = sin(theta);
+    float co = cos(theta);
+    float Q = w.steep;
+    float A = w.amp;
+    float QA = Q * A;
+
+    h += A * s;
+    tangent += vec3(
+        -w.dir.x * w.dir.x * QA * k * s,
+        w.dir.x * A * k * co,
+        -w.dir.x * w.dir.y * QA * k * s
+    );
+    binormal += vec3(
+        -w.dir.x * w.dir.y * QA * k * s,
+        w.dir.y * A * k * co,
+        -w.dir.y * w.dir.y * QA * k * s
+    );
+    foldSum += QA * k * s;
+    foldMax += A * k;  // normalize later; chop inside foldSum
+}
+
+void buildSpectrum(inout Wave waves[WAVE_COUNT]) {
+    // Randomized multi-direction spectrum — full 360°, no preferred march axis.
+    float Lmax = 8.5;
+    float Lmin = 0.85;
+    for (int i = 0; i < WAVE_COUNT; ++i) {
+        float fi = float(i) + 0.5;
+        float tL = fi / float(WAVE_COUNT);
+        float L = Lmax * pow(Lmin / Lmax, tL);
+        float h0 = hash21(vec2(0.17, fi * 2.3));
+        float h1 = hash21(vec2(fi * 4.1, 0.91));
+        float h2 = hash21(vec2(1.3, fi * 0.77));
+        float h3 = hash21(vec2(fi * 1.9, 3.7));
+        // Golden-angle spacing + jitter → even coverage around the circle.
+        float ang = fi * 2.399963 + h0 * 1.7 + (h1 - 0.5) * mix(0.4, 1.8, tL);
+        vec2 dir = normalize(vec2(cos(ang), sin(ang)));
+        float amp = 0.48 * pow(L / Lmax, 0.8) * mix(0.8, 1.25, h3);
+        float steep = mix(0.8, 0.32, tL) * mix(0.9, 1.15, h2);
+        float phase = h1 * 6.28318;
+        waves[i] = Wave(dir, amp, L, clamp(steep, 0.2, 0.92), phase);
+    }
 }
 
 void main() {
     vec2 uv = vUv;
     float aspect = max(uRes.x, 1.0) / max(uRes.y, 1.0);
 
-    // Orthographic map of the screen onto the water XZ plane, with the same
-    // oblique foreshortening as the diamond grid (screen Y is compressed).
-    // Camera is high above; view direction is nearly straight down with a
-    // slight SE tilt — never a standing shoreline looking at the horizon.
-    // Scale so swell wavelength sits near a few DEFAULT_CELL diamonds, not
-    // a cloudy continent-sized blotch under the island.
-    float worldScale = 28.0;
-    vec2 xz = vec2(
+    float worldScale = 22.0;
+    vec2 xz0 = vec2(
         (uv.x - 0.5) * aspect * worldScale,
         (uv.y - 0.5) * worldScale / OBLIQUE_Y
     );
 
-    // High altitude eye; slight offset so specular isn't dead-center.
-    vec3 ro = vec3(xz.x * 0.05, 32.0, xz.y * 0.05 - 4.0);
-    vec3 pos = vec3(xz.x, 0.0, xz.y);
+    Wave waves[WAVE_COUNT];
+    buildSpectrum(waves);
 
-    Wave waves[5];
-    // Dominant directions ≈ diamond edges (NE–SW / NW–SE). Amps/speeds
-    // kept readable in the map margins (in-grid tiles cover the center).
-    waves[0] = Wave(normalize(vec2(1.0, 1.0)), 0.55, 8.0, 0.42, 0.1);
-    waves[1] = Wave(normalize(vec2(1.0, -1.0)), 0.40, 5.5, 0.38, 1.7);
-    waves[2] = Wave(normalize(vec2(0.2, 1.0)), 0.22, 3.2, 0.32, 0.9);
-    waves[3] = Wave(normalize(vec2(-0.85, 0.4)), 0.14, 2.0, 0.28, 2.4);
-    waves[4] = Wave(normalize(vec2(0.7, -0.3)), 0.09, 1.2, 0.24, 0.4);
-
+    // Gerstner also shifts XZ (choppy); iterate once from xz0.
+    vec2 xz = xz0;
     float h = 0.0;
-    vec3 N = vec3(0.0, 1.0, 0.0);
-    for (int i = 0; i < 5; ++i) {
-        vec3 nI;
-        h += gerstnerH(pos.xz, waves[i], uTime, nI);
-        N += nI - vec3(0.0, 1.0, 0.0);
+    vec3 tangent = vec3(1.0, 0.0, 0.0);
+    vec3 binormal = vec3(0.0, 0.0, 1.0);
+    float foldSum = 0.0;
+    float foldMax = 0.0;
+    for (int i = 0; i < WAVE_COUNT; ++i) {
+        Wave w = waves[i];
+        float k = 2.0 * PI / max(w.len, 0.01);
+        float c = sqrt(9.81 / k);
+        float theta = dot(w.dir, xz0) * k - c * uTime + w.phase;
+        float co = cos(theta);
+        xz += w.dir * (w.steep * w.amp * co);
     }
-    N = normalize(N);
-    pos.y = h;
+    for (int i = 0; i < WAVE_COUNT; ++i) {
+        gerstner(xz0, waves[i], uTime, h, tangent, binormal, foldSum, foldMax);
+    }
+    vec3 N = normalize(cross(binormal, tangent));
+    vec3 pos = vec3(xz.x, h, xz.y);
+    vec3 ro = vec3(xz0.x * 0.03, 26.0, xz0.y * 0.03 - 2.5);
 
-    // View from above — Fresnel stays low; water body dominates (not sky).
     vec3 V = normalize(ro - pos);
     float ndotv = max(dot(N, V), 0.0);
-    float fres = pow(1.0 - ndotv, 5.0);
-    fres = mix(0.04, 0.35, fres);  // capped — aerial, not horizon mirror
+    float fres = mix(0.06, 0.42, pow(1.0 - ndotv, 4.0));
 
-    // Top-down depth cue: troughs darker teal, crests a touch cyan.
-    float depthHint = clamp(0.45 + h * 0.35 + N.y * 0.25, 0.0, 1.0);
+    // Higher contrast trough → crest for aerial readability.
+    float depthHint = clamp(0.35 + h * 0.55 + N.y * 0.2, 0.0, 1.0);
     vec3 water = mix(uDeep, uShallow, depthHint);
 
-    // Soft sky tint in the reflection only (no sky band drawn on screen).
+    vec2 nUv = xz0 * 0.7 + vec2(uTime * 0.15, -uTime * 0.11);
+    N = normalize(N + vec3((fbm(nUv) - 0.5) * 0.22, 0.0, (fbm(nUv + 9.0) - 0.5) * 0.22));
+
     vec3 R = reflect(-V, N);
     float skyT = clamp(R.y * 0.5 + 0.55, 0.0, 1.0);
     vec3 skyCol = mix(uSkyLow, uSkyHigh, skyT);
-    float sun = pow(max(dot(normalize(R), normalize(uSunDir)), 0.0), 96.0);
-    skyCol += vec3(0.65, 0.82, 0.92) * sun * 0.4;
+    float sun = pow(max(dot(normalize(R), normalize(uSunDir)), 0.0), 64.0);
+    skyCol += vec3(0.75, 0.88, 0.96) * sun * 0.5;
 
     vec3 col = mix(water, skyCol, fres);
 
-    // Subtle crest highlight (cheap aerial foam).
-    float crest = smoothstep(0.35, 0.85, h * 1.4 + (1.0 - N.y) * 1.2);
-    col = mix(col, vec3(0.55, 0.78, 0.82), crest * 0.14);
+    // Crest foam: fold + height peaks, Worley dissolve into whitecap rafts.
+    float foldN = foldSum / max(foldMax * 0.55, 1e-4);
+    float crest = clamp(
+        smoothstep(0.18, 0.55, foldN) * 0.85
+        + smoothstep(0.12, 0.5, h) * 0.55
+        + smoothstep(0.95, 0.7, N.y) * 0.35,
+        0.0, 1.0);
 
-    // Soft vignette for HUD contrast — still all water, no horizon fade.
+    vec2 foamUv = xz0 * vec2(1.25, 1.4)
+                + vec2(uTime * 0.5, -uTime * 0.22)
+                + vec2(-uTime * 0.18, uTime * 0.4);
+    float cells = 1.0 - worley(foamUv * 2.2);
+    float cells2 = 1.0 - worley(foamUv * 4.8 + 4.1);
+    float grain = fbm(foamUv * 3.8 + uTime * 0.16);
+    float cover = crest * mix(0.45, 1.0, grain);
+    float soft = 0.15;
+    float centre = (1.0 - cover) * (1.0 + soft * 2.0) - soft;
+    float foam = smoothstep(centre - soft, centre + soft, cells);
+    foam *= mix(0.55, 1.0, cells2);
+    foam *= crest;
+
+    vec3 foamCol = vec3(0.94, 0.97, 0.99);
+    col = mix(col, foamCol, clamp(foam * 0.9, 0.0, 0.88));
+
     float vig = smoothstep(1.25, 0.4, length((uv - 0.5) * vec2(1.05, 1.0)));
-    col *= mix(0.82, 1.0, vig);
+    col *= mix(0.86, 1.0, vig);
 
     fragColor = vec4(col, 1.0);
 }
@@ -297,14 +394,14 @@ class OceanGLWidget(QOpenGLWidget):
         t = time.perf_counter() - self._t0
         # PySide6: setUniformValue(int, float) does NOT upload floats reliably —
         # use setUniformValue1f or waves freeze on the first frame (uTime stuck).
-        prog.setUniformValue1f(self._locs["uTime"], float(t * 1.35))
+        prog.setUniformValue1f(self._locs["uTime"], float(t * 1.55))
         prog.setUniformValue(
             self._locs["uRes"],
             QVector2D(float(max(self.width(), 1)), float(max(self.height(), 1))),
         )
         # Deep teal glass / cyan HUD palette (dialog overlays).
-        prog.setUniformValue(self._locs["uDeep"], QVector3D(0.05, 0.14, 0.18))
-        prog.setUniformValue(self._locs["uShallow"], QVector3D(0.14, 0.48, 0.54))
+        prog.setUniformValue(self._locs["uDeep"], QVector3D(0.04, 0.12, 0.16))
+        prog.setUniformValue(self._locs["uShallow"], QVector3D(0.16, 0.52, 0.58))
         prog.setUniformValue(self._locs["uSkyLow"], QVector3D(0.22, 0.38, 0.44))
         prog.setUniformValue(self._locs["uSkyHigh"], QVector3D(0.55, 0.72, 0.78))
         prog.setUniformValue(self._locs["uSunDir"], QVector3D(-0.35, 0.55, 0.75))
