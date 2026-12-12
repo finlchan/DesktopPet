@@ -271,20 +271,9 @@ class HakoniwaMapWidget(QWidget):
             verts = diamond_vertices(cx, cy, self.cell)
             poly = QPolygonF([QPointF(x, y) for x, y in verts])
 
-            # With a live Gerstner backdrop, open water *is* the sea — skip
-            # opaque sea tops (no outlines: they draw a ghost grid on the sky).
-            # Shallow keeps a light cyan wash so the coast ring stays readable.
-            if self.live_ocean_background and paint_terrain == "sea":
-                pass
-            elif self.live_ocean_background and paint_terrain == "shallow":
-                path = QPainterPath()
-                path.addPolygon(poly)
-                painter.fillPath(path, QColor(60, 180, 190, 55))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(QColor(90, 200, 190, 90), 1.0))
-                painter.drawPolygon(poly)
-            else:
-                self._paint_terrain_top(painter, paint_terrain, cx, cy, poly)
+            # In-grid sea／shallow／land keep their normal tile paint. The living
+            # Gerstner ocean is only the backdrop *outside* the diamond lattice.
+            self._paint_terrain_top(painter, paint_terrain, cx, cy, poly)
 
             # Mountain family (山／溫泉山): bundled/user PNG as a building sprite
             # on top of the ground tile. Same AABB placement, no diamond clip.
