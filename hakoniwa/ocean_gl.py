@@ -3,7 +3,8 @@
 Inspired by popular 2025–2026 Three.js / WebGPU Gerstner+Fresnel demos
 (Vault 80 TSL foam, iodiot FFT, AI-assisted Gerstner patterns), but run as a
 lightweight QOpenGLWidget so the Qt desktop pet does not need WebEngine /
-WebGPU. Calm open-ocean swell; deep teal–cyan HUD palette; no shore foam.
+WebGPU. Aerial / look-down composition matching the oblique tile grid
+(H/W≈0.65) — not a shoreline horizon. Calm swell; deep teal–cyan HUD palette.
 """
 
 from __future__ import annotations
@@ -34,8 +35,8 @@ void main() {
 }
 """
 
-# Fullscreen Gerstner sheet: project a calm sea plane under a fixed camera,
-# displace with a few Gerstner components, shade with Fresnel + HUD palette.
+# Aerial oblique look-down (same language as the tile grid H/W≈0.65).
+# Full-viewport water plane — NO shoreline horizon / sky half-screen.
 FRAG_SRC = """
 #version 330 core
 in vec2 vUv;
@@ -50,6 +51,8 @@ uniform vec3  uSkyHigh;
 uniform vec3  uSunDir;
 
 const float PI = 3.14159265;
+// Match hakoniwa.grid.OBLIQUE_Y_SCALE — foreshorten world Z on screen.
+const float OBLIQUE_Y = 0.65;
 
 struct Wave {
     vec2  dir;
@@ -78,27 +81,29 @@ void main() {
     vec2 uv = vUv;
     float aspect = max(uRes.x, 1.0) / max(uRes.y, 1.0);
 
-    vec3 ro = vec3(0.0, 4.2, 10.0);
-    vec2 ndc = vec2((uv.x - 0.5) * aspect * 1.35, (uv.y - 0.42) * 1.55);
-    vec3 rd = normalize(vec3(ndc.x, ndc.y - 0.15, -1.35));
+    // Orthographic map of the screen onto the water XZ plane, with the same
+    // oblique foreshortening as the diamond grid (screen Y is compressed).
+    // Camera is high above; view direction is nearly straight down with a
+    // slight SE tilt — never a standing shoreline looking at the horizon.
+    // Scale so swell wavelength sits near a few DEFAULT_CELL diamonds, not
+    // a cloudy continent-sized blotch under the island.
+    float worldScale = 28.0;
+    vec2 xz = vec2(
+        (uv.x - 0.5) * aspect * worldScale,
+        (uv.y - 0.5) * worldScale / OBLIQUE_Y
+    );
 
-    float tHit = -ro.y / rd.y;
-    if (tHit < 0.0 || rd.y >= 0.0) {
-        float skyT = clamp(uv.y * 1.1, 0.0, 1.0);
-        vec3 sky = mix(uSkyLow, uSkyHigh, skyT);
-        float sun = pow(max(dot(normalize(rd), normalize(uSunDir)), 0.0), 48.0);
-        sky += vec3(0.55, 0.75, 0.85) * sun * 0.35;
-        fragColor = vec4(sky, 1.0);
-        return;
-    }
+    // High altitude eye; slight offset so specular isn't dead-center.
+    vec3 ro = vec3(xz.x * 0.05, 32.0, xz.y * 0.05 - 4.0);
+    vec3 pos = vec3(xz.x, 0.0, xz.y);
 
-    vec3 pos = ro + rd * tHit;
     Wave waves[5];
-    waves[0] = Wave(normalize(vec2(1.0, 0.25)), 0.22, 14.0, 0.55, 0.1);
-    waves[1] = Wave(normalize(vec2(0.7, -0.6)), 0.12, 7.5, 0.45, 1.7);
-    waves[2] = Wave(normalize(vec2(-0.4, 0.9)), 0.07, 3.8, 0.35, 0.9);
-    waves[3] = Wave(normalize(vec2(0.2, 1.0)), 0.04, 2.1, 0.30, 2.4);
-    waves[4] = Wave(normalize(vec2(-0.9, 0.15)), 0.03, 1.35, 0.25, 0.4);
+    // Dominant directions ≈ diamond edges (NE–SW / NW–SE), calm aerial swell.
+    waves[0] = Wave(normalize(vec2(1.0, 1.0)), 0.28, 9.5, 0.38, 0.1);
+    waves[1] = Wave(normalize(vec2(1.0, -1.0)), 0.22, 7.0, 0.34, 1.7);
+    waves[2] = Wave(normalize(vec2(0.2, 1.0)), 0.12, 4.2, 0.28, 0.9);
+    waves[3] = Wave(normalize(vec2(-0.85, 0.4)), 0.08, 2.6, 0.24, 2.4);
+    waves[4] = Wave(normalize(vec2(0.7, -0.3)), 0.05, 1.5, 0.20, 0.4);
 
     float h = 0.0;
     vec3 N = vec3(0.0, 1.0, 0.0);
@@ -110,34 +115,32 @@ void main() {
     N = normalize(N);
     pos.y = h;
 
-    float dist = length(pos.xz);
-    float fade = smoothstep(55.0, 12.0, dist);
-
+    // View from above — Fresnel stays low; water body dominates (not sky).
     vec3 V = normalize(ro - pos);
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-    fres = mix(0.08, 0.92, fres);
+    float ndotv = max(dot(N, V), 0.0);
+    float fres = pow(1.0 - ndotv, 5.0);
+    fres = mix(0.04, 0.35, fres);  // capped — aerial, not horizon mirror
 
-    float depthHint = clamp(0.35 + N.y * 0.4 - fres * 0.2, 0.0, 1.0);
+    // Top-down depth cue: troughs darker teal, crests a touch cyan.
+    float depthHint = clamp(0.45 + h * 0.35 + N.y * 0.25, 0.0, 1.0);
     vec3 water = mix(uDeep, uShallow, depthHint);
 
+    // Soft sky tint in the reflection only (no sky band drawn on screen).
     vec3 R = reflect(-V, N);
-    float skyT = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    float skyT = clamp(R.y * 0.5 + 0.55, 0.0, 1.0);
     vec3 skyCol = mix(uSkyLow, uSkyHigh, skyT);
-    float sun = pow(max(dot(normalize(R), normalize(uSunDir)), 0.0), 64.0);
-    skyCol += vec3(0.7, 0.85, 0.95) * sun * 0.55;
+    float sun = pow(max(dot(normalize(R), normalize(uSunDir)), 0.0), 96.0);
+    skyCol += vec3(0.65, 0.82, 0.92) * sun * 0.4;
 
     vec3 col = mix(water, skyCol, fres);
 
-    float crest = smoothstep(0.55, 0.95, h * 2.2 + (1.0 - N.y) * 1.5);
-    col = mix(col, vec3(0.72, 0.90, 0.92), crest * 0.18 * fade);
+    // Subtle crest highlight (cheap aerial foam).
+    float crest = smoothstep(0.35, 0.85, h * 1.4 + (1.0 - N.y) * 1.2);
+    col = mix(col, vec3(0.55, 0.78, 0.82), crest * 0.14);
 
-    float horizon = smoothstep(0.48, 0.62, uv.y);
-    vec3 skyBg = mix(uSkyLow, uSkyHigh, clamp(uv.y, 0.0, 1.0));
-    col = mix(col, skyBg, horizon * 0.55);
-    col = mix(skyBg * 0.85 + uDeep * 0.15, col, fade);
-
-    float vig = smoothstep(1.15, 0.35, length((uv - 0.5) * vec2(1.1, 1.0)));
-    col *= mix(0.78, 1.0, vig);
+    // Soft vignette for HUD contrast — still all water, no horizon fade.
+    float vig = smoothstep(1.25, 0.4, length((uv - 0.5) * vec2(1.05, 1.0)));
+    col *= mix(0.82, 1.0, vig);
 
     fragColor = vec4(col, 1.0);
 }
