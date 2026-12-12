@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A shore break: swell rolling in, steepening and breaking on a beach, three.js r187, WebGPU and TSL.">
+<title>Shore break: three.js r187, WebGPU, TSL</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #a9d6ea; font-family: system-ui, sans-serif; }
+  #c { width: 100vw; height: 100vh; display: block; touch-action: none; cursor: grab; }
+  #ui { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; align-items: center;
+        gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px;
+        background: rgba(255,255,255,0.85); color: #222; font-size: 14px; }
+  #ui input { flex: 1; min-width: 120px; }
+  #ui button { padding: 6px 12px; border-radius: 8px; border: 1px solid #999; background: #fff; cursor: pointer; }
+  #st { position: absolute; left: 12px; top: 12px; margin: 0; padding: 6px 10px; border-radius: 8px;
+        background: rgba(255,255,255,0.85); color: #333; font-size: 13px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<p id="st">Loading three.js r187…</p>
+<div id="ui">
+  <label for="h">Swell height</label>
+  <input type="range" id="h" min="0.6" max="2.5" step="0.1" value="1.6">
+  <span id="hv" style="min-width:48px;">1.6 m</span>
+  <button id="pb">Pause</button>
+  <button id="rb">Reset view</button>
+</div>
+<script>
+(async function(){
+const st = document.getElementById('st');
+const canvas = document.getElementById('c');
+const hInput = document.getElementById('h');
+const hv = document.getElementById('hv');
+const pb = document.getElementById('pb');
+const rb = document.getElementById('rb');
+try {
+let THREE;
+try { THREE = await import('https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js'); }
+catch (e1) { THREE = await import('https://unpkg.com/three@0.187.0/build/three.webgpu.js'); }
+const T = THREE.TSL;
+if (!T) throw new Error('TSL namespace missing from this three.js build');
+const { Fn, uniform, positionGeometry, positionWorld, cameraPosition, cameraViewMatrix, instanceIndex, uv, vec2, vec3, float, sin, floor, fract, dot, smoothstep, mix, select, normalize, max } = T;
+
+const PI = Math.PI, TAU = Math.PI * 2;
+const SLOPE = 0.05, DEEP = 7.0, OMEGA = 1.25, R0 = 1.5, D0 = 0.3;
+const S0 = D0 / SLOPE, SQ0 = Math.sqrt(S0);
+const TAU_K = 2.0 / Math.sqrt(9.81 * SLOPE);
+const PERIOD = TAU / OMEGA;
+const H0 = uniform(1.6);
+const uT = uniform(0);
+const RUN = H0.mul(4.5).add(2.5);
+
+// ---- Noise ----------------------------------------------------------------
+const hash2 = Fn(([p]) => {
+  const p3 = fract(vec3(p.x, p.y, p.x).mul(0.1031));
+  const p4 = p3.add(dot(p3, p3.yzx.add(33.33)));
+  return fract(p4.x.add(p4.y).mul(p4.z));
+});
+const vnoise = Fn(([p]) => {
+  const i = floor(p);
+  const f = fract(p);
+  const u = f.mul(f).mul(f.mul(-2.0).add(3.0));
+  const a = hash2(i);
+  const b = hash2(i.add(vec2(1.0, 0.0)));
+  const c = hash2(i.add(vec2(0.0, 1.0)));
+  const d = hash2(i.add(vec2(1.0, 1.0)));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+});
+const rotA = (q) => vec2(q.x.mul(0.8).sub(q.y.mul(0.6)), q.x.mul(0.6).add(q.y.mul(0.8)));
+const rotB = (q) => vec2(q.x.mul(0.28).add(q.y.mul(0.96)), q.y.mul(0.28).sub(q.x.mul(0.96)));
+
+// ---- Beach, travel time and wave phase -------------------------------------
+const bottomY = (x) => x.mul(SLOPE).min(1.6);
+const travel = (s) => s.add(S0).sqrt().sub(SQ0).mul(TAU_K);
+const zTerm = (z) => z.mul(0.05).add(vnoise(vec2(z.mul(0.03), 1.7)).sub(0.5).mul(2.5));
+const jit = (z, u1) => vnoise(vec2(z.mul(0.05), u1.mul(0.73))).sub(0.5).mul(0.3);
+function phaseAt(time, s, z) {
+  const u1 = time.add(travel(s)).mul(OMEGA).add(zTerm(z)).div(TAU);
+  return u1.add(jit(z, u1));
+}
+const ampOf = (u, z) => vnoise(vec2(u.mul(0.61).add(3.1), z.mul(0.02))).mul(0.7).add(0.65);
+
+function breakInfo(x, z) {
+  const s = x.negate().max(0.0);
+  const dRaw = bottomY(x).negate().max(0.0);
+  const d = dRaw.add(D0);
+  const u = phaseAt(uT, s, z);
+  const Hs = H0.mul(ampOf(u, z)).mul(float(DEEP).div(d).pow(0.25));
+  const b = smoothstep(float(0.45), float(0.78), Hs.div(d));
+  const ph = fract(u);
+  const w = mix(float(0.5), float(0.12), b);
+  return { s, d, dRaw, Hs, b, ph, w };
+}
+
+// ---- Sea surface height ----------------------------------------------------
+function waveH(x, z) {
+  const k = breakInfo(x, z);
+  const H = k.Hs.min(k.d.mul(0.78));
+  const w1 = k.w.oneMinus();
+  const back = k.ph.div(w1).mul(PI).cos();
+  const front = k.ph.sub(w1).div(k.w).mul(PI).cos().negate();
+  const prof = select(k.ph.lessThan(w1), back, front);
+  const tt = uT.add(travel(k.s));
+  const deepFade = smoothstep(float(0.5), float(3.0), k.dRaw);
+  const swells = sin(tt.mul(0.85).sub(z.mul(0.11)).add(2.0)).mul(0.16)
+    .add(sin(tt.mul(1.63).add(z.mul(0.17)).add(0.7)).mul(0.09))
+    .add(sin(tt.mul(0.52).add(z.mul(0.045)).add(4.1)).mul(0.2));
+  const p = vec2(x, z);
+  const chop = vnoise(vec2(x.mul(0.35).add(uT.mul(0.5)), z.mul(0.35).sub(uT.mul(0.2)))).sub(0.5).mul(0.24)
+    .add(vnoise(rotA(p).mul(0.9).add(vec2(uT.mul(0.7), uT.mul(0.4)))).sub(0.5).mul(0.1));
+  const wq = vnoise(p.mul(0.07)).mul(6.0);
+  const rip = sin(x.mul(0.9).add(z.mul(0.5)).add(uT.mul(1.7)).add(wq)).mul(0.04)
+    .add(sin(x.mul(-0.4).add(z.mul(1.3)).sub(uT.mul(1.3)).sub(wq.mul(1.3))).mul(0.03))
+    .add(sin(x.mul(2.3).sub(z.mul(1.9)).add(uT.mul(2.9)).add(wq.mul(0.7))).mul(0.016))
+    .add(sin(x.mul(3.7).add(z.mul(3.1)).add(uT.mul(3.6)).add(wq.mul(1.9))).mul(0.009));
+  const fade = smoothstep(float(0.1), float(1.5), k.dRaw);
+  return H.mul(0.5).mul(prof.add(k.b.mul(0.3)))
+    .add(swells.add(chop).mul(H0).mul(deepFade))
+    .add(rip.mul(fade));
+}
+
+// ---- Swash (run-up and backwash on the sand) -------------------------------
+function swash(z) {
+  const u0 = phaseAt(uT, float(0.0), z);
+  const n = floor(u0);
+  const f = fract(u0);
+  const Rof = (k) => RUN.mul(ampOf(k, z)).mul(vnoise(vec2(z.mul(0.08), k.mul(7.3).add(0.5))).mul(0.5).add(0.75));
+  const traj = (R, tr) => {
+    const t = tr.div(1.5).clamp(0.0, 1.0);
+    return R.mul(t.pow(0.6).mul(PI).sin()).sub(smoothstep(float(0.5), float(1.0), t).mul(R0));
+  };
+  const Rn = Rof(n);
+  const Rp = Rof(n.sub(1.0));
+  const xA = traj(Rn, f);
+  const xB = traj(Rp, f.add(1.0));
+  const q = f.oneMinus().mul(PERIOD / TAU_K).add(SQ0);
+  const xF = q.mul(q).sub(S0).negate().add(0.3);
+  const lobes = vnoise(vec2(z.mul(0.7), uT.mul(0.15))).sub(0.5).mul(0.7);
+  const xs = max(max(xA, xB), xF).add(lobes);
+  return { xs, Rn, Rp, f };
+}
+
+// ---- Foam ------------------------------------------------------------------
+function foamField(x, z) {
+  const p = vec2(x.add(uT.mul(0.15)), z.add(uT.mul(0.05)));
+  const wv = vec2(vnoise(p.mul(0.31)), vnoise(p.mul(0.31).add(vec2(17.3, 5.1)))).sub(0.5).mul(3.0);
+  const q = p.add(wv);
+  const fb = vnoise(q.mul(0.9)).mul(0.45)
+    .add(vnoise(rotA(q).mul(2.1).add(3.7)).mul(0.28))
+    .add(vnoise(rotB(q).mul(4.7).add(9.2)).mul(0.17))
+    .add(vnoise(q.mul(9.5).add(1.3)).mul(0.1));
+  const rg = vnoise(rotA(q).mul(1.6).add(11.0)).mul(2.0).sub(1.0).abs().oneMinus();
+  const tex = fb.mul(0.65).add(rg.mul(rg).mul(0.35));
+  const cov = vnoise(p.mul(0.11).add(40.0)).mul(0.6).add(0.7);
+  return { tex, cov };
+}
+function foamMask(c, ff) {
+  const c2 = c.mul(ff.cov).min(1.0);
+  const lo = c2.oneMinus().sub(0.2);
+  return smoothstep(lo, lo.add(0.4), ff.tex).mul(smoothstep(float(0.02), float(0.12), c2));
+}
+const toView = (n) => T.transformNormalToView ? T.transformNormalToView(n) : n.transformDirection(cameraViewMatrix);
+
+// ---- Water -----------------------------------------------------------------
+const x = positionGeometry.x;
+const z = positionGeometry.z;
+const sw = swash(z);
+const film = sw.xs.sub(x).mul(0.05).clamp(0.0, 0.12);
+const h0 = waveH(x, z);
+const surfY = max(h0, bottomY(x).add(film)).add(0.005);
+
+const waterGeo = new THREE.PlaneGeometry(330, 400, 792, 256).rotateX(-Math.PI / 2).translate(-135, 0, 0);
+const waterMat = new THREE.MeshStandardNodeMaterial({ metalness: 0.0, transparent: true });
+waterMat.positionNode = vec3(x, surfY, z);
+
+const e = 0.14;
+const dhdx = waveH(x.add(e), z).sub(h0).div(e);
+const dhdz = waveH(x, z.add(e)).sub(h0).div(e);
+const nWorld = normalize(vec3(dhdx.negate(), float(1.0), dhdz.negate()));
+waterMat.normalNode = toView(nWorld);
+
+const k = breakInfo(x, z);
+const dw = surfY.sub(bottomY(x)).max(0.0);
+const edge = smoothstep(float(0.0), float(0.3), sw.xs.sub(x));
+const pW = vec2(x, z);
+const tint = vnoise(pW.mul(0.04).add(vec2(uT.mul(0.02), 0.0))).mul(0.35).add(vnoise(rotB(pW).mul(0.013).add(5.0)).mul(0.35)).add(0.65);
+const body = mix(vec3(0.04, 0.55, 0.5), vec3(0.004, 0.06, 0.11), dw.mul(-0.45).exp().oneMinus()).mul(tint);
+const frontFoam = smoothstep(k.w.mul(1.8).oneMinus(), float(1.0), k.ph);
+const trailFoam = k.ph.mul(-4.0).exp();
+const cBreak = k.b.mul(max(frontFoam, trailFoam).mul(0.9).add(0.1));
+const swZone = smoothstep(float(-5.0), float(-1.0), x);
+const cEdge = sw.xs.sub(x).max(0.0).mul(-0.9).exp();
+const cSwash = swZone.mul(max(cEdge, float(0.3)));
+const ff = foamField(x, z);
+const foam = foamMask(max(cBreak, cSwash), ff);
+const V = normalize(cameraPosition.sub(positionWorld));
+const fres = dot(nWorld, V).max(0.0).oneMinus().pow(5.0);
+waterMat.colorNode = mix(body, vec3(0.95, 0.95, 0.95), foam);
+waterMat.roughnessNode = mix(float(0.06), float(0.8), foam);
+waterMat.emissiveNode = vec3(0.45, 0.68, 0.82).mul(fres).mul(0.6).mul(foam.oneMinus());
+waterMat.opacityNode = max(dw.mul(-5.0).exp().oneMinus().clamp(0.18, 0.96), foam.mul(0.95)).mul(edge);
+const water = new THREE.Mesh(waterGeo, waterMat);
+
+// ---- Sand ------------------------------------------------------------------
+const sandGeo = new THREE.PlaneGeometry(120, 400, 8, 8).rotateX(-Math.PI / 2).translate(20, 0, 0);
+const sandMat = new THREE.MeshStandardNodeMaterial({ metalness: 0.0 });
+sandMat.positionNode = vec3(x, bottomY(x), z);
+const gate = smoothstep(float(0.47), float(0.55), sw.f);
+const sN = gate;
+const sP = sw.f.oneMinus();
+const band = (R, s) => { const q = x.sub(R).div(0.3); return q.mul(q).negate().exp().mul(s); };
+const below = (R) => smoothstep(R.sub(1.5), R, x).oneMinus();
+const glossLine = max(max(sw.xs, mix(float(-R0), sw.Rn, gate)), sw.Rp.add(R0).mul(sP).sub(R0));
+const gloss = smoothstep(glossLine.sub(0.6), glossLine.add(0.4), x).oneMinus();
+const damp = smoothstep(RUN.mul(0.6), RUN.mul(1.3), x).oneMinus();
+const exposed = smoothstep(float(0.0), float(0.6), x.sub(sw.xs));
+const cLace = max(below(sw.Rn).mul(sN), below(sw.Rp).mul(sP)).mul(0.45).mul(exposed);
+const cLine = max(band(sw.Rn, sN), band(sw.Rp, sP));
+const foamS = foamMask(max(cLace, cLine), ff);
+const grain = vnoise(pW.mul(8.0)).mul(0.1).add(vnoise(rotA(pW).mul(0.9)).mul(0.1)).add(0.9);
+const sandCol = mix(vec3(0.72, 0.6, 0.36), vec3(0.36, 0.28, 0.17), max(damp.mul(0.6), gloss)).mul(grain);
+sandMat.colorNode = mix(sandCol, vec3(0.93, 0.93, 0.9), foamS.mul(0.9));
+sandMat.roughnessNode = mix(float(0.95), float(0.22), gloss.mul(foamS.oneMinus()));
+const sand = new THREE.Mesh(sandGeo, sandMat);
+
+// ---- Spray particles -------------------------------------------------------
+const COUNT = 14000, LIFE = 1.2;
+const id = instanceIndex.toFloat();
+const tl = uT.div(LIFE).add(hash2(vec2(id, 3.0)));
+const cyc = floor(tl);
+const lifeT = fract(tl);
+const age = lifeT.mul(LIFE);
+const ts = uT.sub(age);
+const rnd = (j) => hash2(vec2(id.add(j * 17.0), cyc.add(j * 5.3)));
+const zP = rnd(1).sub(0.5).mul(220.0);
+const sT = rnd(2).mul(H0.mul(34.0));
+const mW = floor(phaseAt(ts, sT, zP).add(0.5));
+let u1 = mW.sub(jit(zP, mW));
+u1 = mW.sub(jit(zP, u1));
+u1 = mW.sub(jit(zP, u1));
+const tauC = u1.mul(TAU).sub(zTerm(zP)).div(OMEGA).sub(ts);
+const qC = tauC.max(0.0).div(TAU_K).add(SQ0);
+const sC = qC.mul(qC).sub(S0).max(0.0);
+const dC = sC.mul(SLOPE).add(D0);
+const HsC = H0.mul(ampOf(mW, zP)).mul(float(DEEP).div(dC).pow(0.25));
+const bC = smoothstep(float(0.5), float(0.8), HsC.div(dC));
+const HC = HsC.min(dC.mul(0.78));
+const cC = dC.mul(9.81).sqrt();
+const vx = cC.mul(rnd(3).mul(0.7).add(0.85));
+const vy = HC.sqrt().mul(rnd(4).mul(rnd(4)).mul(4.2).add(0.8));
+const vz = rnd(5).sub(0.5).mul(1.8);
+const pPos = vec3(
+  sC.negate().add(rnd(7).mul(0.6)).add(vx.mul(age)),
+  HC.mul(0.6).add(vy.mul(age)).sub(age.mul(age).mul(4.9)),
+  zP.add(vz.mul(age))
+);
+const alive = smoothstep(float(0.0), float(0.15), tauC).mul(bC).mul(smoothstep(float(0.2), float(0.6), HC));
+const pAlpha = alive.mul(lifeT.oneMinus()).mul(smoothstep(float(0.0), float(0.06), lifeT)).mul(0.75);
+const pAlphaV = pAlpha.toVarying ? pAlpha.toVarying() : T.varying(pAlpha);
+const sprayMat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false });
+sprayMat.positionNode = pPos;
+sprayMat.scaleNode = alive.mul(rnd(6).mul(0.22).add(0.07)).mul(lifeT.mul(1.4).add(0.6)).mul(H0.mul(0.3).add(0.6));
+sprayMat.colorNode = vec3(0.96, 0.97, 0.98);
+sprayMat.opacityNode = pAlphaV.mul(smoothstep(float(0.15), float(0.5), uv().sub(0.5).length()).oneMinus());
+const spray = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), sprayMat, COUNT);
+spray.frustumCulled = false;
+
+// ---- Shore splash ----------------------------------------------------------
+const COUNT2 = 10000, LIFE2 = 1.0;
+const zQ = hash2(vec2(id, 11.0)).sub(0.5).mul(220.0);
+const uQ = phaseAt(uT, float(0.0), zQ);
+const nQ = floor(uQ);
+const fQ = fract(uQ);
+const rq = (j) => hash2(vec2(id.add(j * 13.0), nQ.add(j * 3.7)));
+const r1 = rq(1);
+const spawnF = r1.mul(r1).mul(0.2);
+const ageQ = fQ.sub(spawnF).mul(PERIOD);
+const lifeQ = ageQ.div(LIFE2);
+const ampQ = ampOf(nQ, zQ);
+const runQ = RUN.mul(ampQ).mul(vnoise(vec2(zQ.mul(0.08), nQ.mul(7.3).add(0.5))).mul(0.5).add(0.75));
+const xQ0 = runQ.mul(spawnF.div(1.5).pow(0.6).mul(PI).sin());
+const power = H0.sqrt().mul(ampQ).mul(spawnF.mul(-3.0).add(1.0));
+const mist = rq(8).greaterThan(0.85);
+const vxQ = rq(3).mul(3.0).add(1.5).mul(power);
+const vyQ = rq(4).mul(rq(5)).mul(5.5).add(1.2).mul(power).mul(select(mist, float(0.55), float(1.0)));
+const vzQ = rq(6).sub(0.5).mul(3.0);
+const qPos = vec3(
+  xQ0.add(vxQ.mul(ageQ)),
+  bottomY(xQ0).add(0.1).add(vyQ.mul(ageQ)).sub(ageQ.mul(ageQ).mul(4.9)),
+  zQ.add(rq(9).sub(0.5).mul(2.0)).add(vzQ.mul(ageQ))
+);
+const gateQ = smoothstep(float(0.0), float(0.04), lifeQ).mul(smoothstep(float(0.95), float(1.0), lifeQ).oneMinus());
+const fadeQ = smoothstep(float(0.5), float(1.0), lifeQ).oneMinus();
+const qAlpha = gateQ.mul(fadeQ).mul(select(mist, float(0.28), float(0.8)));
+const qAlphaV = qAlpha.toVarying ? qAlpha.toVarying() : T.varying(qAlpha);
+const splashMat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false });
+splashMat.positionNode = qPos;
+splashMat.scaleNode = gateQ.mul(rq(7).mul(0.2).add(0.07)).mul(lifeQ.mul(1.5).add(0.6)).mul(H0.mul(0.3).add(0.6)).mul(select(mist, float(3.5), float(1.0)));
+splashMat.colorNode = vec3(0.96, 0.97, 0.98);
+splashMat.opacityNode = qAlphaV.mul(smoothstep(float(0.15), float(0.5), uv().sub(0.5).length()).oneMinus());
+const splash = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), splashMat, COUNT2);
+splash.frustumCulled = false;
+
+// ---- Renderer and scene ----------------------------------------------------
+const renderer = new THREE.WebGPURenderer({ canvas, antialias: true });
+await renderer.init();
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+const scene = new THREE.Scene();
+const skyCol = new THREE.Color(0xa9d6ea);
+scene.background = skyCol;
+scene.fog = new THREE.Fog(skyCol, 70, 300);
+scene.add(sand, water, spray, splash);
+const sun = new THREE.DirectionalLight(0xfff1d6, 3.2);
+sun.position.set(-40, 60, -50);
+scene.add(sun, new THREE.HemisphereLight(0xcfeaff, 0x8a7a55, 1.1));
+
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+
+// ---- Camera controls -------------------------------------------------------
+const HOME = { tx: 0, tz: -4, theta: Math.atan2(-24, 38), phi: Math.acos(4.5 / Math.hypot(24, 4.5, 38)), r: Math.hypot(24, 4.5, 38) };
+const cam = Object.assign({}, HOME);
+const TY = 0.2;
+function applyCam() {
+  cam.phi = Math.min(Math.max(cam.phi, 0.08), 1.53);
+  cam.r = Math.min(Math.max(cam.r, 3), 160);
+  cam.tx = Math.min(Math.max(cam.tx, -120), 30);
+  cam.tz = Math.min(Math.max(cam.tz, -150), 150);
+  const sp = Math.sin(cam.phi);
+  camera.position.set(cam.tx + cam.r * sp * Math.sin(cam.theta), TY + cam.r * Math.cos(cam.phi), cam.tz + cam.r * sp * Math.cos(cam.theta));
+  camera.lookAt(cam.tx, TY, cam.tz);
+}
+function pan(dx, dy) {
+  const s = cam.r * 0.0016;
+  const ct = Math.cos(cam.theta), sn = Math.sin(cam.theta);
+  cam.tx += (-ct * dx - sn * dy) * s;
+  cam.tz += (sn * dx - ct * dy) * s;
+}
+applyCam();
+
+const pts = new Map();
+let pinch = 0, midX = 0, midY = 0, panMode = false;
+function pinchState() {
+  const a = [...pts.values()];
+  pinch = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
+  midX = (a[0].x + a[1].x) / 2; midY = (a[0].y + a[1].y) / 2;
+}
+canvas.addEventListener('pointerdown', (ev) => {
+  canvas.setPointerCapture(ev.pointerId);
+  pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  panMode = ev.button === 2 || ev.button === 1 || ev.shiftKey;
+  if (pts.size === 2) pinchState();
+  canvas.style.cursor = 'grabbing';
+});
+canvas.addEventListener('pointermove', (ev) => {
+  const p = pts.get(ev.pointerId);
+  if (!p) return;
+  const dx = ev.clientX - p.x, dy = ev.clientY - p.y;
+  p.x = ev.clientX; p.y = ev.clientY;
+  if (pts.size === 1) {
+    if (panMode) pan(dx, dy);
+    else { cam.theta -= dx * 0.005; cam.phi -= dy * 0.005; }
+  } else if (pts.size === 2) {
+    const oldPinch = pinch, ox = midX, oy = midY;
+    pinchState();
+    if (oldPinch > 0 && pinch > 0) cam.r *= oldPinch / pinch;
+    pan(midX - ox, midY - oy);
+  }
+  applyCam();
+});
+function endPtr(ev) {
+  pts.delete(ev.pointerId);
+  if (pts.size === 0) canvas.style.cursor = 'grab';
+}
+canvas.addEventListener('pointerup', endPtr);
+canvas.addEventListener('pointercancel', endPtr);
+canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+canvas.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  cam.r *= Math.exp(ev.deltaY * 0.0012);
+  applyCam();
+}, { passive: false });
+rb.onclick = () => { Object.assign(cam, HOME); applyCam(); };
+
+const isGPU = renderer.backend && renderer.backend.isWebGPUBackend;
+st.textContent = 'three.js r' + THREE.REVISION + ', ' + (isGPU ? 'WebGPU backend' : 'WebGL 2 fallback backend');
+
+// ---- Loop ------------------------------------------------------------------
+let paused = false, last = performance.now(), W = 0, Hh = 0;
+pb.onclick = () => { paused = !paused; pb.textContent = paused ? 'Play' : 'Pause'; };
+hInput.oninput = () => { H0.value = +hInput.value; hv.textContent = (+hInput.value).toFixed(1) + ' m'; };
+
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (w !== W || h !== Hh) { W = w; Hh = h; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  if (!paused) uT.value += Math.min((now - last) / 1000, 0.1);
+  last = now;
+  renderer.render(scene, camera);
+});
+} catch (err) {
+  st.style.color = '#b00020';
+  st.textContent = "Couldn't start the scene: " + (err && err.message ? err.message : err);
+}
+})();
+</script>
+</body>
+</html>

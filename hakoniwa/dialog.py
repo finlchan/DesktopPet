@@ -158,7 +158,11 @@ from .odometer import (
 )
 from .remote import HakoniwaRemote, HakoniwaRemoteError, try_connect
 from .save import default_save_path, load_island, save_island
-from .ocean_gl import OceanGLWidget, configure_gl_format, ocean_gl_supported
+from .ocean_web import (
+    OceanWebWidget,
+    open_chrome_skill_preview,
+    webengine_available,
+)
 from .tiles import ATLAS
 from .user_art import configure_user_art
 from .view import HakoniwaMapWidget
@@ -715,13 +719,17 @@ class HakoniwaMapHud(QWidget):
         self.setStyleSheet(HAKONIWA_HUD_STYLE)
         self.map = map_widget
         self.map.setParent(self)
-        # Live Gerstner ocean under the translucent map (PNG fallback if GL N/A).
-        self.ocean: OceanGLWidget | None = None
-        if ocean_gl_supported():
-            configure_gl_format()
-            self.ocean = OceanGLWidget(self)
+        # Living ocean from AI+Three.js WebGPU skill (wolffe ocean-water), not GLSL.
+        # If Qt WebEngine lacks WebGPU, margins fall back to PNG and status explains it.
+        self.ocean: OceanWebWidget | None = None
+        self.ocean_web_status = "not started"
+        if webengine_available():
+            self.ocean = OceanWebWidget(self)
             self.ocean.frameReady.connect(self.map.set_ocean_frame)
+            self.ocean.statusChanged.connect(self._on_ocean_web_status)
             self.ocean.stackUnder(self.map)
+        else:
+            self.ocean_web_status = "Qt WebEngine not available"
         self.map.lower()
         if self.ocean is not None:
             self.ocean.stackUnder(self.map)
@@ -1641,6 +1649,12 @@ class HakoniwaMapHud(QWidget):
         if watched is self.map and event.type() == QEvent.Type.Show:
             self._raise_overlays()
         return super().eventFilter(watched, event)
+
+    def _on_ocean_web_status(self, msg: str) -> None:
+        """Track Three.js skill WebGPU status (no GLSL substitute)."""
+        self.ocean_web_status = msg
+        if self.ocean is not None and self.ocean._failed:
+            self.map.set_ocean_frame(None)
 
     def _raise_overlays(self) -> None:
         # Bottom → top: ocean, map, HUD chrome.

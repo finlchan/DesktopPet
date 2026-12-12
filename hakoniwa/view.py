@@ -70,7 +70,7 @@ class HakoniwaMapWidget(QWidget):
         self._panning = False
         self._pan_last: Optional[QPoint] = None
         self._atlas = ATLAS
-        # Latest Gerstner frame from OceanGLWidget (blit path — reliable over Qt GL).
+        # Latest Three.js skill frame from OceanWebWidget (blit path).
         self._ocean_frame: Optional[QImage] = None
         self.live_ocean_background = False
         self.setMinimumSize(420, 420)
@@ -162,15 +162,15 @@ class HakoniwaMapWidget(QWidget):
         self.update()
 
     def set_ocean_frame(self, image: Optional[QImage]) -> None:
-        """Push a Gerstner framebuffer for the next paint (or None to disable)."""
+        """Push a Three.js skill framebuffer for the next paint (or None)."""
         self._ocean_frame = image
         self.live_ocean_background = image is not None and not image.isNull()
         self.update()
 
     def _paint_background(self, painter: QPainter) -> None:
-        """Sea backdrop: live Gerstner frame, PNG, or teal wash.
+        """Sea backdrop: live Three.js skill frame, PNG, or teal wash.
 
-        Sea *cells* are still tiled on top either way.
+        Sea *cells* are still tiled on top either way. Living ocean is margins only.
         """
         frame = self._ocean_frame
         if frame is not None and not frame.isNull():
@@ -272,7 +272,7 @@ class HakoniwaMapWidget(QWidget):
             poly = QPolygonF([QPointF(x, y) for x, y in verts])
 
             # In-grid sea／shallow／land keep their normal tile paint. The living
-            # Gerstner ocean is only the backdrop *outside* the diamond lattice.
+            # Three.js ocean is only the backdrop *outside* the diamond lattice.
             self._paint_terrain_top(painter, paint_terrain, cx, cy, poly)
 
             # Mountain family (山／溫泉山): bundled/user PNG as a building sprite
