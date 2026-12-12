@@ -104,7 +104,7 @@ optional override for the missile pit.
 | Category | Filenames |
 |---|---|
 | Terrain | `sea.png` `shallow.png` `oilfield.png` `dirt.png` `crater.png` `grass.png` `forest.png` `mountain.png` `onsen_mountain.png` |
-| Backdrop | `ocean-background.png` |
+| Backdrop | Live Gerstner ocean (`hakoniwa.ocean_gl.OceanGLWidget`) under the translucent map when OpenGL is available; else `ocean-background.png` / dark-teal wash |
 
 | Buildings | `farm.png` `factory.png` `quarry.png` `village.png` `town.png` `city.png` `defense.png` `missile_base.png` `undersea_base.png` `decoy.png` `harbor.png` `shipyard.png` `breakwater.png` `monument.png` `bank.png` `supermarket.png` `shrine.png` `park.png` `airport.png` `rocket_base.png` `hotel.png` `casino.png` `university.png` `research_lab.png` `aquafarm.png` `amusement_park.png` `power_plant.png` `onsen_village.png` |
 

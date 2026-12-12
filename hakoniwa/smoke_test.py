@@ -2879,6 +2879,20 @@ def test_tool_enabled_rules():
     assert "平地" in reason
 
 
+def test_ocean_gl_offscreen_fallback():
+    """Under Qt offscreen, live Gerstner is skipped; PNG/wash path stays."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    from hakoniwa.ocean_gl import ocean_gl_supported
+
+    assert ocean_gl_supported() is False
+    print("ocean_gl: offscreen fallback (no live GL) OK")
+
+
 def test_dialog_import_offscreen():
     """Instantiate dialog under offscreen Qt if available."""
     import os
@@ -2912,6 +2926,9 @@ def test_dialog_import_offscreen():
     assert dlg.guestbook_view.parent() is dlg.hud.guestbook_frame
     assert dlg.map.parent() is dlg.hud
     assert dlg.server_url.parent() is dlg.hud.settings_body
+    # Offscreen: no OceanGLWidget; map keeps PNG/wash backdrop.
+    assert dlg.hud.ocean is None
+    assert dlg.map.live_ocean_background is False
     assert dlg.conn_status.parent() is dlg.hud.settings_body
     assert not dlg.hud.tools_drawer.isVisible()
     # Guestbook closed by default; open via 留言 icon.
@@ -4918,6 +4935,7 @@ def main():
     test_remote_url_normalize()
     test_tool_enabled_rules()
     test_odometer_status_seen_skip()
+    test_ocean_gl_offscreen_fallback()
     test_dialog_import_offscreen()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()

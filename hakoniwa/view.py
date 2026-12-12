@@ -19,6 +19,7 @@ from typing import Optional, Tuple
 from PySide6.QtCore import Qt, Signal, QPointF, QPoint, QRect, QRectF
 from PySide6.QtGui import (
     QColor,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
@@ -69,6 +70,9 @@ class HakoniwaMapWidget(QWidget):
         self._panning = False
         self._pan_last: Optional[QPoint] = None
         self._atlas = ATLAS
+        # Latest Gerstner frame from OceanGLWidget (blit path — reliable over Qt GL).
+        self._ocean_frame: Optional[QImage] = None
+        self.live_ocean_background = False
         self.setMinimumSize(420, 420)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -157,8 +161,23 @@ class HakoniwaMapWidget(QWidget):
         super().resizeEvent(event)
         self.update()
 
+    def set_ocean_frame(self, image: Optional[QImage]) -> None:
+        """Push a Gerstner framebuffer for the next paint (or None to disable)."""
+        self._ocean_frame = image
+        self.live_ocean_background = image is not None and not image.isNull()
+        self.update()
+
     def _paint_background(self, painter: QPainter) -> None:
-        """Sea backdrop (ocean texture) or dark-teal wash; sea cells still tiled."""
+        """Sea backdrop: live Gerstner frame, PNG, or teal wash.
+
+        Sea *cells* are still tiled on top either way.
+        """
+        frame = self._ocean_frame
+        if frame is not None and not frame.isNull():
+            painter.drawImage(self.rect(), frame)
+            # Slight darken so HUD text stays readable over bright water.
+            painter.fillRect(self.rect(), QColor(8, 24, 36, 50))
+            return
         bg = self._atlas.ocean_background()
         if bg is not None and not bg.isNull():
             painter.drawPixmap(self.rect(), bg)
@@ -252,7 +271,20 @@ class HakoniwaMapWidget(QWidget):
             verts = diamond_vertices(cx, cy, self.cell)
             poly = QPolygonF([QPointF(x, y) for x, y in verts])
 
-            self._paint_terrain_top(painter, paint_terrain, cx, cy, poly)
+            # With a live Gerstner backdrop, open water *is* the sea — skip
+            # opaque sea tops (no outlines: they draw a ghost grid on the sky).
+            # Shallow keeps a light cyan wash so the coast ring stays readable.
+            if self.live_ocean_background and paint_terrain == "sea":
+                pass
+            elif self.live_ocean_background and paint_terrain == "shallow":
+                path = QPainterPath()
+                path.addPolygon(poly)
+                painter.fillPath(path, QColor(60, 180, 190, 55))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(90, 200, 190, 90), 1.0))
+                painter.drawPolygon(poly)
+            else:
+                self._paint_terrain_top(painter, paint_terrain, cx, cy, poly)
 
             # Mountain family (山／溫泉山): bundled/user PNG as a building sprite
             # on top of the ground tile. Same AABB placement, no diamond clip.

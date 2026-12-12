@@ -158,6 +158,7 @@ from .odometer import (
 )
 from .remote import HakoniwaRemote, HakoniwaRemoteError, try_connect
 from .save import default_save_path, load_island, save_island
+from .ocean_gl import OceanGLWidget, configure_gl_format, ocean_gl_supported
 from .tiles import ATLAS
 from .user_art import configure_user_art
 from .view import HakoniwaMapWidget
@@ -714,7 +715,16 @@ class HakoniwaMapHud(QWidget):
         self.setStyleSheet(HAKONIWA_HUD_STYLE)
         self.map = map_widget
         self.map.setParent(self)
+        # Live Gerstner ocean under the translucent map (PNG fallback if GL N/A).
+        self.ocean: OceanGLWidget | None = None
+        if ocean_gl_supported():
+            configure_gl_format()
+            self.ocean = OceanGLWidget(self)
+            self.ocean.frameReady.connect(self.map.set_ocean_frame)
+            self.ocean.stackUnder(self.map)
         self.map.lower()
+        if self.ocean is not None:
+            self.ocean.stackUnder(self.map)
 
         # Odometer status strip (狀態 text + digit reels); no frame; bold.
         self.stats = HakoniwaStatusBar(self)
@@ -1633,6 +1643,10 @@ class HakoniwaMapHud(QWidget):
         return super().eventFilter(watched, event)
 
     def _raise_overlays(self) -> None:
+        # Bottom → top: ocean, map, HUD chrome.
+        if self.ocean is not None:
+            self.ocean.stackUnder(self.map)
+        self.map.raise_()
         for w in (
             self.stats,
             self.alert_marquee,
@@ -1651,8 +1665,19 @@ class HakoniwaMapHud(QWidget):
     def _layout_overlays(self) -> None:
         w = max(self.width(), 1)
         h = max(self.height(), 1)
+        if self.ocean is not None:
+            # Match map size so the Gerstner FBO matches the blit target.
+            self.ocean.setGeometry(0, 0, w, h)
+            if not self.ocean._failed:
+                self.ocean.show()
+                if self.ocean.is_alive:
+                    self.ocean.start()
+            else:
+                self.map.set_ocean_frame(None)
+                self.ocean.hide()
+                self.ocean.stop()
+            self.ocean.stackUnder(self.map)
         self.map.setGeometry(0, 0, w, h)
-        self.map.lower()
 
         margin = 8
         # Status — top center, single horizontal line (odometer strip; no wrap).

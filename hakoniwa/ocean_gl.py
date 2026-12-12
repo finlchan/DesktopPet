@@ -1,0 +1,321 @@
+"""Animated Gerstner ocean backdrop for the Hakoniwa island map.
+
+Inspired by popular 2025–2026 Three.js / WebGPU Gerstner+Fresnel demos
+(Vault 80 TSL foam, iodiot FFT, AI-assisted Gerstner patterns), but run as a
+lightweight QOpenGLWidget so the Qt desktop pet does not need WebEngine /
+WebGPU. Calm open-ocean swell; deep teal–cyan HUD palette; no shore foam.
+"""
+
+from __future__ import annotations
+
+import array
+import time
+from typing import Optional
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QImage, QSurfaceFormat, QVector2D, QVector3D
+from PySide6.QtOpenGL import (
+    QOpenGLBuffer,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLVertexArrayObject,
+)
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
+from PySide6.QtWidgets import QWidget
+
+
+VERT_SRC = """
+#version 330 core
+layout(location = 0) in vec2 aPos;
+out vec2 vUv;
+void main() {
+    vUv = aPos * 0.5 + 0.5;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+"""
+
+# Fullscreen Gerstner sheet: project a calm sea plane under a fixed camera,
+# displace with a few Gerstner components, shade with Fresnel + HUD palette.
+FRAG_SRC = """
+#version 330 core
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform float uTime;
+uniform vec2  uRes;
+uniform vec3  uDeep;
+uniform vec3  uShallow;
+uniform vec3  uSkyLow;
+uniform vec3  uSkyHigh;
+uniform vec3  uSunDir;
+
+const float PI = 3.14159265;
+
+struct Wave {
+    vec2  dir;
+    float amp;
+    float len;
+    float steep;
+    float phase;
+};
+
+float gerstnerH(vec2 xz, Wave w, float t, out vec3 N) {
+    float k = 2.0 * PI / w.len;
+    float c = sqrt(9.81 / k);
+    float d = dot(w.dir, xz) * k + c * t + w.phase;
+    float sinD = sin(d);
+    float cosD = cos(d);
+    float wa = w.amp * k;
+    N = normalize(vec3(
+        -w.dir.x * wa * cosD,
+        1.0 - w.steep * wa * sinD,
+        -w.dir.y * wa * cosD
+    ));
+    return w.amp * sinD;
+}
+
+void main() {
+    vec2 uv = vUv;
+    float aspect = max(uRes.x, 1.0) / max(uRes.y, 1.0);
+
+    vec3 ro = vec3(0.0, 4.2, 10.0);
+    vec2 ndc = vec2((uv.x - 0.5) * aspect * 1.35, (uv.y - 0.42) * 1.55);
+    vec3 rd = normalize(vec3(ndc.x, ndc.y - 0.15, -1.35));
+
+    float tHit = -ro.y / rd.y;
+    if (tHit < 0.0 || rd.y >= 0.0) {
+        float skyT = clamp(uv.y * 1.1, 0.0, 1.0);
+        vec3 sky = mix(uSkyLow, uSkyHigh, skyT);
+        float sun = pow(max(dot(normalize(rd), normalize(uSunDir)), 0.0), 48.0);
+        sky += vec3(0.55, 0.75, 0.85) * sun * 0.35;
+        fragColor = vec4(sky, 1.0);
+        return;
+    }
+
+    vec3 pos = ro + rd * tHit;
+    Wave waves[5];
+    waves[0] = Wave(normalize(vec2(1.0, 0.25)), 0.22, 14.0, 0.55, 0.1);
+    waves[1] = Wave(normalize(vec2(0.7, -0.6)), 0.12, 7.5, 0.45, 1.7);
+    waves[2] = Wave(normalize(vec2(-0.4, 0.9)), 0.07, 3.8, 0.35, 0.9);
+    waves[3] = Wave(normalize(vec2(0.2, 1.0)), 0.04, 2.1, 0.30, 2.4);
+    waves[4] = Wave(normalize(vec2(-0.9, 0.15)), 0.03, 1.35, 0.25, 0.4);
+
+    float h = 0.0;
+    vec3 N = vec3(0.0, 1.0, 0.0);
+    for (int i = 0; i < 5; ++i) {
+        vec3 nI;
+        h += gerstnerH(pos.xz, waves[i], uTime, nI);
+        N += nI - vec3(0.0, 1.0, 0.0);
+    }
+    N = normalize(N);
+    pos.y = h;
+
+    float dist = length(pos.xz);
+    float fade = smoothstep(55.0, 12.0, dist);
+
+    vec3 V = normalize(ro - pos);
+    float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+    fres = mix(0.08, 0.92, fres);
+
+    float depthHint = clamp(0.35 + N.y * 0.4 - fres * 0.2, 0.0, 1.0);
+    vec3 water = mix(uDeep, uShallow, depthHint);
+
+    vec3 R = reflect(-V, N);
+    float skyT = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 skyCol = mix(uSkyLow, uSkyHigh, skyT);
+    float sun = pow(max(dot(normalize(R), normalize(uSunDir)), 0.0), 64.0);
+    skyCol += vec3(0.7, 0.85, 0.95) * sun * 0.55;
+
+    vec3 col = mix(water, skyCol, fres);
+
+    float crest = smoothstep(0.55, 0.95, h * 2.2 + (1.0 - N.y) * 1.5);
+    col = mix(col, vec3(0.72, 0.90, 0.92), crest * 0.18 * fade);
+
+    float horizon = smoothstep(0.48, 0.62, uv.y);
+    vec3 skyBg = mix(uSkyLow, uSkyHigh, clamp(uv.y, 0.0, 1.0));
+    col = mix(col, skyBg, horizon * 0.55);
+    col = mix(skyBg * 0.85 + uDeep * 0.15, col, fade);
+
+    float vig = smoothstep(1.15, 0.35, length((uv - 0.5) * vec2(1.1, 1.0)));
+    col *= mix(0.78, 1.0, vig);
+
+    fragColor = vec4(col, 1.0);
+}
+"""
+
+
+def configure_gl_format() -> None:
+    """Prefer a 3.3 core context for the Gerstner shaders."""
+    fmt = QSurfaceFormat()
+    fmt.setVersion(3, 3)
+    fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    fmt.setDepthBufferSize(16)
+    fmt.setSwapBehavior(QSurfaceFormat.SwapBehavior.DoubleBuffer)
+    QSurfaceFormat.setDefaultFormat(fmt)
+
+
+def ocean_gl_supported() -> bool:
+    """True when a real windowing GL surface is available (not Qt offscreen)."""
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return False
+    name = (app.platformName() or "").lower()
+    # Smoke / CI use offscreen — keep static PNG there.
+    if name in ("offscreen", "minimal", "null", "vnc"):
+        return False
+    return True
+
+
+class OceanGLWidget(QOpenGLWidget):
+    """Gerstner sea renderer; emits frames for the map to blit as backdrop.
+
+    Mouse-transparent. Kept stacked under the map (or tiny) — Qt often fails to
+    composite translucent QWidget siblings over QOpenGLWidget, so the map paints
+    ``frameReady`` images instead of relying on see-through stacking.
+    """
+
+    frameReady = Signal(object)  # QImage
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysStackOnTop, False)
+        self.setUpdateBehavior(QOpenGLWidget.UpdateBehavior.NoPartialUpdate)
+        self._program: Optional[QOpenGLShaderProgram] = None
+        self._vbo: Optional[QOpenGLBuffer] = None
+        self._vao: Optional[QOpenGLVertexArrayObject] = None
+        self._ready = False
+        self._failed = False
+        self._t0 = time.perf_counter()
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)  # ~30 fps — calm backdrop
+        self._timer.timeout.connect(self.update)
+        self.frameSwapped.connect(self._emit_frame)
+
+    @property
+    def is_alive(self) -> bool:
+        return bool(self._ready and not self._failed)
+
+    def start(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
+
+    def initializeGL(self) -> None:
+        try:
+            prog = QOpenGLShaderProgram(self)
+            if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, VERT_SRC):
+                raise RuntimeError(prog.log())
+            if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, FRAG_SRC):
+                raise RuntimeError(prog.log())
+            if not prog.link():
+                raise RuntimeError(prog.log())
+            self._program = prog
+
+            verts = array.array(
+                "f",
+                [
+                    -1.0, -1.0,
+                    1.0, -1.0,
+                    -1.0, 1.0,
+                    -1.0, 1.0,
+                    1.0, -1.0,
+                    1.0, 1.0,
+                ],
+            )
+            # Core profile requires a bound VAO before attribute setup / draws.
+            vao = QOpenGLVertexArrayObject(self)
+            if not vao.create():
+                raise RuntimeError("VAO create failed")
+            vao.bind()
+
+            vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            if not vbo.create():
+                raise RuntimeError("VBO create failed")
+            vbo.bind()
+            raw = verts.tobytes()
+            vbo.allocate(raw, len(raw))
+            prog.bind()
+            prog.enableAttributeArray(0)
+            prog.setAttributeBuffer(0, 0x1406, 0, 2)  # GL_FLOAT
+            prog.release()
+            vbo.release()
+            vao.release()
+
+            self._vao = vao
+            self._vbo = vbo
+            self._ready = True
+            self.start()
+        except Exception:
+            self._failed = True
+            self._ready = False
+            self._program = None
+            self._vbo = None
+            self._vao = None
+
+    def paintGL(self) -> None:
+        fn = self.context().functions() if self.context() else None
+        if fn is None:
+            return
+        fn.glClearColor(0.05, 0.12, 0.16, 1.0)
+        fn.glClear(0x00004000)  # GL_COLOR_BUFFER_BIT
+        if (
+            not self._ready
+            or self._failed
+            or self._program is None
+            or self._vbo is None
+            or self._vao is None
+        ):
+            return
+
+        prog = self._program
+        prog.bind()
+        t = time.perf_counter() - self._t0
+        # Use int locations — PySide6 name overloads are picky about str/bytes.
+        loc_time = prog.uniformLocation("uTime")
+        loc_res = prog.uniformLocation("uRes")
+        loc_deep = prog.uniformLocation("uDeep")
+        loc_shallow = prog.uniformLocation("uShallow")
+        loc_sky_lo = prog.uniformLocation("uSkyLow")
+        loc_sky_hi = prog.uniformLocation("uSkyHigh")
+        loc_sun = prog.uniformLocation("uSunDir")
+        prog.setUniformValue(loc_time, float(t * 0.55))
+        prog.setUniformValue(
+            loc_res,
+            QVector2D(float(max(self.width(), 1)), float(max(self.height(), 1))),
+        )
+        # Deep teal glass / cyan HUD palette (dialog overlays).
+        prog.setUniformValue(loc_deep, QVector3D(0.05, 0.14, 0.18))
+        prog.setUniformValue(loc_shallow, QVector3D(0.12, 0.42, 0.48))
+        prog.setUniformValue(loc_sky_lo, QVector3D(0.22, 0.38, 0.44))
+        prog.setUniformValue(loc_sky_hi, QVector3D(0.55, 0.72, 0.78))
+        prog.setUniformValue(loc_sun, QVector3D(-0.35, 0.55, 0.75))
+
+        self._vao.bind()
+        fn.glDrawArrays(0x0004, 0, 6)  # GL_TRIANGLES
+        self._vao.release()
+        prog.release()
+
+    def _emit_frame(self) -> None:
+        """After swap: hand FBO to the map blit path (not from inside paintGL)."""
+        if not self._ready or self._failed:
+            return
+        try:
+            img = self.grabFramebuffer()
+            if img is not None and not img.isNull():
+                self.frameReady.emit(img)
+        except Exception:
+            pass
+
+    def hideEvent(self, event) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._ready:
+            self.start()
