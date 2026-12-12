@@ -35,8 +35,8 @@ void main() {
 }
 """
 
-# Aerial oblique look-down (same language as the tile grid H/W≈0.65).
-# Multi-direction Gerstner + crest foam (Vault 80–style fold / dissolve).
+# Aerial look-down: turquoise translucent faces + chaotic lace/spray foam
+# (photoreal breaking-wave reference: multi-dir Gerstner, fold foam, Worley lace).
 FRAG_SRC = """
 #version 330 core
 in vec2 vUv;
@@ -51,8 +51,8 @@ uniform vec3  uSkyHigh;
 uniform vec3  uSunDir;
 
 const float PI = 3.14159265;
-const float OBLIQUE_Y = 0.65;  // hakoniwa.grid.OBLIQUE_Y_SCALE
-const int WAVE_COUNT = 12;
+const float OBLIQUE_Y = 0.65;
+const int WAVE_COUNT = 14;
 
 struct Wave {
     vec2  dir;
@@ -68,20 +68,26 @@ float hash21(vec2 p) {
     return fract(p.x * p.y);
 }
 
-// Cheap Worley (squared dist) for foam raft dissolve.
-float worley(vec2 p) {
+// F1 / F2 Worley for lace foam (sea-lace edges, not solid blobs).
+void worley2(vec2 p, out float f1, out float f2) {
     vec2 i = floor(p);
     vec2 f = fract(p);
-    float d = 1.0;
+    f1 = 1.0;
+    f2 = 1.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             vec2 g = vec2(float(x), float(y));
             vec2 o = vec2(hash21(i + g), hash21(i + g + 19.7));
-            vec2 r = g + o - f;
-            d = min(d, dot(r, r));
+            // Animate cell centres slightly for spray churn.
+            o += 0.15 * vec2(
+                sin(uTime * 1.7 + hash21(i + g) * 6.28),
+                cos(uTime * 1.3 + hash21(i + g + 3.1) * 6.28)
+            );
+            float d = length(g + o - f);
+            if (d < f1) { f2 = f1; f1 = d; }
+            else if (d < f2) { f2 = d; }
         }
     }
-    return d;
 }
 
 float valueNoise(vec2 p) {
@@ -98,15 +104,14 @@ float valueNoise(vec2 p) {
 float fbm(vec2 p) {
     float v = 0.0;
     float a = 0.5;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         v += a * valueNoise(p);
         a *= 0.5;
-        p = p * 2.07 + vec2(17.1, 9.3);
+        p = p * 2.11 + vec2(17.1, 9.3);
     }
     return v;
 }
 
-// Classic Gerstner: height A*sin, chop Q*A*dir*cos, fold Q*A*k*sin.
 void gerstner(
     vec2 xz, Wave w, float t,
     inout float h,
@@ -114,8 +119,8 @@ void gerstner(
     inout float foldSum, inout float foldMax
 ) {
     float k = 2.0 * PI / max(w.len, 0.01);
-    float c = sqrt(9.81 / k);
-    float theta = dot(w.dir, xz) * k - c * t + w.phase;
+    float cspd = sqrt(9.81 / k);
+    float theta = dot(w.dir, xz) * k - cspd * t + w.phase;
     float s = sin(theta);
     float co = cos(theta);
     float Q = w.steep;
@@ -134,13 +139,12 @@ void gerstner(
         -w.dir.y * w.dir.y * QA * k * s
     );
     foldSum += QA * k * s;
-    foldMax += A * k;  // normalize later; chop inside foldSum
+    foldMax += A * k;
 }
 
 void buildSpectrum(inout Wave waves[WAVE_COUNT]) {
-    // Randomized multi-direction spectrum — full 360°, no preferred march axis.
-    float Lmax = 8.5;
-    float Lmin = 0.85;
+    float Lmax = 7.8;
+    float Lmin = 0.7;
     for (int i = 0; i < WAVE_COUNT; ++i) {
         float fi = float(i) + 0.5;
         float tL = fi / float(WAVE_COUNT);
@@ -149,13 +153,11 @@ void buildSpectrum(inout Wave waves[WAVE_COUNT]) {
         float h1 = hash21(vec2(fi * 4.1, 0.91));
         float h2 = hash21(vec2(1.3, fi * 0.77));
         float h3 = hash21(vec2(fi * 1.9, 3.7));
-        // Golden-angle spacing + jitter → even coverage around the circle.
-        float ang = fi * 2.399963 + h0 * 1.7 + (h1 - 0.5) * mix(0.4, 1.8, tL);
+        float ang = fi * 2.399963 + h0 * 2.1 + (h1 - 0.5) * mix(0.5, 2.2, tL);
         vec2 dir = normalize(vec2(cos(ang), sin(ang)));
-        float amp = 0.48 * pow(L / Lmax, 0.8) * mix(0.8, 1.25, h3);
-        float steep = mix(0.8, 0.32, tL) * mix(0.9, 1.15, h2);
-        float phase = h1 * 6.28318;
-        waves[i] = Wave(dir, amp, L, clamp(steep, 0.2, 0.92), phase);
+        float amp = 0.58 * pow(L / Lmax, 0.76) * mix(0.78, 1.4, h3);
+        float steep = mix(0.96, 0.38, tL) * mix(0.88, 1.22, h2);
+        waves[i] = Wave(dir, amp, L, clamp(steep, 0.28, 0.99), h1 * 6.28318);
     }
 }
 
@@ -163,7 +165,7 @@ void main() {
     vec2 uv = vUv;
     float aspect = max(uRes.x, 1.0) / max(uRes.y, 1.0);
 
-    float worldScale = 22.0;
+    float worldScale = 20.0;
     vec2 xz0 = vec2(
         (uv.x - 0.5) * aspect * worldScale,
         (uv.y - 0.5) * worldScale / OBLIQUE_Y
@@ -172,7 +174,6 @@ void main() {
     Wave waves[WAVE_COUNT];
     buildSpectrum(waves);
 
-    // Gerstner also shifts XZ (choppy); iterate once from xz0.
     vec2 xz = xz0;
     float h = 0.0;
     vec3 tangent = vec3(1.0, 0.0, 0.0);
@@ -182,63 +183,105 @@ void main() {
     for (int i = 0; i < WAVE_COUNT; ++i) {
         Wave w = waves[i];
         float k = 2.0 * PI / max(w.len, 0.01);
-        float c = sqrt(9.81 / k);
-        float theta = dot(w.dir, xz0) * k - c * uTime + w.phase;
-        float co = cos(theta);
-        xz += w.dir * (w.steep * w.amp * co);
+        float cspd = sqrt(9.81 / k);
+        float theta = dot(w.dir, xz0) * k - cspd * uTime + w.phase;
+        xz += w.dir * (w.steep * w.amp * cos(theta));
     }
     for (int i = 0; i < WAVE_COUNT; ++i) {
         gerstner(xz0, waves[i], uTime, h, tangent, binormal, foldSum, foldMax);
     }
     vec3 N = normalize(cross(binormal, tangent));
     vec3 pos = vec3(xz.x, h, xz.y);
-    vec3 ro = vec3(xz0.x * 0.03, 26.0, xz0.y * 0.03 - 2.5);
+    vec3 ro = vec3(xz0.x * 0.03, 24.0, xz0.y * 0.03 - 2.0);
+
+    // Micro-turbulence on the normal (organic chop).
+    vec2 nUv = xz0 * 0.85 + vec2(uTime * 0.22, -uTime * 0.17);
+    N = normalize(N + vec3(
+        (fbm(nUv) - 0.5) * 0.45,
+        0.0,
+        (fbm(nUv + 11.0) - 0.5) * 0.45
+    ));
 
     vec3 V = normalize(ro - pos);
     float ndotv = max(dot(N, V), 0.0);
-    float fres = mix(0.06, 0.42, pow(1.0 - ndotv, 4.0));
+    float fres = mix(0.04, 0.55, pow(1.0 - ndotv, 3.5));
 
-    // Higher contrast trough → crest for aerial readability.
-    float depthHint = clamp(0.35 + h * 0.55 + N.y * 0.2, 0.0, 1.0);
-    vec3 water = mix(uDeep, uShallow, depthHint);
-
-    vec2 nUv = xz0 * 0.7 + vec2(uTime * 0.15, -uTime * 0.11);
-    N = normalize(N + vec3((fbm(nUv) - 0.5) * 0.22, 0.0, (fbm(nUv + 9.0) - 0.5) * 0.22));
+    // Bright turquoise translucent face vs deep trough — ref-like contrast.
+    float face = clamp(0.18 + h * 0.85 + N.y * 0.45, 0.0, 1.0);
+    // Beer-Lambert-ish: thin water (high face) → turquoise glass; troughs stay deep.
+    float thick = mix(2.2, 0.18, face);
+    vec3 absorb = vec3(0.72, 0.10, 0.06);
+    vec3 trans = exp(-absorb * thick);
+    vec3 body = uDeep * trans;
+    vec3 turquoise = mix(uShallow, vec3(0.22, 0.88, 0.90), 0.7);
+    vec3 water = mix(body, turquoise, face * 0.98);
+    // Lit face glow (translucent crest wall).
+    float lit = pow(clamp(dot(N, normalize(uSunDir + vec3(0.0, 0.45, 0.0))), 0.0, 1.0), 1.4);
+    water += turquoise * lit * 0.65 * face;
+    water = mix(water, turquoise * 1.2, face * face * 0.45);
 
     vec3 R = reflect(-V, N);
     float skyT = clamp(R.y * 0.5 + 0.55, 0.0, 1.0);
     vec3 skyCol = mix(uSkyLow, uSkyHigh, skyT);
-    float sun = pow(max(dot(normalize(R), normalize(uSunDir)), 0.0), 64.0);
-    skyCol += vec3(0.75, 0.88, 0.96) * sun * 0.5;
+    float sun = pow(max(dot(normalize(R), normalize(uSunDir)), 0.0), 48.0);
+    skyCol += vec3(0.85, 0.92, 0.98) * sun * 0.45;
 
-    vec3 col = mix(water, skyCol, fres);
+    vec3 col = mix(water, skyCol, fres * 0.72);
 
-    // Crest foam: fold + height peaks, Worley dissolve into whitecap rafts.
-    float foldN = foldSum / max(foldMax * 0.55, 1e-4);
+    // --- Chaotic crest foam / spray / sea-lace (dense, irregular, non-blob) ---
+    float foldN = foldSum / max(foldMax * 0.5, 1e-4);
+    // Crest mask: denser on folds, leave turquoise faces between ridges.
     float crest = clamp(
-        smoothstep(0.18, 0.55, foldN) * 0.85
-        + smoothstep(0.12, 0.5, h) * 0.55
-        + smoothstep(0.95, 0.7, N.y) * 0.35,
+        smoothstep(0.12, 0.48, foldN) * 1.15
+        + smoothstep(0.05, 0.52, h) * 0.65
+        + smoothstep(1.0, 0.58, N.y) * 0.55,
         0.0, 1.0);
+    crest = pow(crest, 1.15);
 
-    vec2 foamUv = xz0 * vec2(1.25, 1.4)
-                + vec2(uTime * 0.5, -uTime * 0.22)
-                + vec2(-uTime * 0.18, uTime * 0.4);
-    float cells = 1.0 - worley(foamUv * 2.2);
-    float cells2 = 1.0 - worley(foamUv * 4.8 + 4.1);
-    float grain = fbm(foamUv * 3.8 + uTime * 0.16);
-    float cover = crest * mix(0.45, 1.0, grain);
-    float soft = 0.15;
-    float centre = (1.0 - cover) * (1.0 + soft * 2.0) - soft;
-    float foam = smoothstep(centre - soft, centre + soft, cells);
-    foam *= mix(0.55, 1.0, cells2);
-    foam *= crest;
+    // Multi-scale lace UVs with crossed drift — Worley walls, not grain static.
+    vec2 foamUv = xz0 * vec2(1.45, 1.7)
+                + vec2(uTime * 0.55, -uTime * 0.26)
+                + vec2(-uTime * 0.22, uTime * 0.48);
+    vec2 foamUvB = xz0 * vec2(1.9, 1.25)
+                 + vec2(-uTime * 0.36, uTime * 0.29)
+                 + vec2(uTime * 0.17, -uTime * 0.41);
+    float f1, f2, g1, g2, h1w, h2w;
+    worley2(foamUv * 1.85, f1, f2);
+    worley2(foamUv * 3.8 + 2.7, g1, g2);
+    worley2(foamUvB * 5.6 - 1.3, h1w, h2w);
+    // Cell-wall lace (F2-F1) — organic sea-lace filaments.
+    float lace = smoothstep(0.08, 0.55, (f2 - f1) * 3.4);
+    float lace2 = smoothstep(0.06, 0.5, (g2 - g1) * 3.9);
+    float lace3 = smoothstep(0.05, 0.48, (h2w - h1w) * 4.2);
+    float laceMesh = clamp(
+        max(lace * mix(0.7, 1.15, lace2), lace3 * 0.9)
+        + lace * lace2 * 0.35,
+        0.0, 1.0);
+    // Soft wet under-foam only in cell centers (thin — avoid blob sheets).
+    float cores = (1.0 - smoothstep(0.02, 0.38, f1)) * 0.28;
+    float grain = fbm(foamUv * 4.2 + uTime * 0.2);
+    float grain2 = fbm(foamUvB * 5.5 - uTime * 0.18);
+    // Soft spray dissolve along lace edges (low weight — not salt-and-pepper).
+    float sprayEdge = laceMesh * pow(mix(0.35, 1.0, grain), 1.8);
+    float sprayMist = pow(max(grain * grain2, 0.0), 2.2) * lace2;
 
-    vec3 foamCol = vec3(0.94, 0.97, 0.99);
-    col = mix(col, foamCol, clamp(foam * 0.9, 0.0, 0.88));
+    float cover = crest * mix(0.55, 0.95, grain);
+    float foamLace = laceMesh * cover;
+    float foamCore = cores * cover * mix(0.35, 0.9, lace);
+    float foamSpray = (sprayEdge * 0.4 + sprayMist * 0.3) * crest;
+    float foam = clamp(foamLace * 1.05 + foamCore * 0.35 + foamSpray * 0.55, 0.0, 1.0);
+    // Irregular dissolve holes so lace never fills solid.
+    foam *= mix(0.4, 1.0, lace2 + (1.0 - cores) * 0.2);
+    foam = clamp(foam + crest * crest * lace * 0.2, 0.0, 1.0);
 
-    float vig = smoothstep(1.25, 0.4, length((uv - 0.5) * vec2(1.05, 1.0)));
-    col *= mix(0.86, 1.0, vig);
+    vec3 foamWhite = vec3(0.98, 0.995, 1.0);
+    // Wet turquoise peeking through lace so faces stay readable.
+    vec3 foamWet = mix(turquoise * 1.12, foamWhite, 0.32);
+    col = mix(col, foamWet, clamp(foam * 0.5, 0.0, 0.7));
+    col = mix(col, foamWhite, clamp(foam * foam * 0.82, 0.0, 0.85));
+
+    float vig = smoothstep(1.28, 0.38, length((uv - 0.5) * vec2(1.05, 1.0)));
+    col *= mix(0.88, 1.0, vig);
 
     fragColor = vec4(col, 1.0);
 }
@@ -394,14 +437,14 @@ class OceanGLWidget(QOpenGLWidget):
         t = time.perf_counter() - self._t0
         # PySide6: setUniformValue(int, float) does NOT upload floats reliably —
         # use setUniformValue1f or waves freeze on the first frame (uTime stuck).
-        prog.setUniformValue1f(self._locs["uTime"], float(t * 1.55))
+        prog.setUniformValue1f(self._locs["uTime"], float(t * 1.65))
         prog.setUniformValue(
             self._locs["uRes"],
             QVector2D(float(max(self.width(), 1)), float(max(self.height(), 1))),
         )
-        # Deep teal glass / cyan HUD palette (dialog overlays).
-        prog.setUniformValue(self._locs["uDeep"], QVector3D(0.04, 0.12, 0.16))
-        prog.setUniformValue(self._locs["uShallow"], QVector3D(0.16, 0.52, 0.58))
+        # Deep trough + bright turquoise face (photoreal ref / HUD teal–cyan).
+        prog.setUniformValue(self._locs["uDeep"], QVector3D(0.025, 0.09, 0.13))
+        prog.setUniformValue(self._locs["uShallow"], QVector3D(0.14, 0.70, 0.74))
         prog.setUniformValue(self._locs["uSkyLow"], QVector3D(0.22, 0.38, 0.44))
         prog.setUniformValue(self._locs["uSkyHigh"], QVector3D(0.55, 0.72, 0.78))
         prog.setUniformValue(self._locs["uSunDir"], QVector3D(-0.35, 0.55, 0.75))
