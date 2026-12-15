@@ -136,8 +136,12 @@ def _reclaim_land(state) -> str:
     cost = constant_int("land_reclaim_funds", 0)
     if cost <= 0 or int(state.funds) < cost:
         return ""
-    # Shallow first (cheapest step), then sea; both must touch land.
+    # Shallow first (cheapest step), then sea; both must touch land. Keep a
+    # shallow ring so the island never loses its 淺灘 coast entirely.
+    keep_shallow = constant_int("keep_shallow_min", 6)
     for terrain in ("shallow", "sea"):
+        if terrain == "shallow" and state.terrain_count("shallow") <= keep_shallow:
+            continue
         for i in range(state.size):
             for j in range(state.size):
                 cell = state.cell(i, j)

@@ -884,6 +884,8 @@ INSERT INTO sim_constants (key, value) VALUES
   ('food_per_land', '4'),
   -- 島自己長大：平地不夠蓋時，填一格臨海地要花的資金。
   ('land_reclaim_funds', '120'),
+  -- 填海時保留的淺灘格數下限：海岸線不會被吃掉。
+  ('keep_shallow_min', '6'),
   -- 基本稅收：每格陸地每回合的資金。沒有工場的組合也撐得住維護費。
   ('funds_per_land', '6'),
   -- 人口成長只在這一回合有糧食盈餘時發生，成長量上限＝盈餘。

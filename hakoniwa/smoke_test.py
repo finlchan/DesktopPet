@@ -6092,6 +6092,9 @@ def test_long_unattended_run():
         # A week of hours must not wipe the island out.
         assert state.population > 0, pair
         assert state.land_count() > 7, pair
+        # The sea and a shallow coast must still be tiles in the grid.
+        assert state.terrain_count("sea") > 0, pair
+        assert state.terrain_count("shallow") >= 6, pair
     print("long unattended run stays sane OK")
 
 
