@@ -5445,6 +5445,65 @@ def test_history_keeps_hour_two_strike():
     print("history keeps the hour-2 strike OK")
 
 
+def test_different_disaster_marks_stay():
+    """After hour 9, an early scar and a later one are still different colors."""
+    import os
+    import random
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.save import load_island, save_island
+    from hakoniwa.simdb import disaster_visual
+    from hakoniwa.view import HakoniwaMapWidget
+
+    app = QApplication.instance() or QApplication([])
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 11
+    assert state.set_direction("cul_01", "wel_04") == "ok"
+    origin = 1_700_000_000
+    state.last_settled_at = _utc_from_epoch(origin)
+    state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
+    rumor = disaster_visual("rumor")
+    blight = disaster_visual("blight")
+    gale = disaster_visual("gale")
+    rumor_rgb = (int(rumor["mark_r"]), int(rumor["mark_g"]), int(rumor["mark_b"]))
+    blight_rgb = (int(blight["mark_r"]), int(blight["mark_g"]), int(blight["mark_b"]))
+    gale_rgb = (int(gale["mark_r"]), int(gale["mark_g"]), int(gale["mark_b"]))
+    # Hour 1's rumor scar is still on its cell. A monster may be standing
+    # there, so the two open scars are what the map center shows.
+    assert state.cell(8, 9).mark == "rumor"
+    assert state.cell(8, 9).mark_color == rumor_rgb
+    assert state.cell(9, 9).mark == "blight"
+    assert state.cell(8, 10).mark == "gale"
+    assert blight_rgb != gale_rgb
+
+    def _paint(island) -> None:
+        widget = HakoniwaMapWidget(island)
+        widget.resize(900, 700)
+        widget.repaint()
+        assert _center_matches_rgb(widget, 9, 9, blight_rgb)
+        assert _center_matches_rgb(widget, 8, 10, gale_rgb)
+
+    _paint(state)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "island.json"
+        save_island(state, path)
+        loaded = load_island(path)
+    assert loaded is not None
+    assert loaded.cell(8, 9).mark == "rumor"
+    assert loaded.cell(9, 9).mark == "blight"
+    assert loaded.cell(8, 10).mark == "gale"
+    assert loaded.cell(9, 9).mark_color == blight_rgb
+    assert loaded.cell(8, 10).mark_color == gale_rgb
+    _paint(loaded)
+    app.processEvents()
+    print("different disaster marks stay OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5799,6 +5858,7 @@ def main():
     test_policy_park_survives_later_disasters()
     test_policy_park_survives_monster()
     test_history_keeps_hour_two_strike()
+    test_different_disaster_marks_stay()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

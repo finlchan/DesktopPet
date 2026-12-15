@@ -191,24 +191,21 @@ def _adjusted_chance(row, axes: Set[str]) -> int:
 
 
 def _mark_cell(state) -> Optional[Tuple[int, int]]:
-    """An empty land cell for the scar. Never cover a building.
+    """An empty land cell with no scar yet.
 
-    When every empty cell already has a mark, the next scar replaces the
-    first of those marks. The building keeps the center of its own cell.
+    A later disaster does not paint over an older mark or a building.
+    When the open land is full, the meters and the log still record the
+    new disaster and the older scars stay.
     """
-    reuse: Optional[Tuple[int, int]] = None
     for i in range(state.size):
         for j in range(state.size):
             if not state.is_land(i, j):
                 continue
             cell = state.cell(i, j)
-            if cell.building:
+            if cell.building or cell.mark:
                 continue
-            if not cell.mark:
-                return i, j
-            if reuse is None:
-                reuse = (i, j)
-    return reuse
+            return i, j
+    return None
 
 
 def _clear_policy_building(state) -> str:
