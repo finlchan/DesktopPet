@@ -6472,6 +6472,33 @@ def test_policy_page_shows_cross_axis_effects():
     print("policy page shows cross-axis effects OK")
 
 
+def test_codex_unseen_rows_say_how_to_get_them():
+    """A 未見 late building explains its SQL unlock instead of a dead end."""
+    from hakoniwa.build_tree import spawn_origin_text, unlock_met
+    from hakoniwa.model import SPAWN_ONLY_BUILDINGS, IslandState
+    from hakoniwa.simdb import spawn_rules
+
+    state = IslandState.new_game()
+    for kind in SPAWN_ONLY_BUILDINGS:
+        met, reason = unlock_met(state, kind)
+        assert met is False, kind
+        assert "自然出現" in reason, (kind, reason)
+        assert "不可點選建造" in reason, (kind, reason)
+        rows = [row for row in spawn_rules() if str(row["building_id"]) == kind]
+        assert rows, kind
+        # The text is derived from the rows, not written by hand.
+        row = min(rows, key=lambda r: int(r["min_turn"]))
+        if int(row["min_turn"]) > 1:
+            assert f"回合 {int(row['min_turn'])}" in reason, (kind, reason)
+        if int(row["min_land"]) > 0:
+            assert f"陸地 {int(row['min_land'])} 格" in reason, (kind, reason)
+        assert spawn_origin_text(kind) == reason
+    # Placeable buildings keep their old behaviour.
+    met, reason = unlock_met(state, "farm")
+    assert met is True and reason == ""
+    print("codex unseen rows say how to get them OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -6840,6 +6867,7 @@ def main():
     test_cross_axis_buildings_shift_the_other_axis()
     test_cell_info_names_the_axis()
     test_policy_page_shows_cross_axis_effects()
+    test_codex_unseen_rows_say_how_to_get_them()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

@@ -2414,6 +2414,7 @@ class HakoniwaIslandDialog(QDialog):
             effects_lab.setText("")
             return
 
+        from .build_tree import placement_blurb, unlock_met
         from .simdb import building_blurb
 
         self.state.scan_codex()
@@ -2424,10 +2425,23 @@ class HakoniwaIslandDialog(QDialog):
             "分類：" + str(getattr(self, "_key_to_category", {}).get(key, ""))
         )
         status_lab.setText("已見" if seen else "未見")
-        place_lab.setText(
-            "這座已經在島上出現過。" if seen else "尚未在本島出現。"
-        )
-        blurb = building_blurb(key) if seen else "出現之後，這裡會寫它做什麼。"
+        if seen:
+            place_lab.setText("這座已經在島上出現過。")
+        else:
+            # Say where it would come from, so 未見 rows are not a dead end.
+            met, reason = unlock_met(self.state, key)
+            if reason:
+                place_lab.setText(reason)
+            else:
+                where = placement_blurb(key)
+                place_lab.setText(
+                    f"尚未在本島出現（{where}）。"
+                    if where and where != "—"
+                    else "尚未在本島出現。"
+                )
+        blurb = building_blurb(key)
+        if not seen:
+            blurb = "出現之後，這裡會寫它做什麼。" + (f"（{blurb}）" if blurb else "")
         effects_lab.setText(blurb)
 
     def _clear_selection(self) -> None:
