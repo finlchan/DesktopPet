@@ -218,6 +218,17 @@ def building_yield(building_id: str) -> Tuple[int, int, int]:
     )
 
 
+def building_upkeep(building_id: str) -> int:
+    """Per-turn funds cost of one building (0 for buildings without a cost)."""
+    if not building_id:
+        return 0
+    row = connect().execute(
+        "SELECT upkeep_per_turn FROM buildings WHERE id = ?",
+        (building_id,),
+    ).fetchone()
+    return int(row["upkeep_per_turn"]) if row is not None else 0
+
+
 def building_axis_effects(building_id: str) -> List[sqlite3.Row]:
     """How one placed building pushes the other axis (spawn weight or disaster)."""
     if not building_id:

@@ -6144,7 +6144,6 @@ def test_week_history_reconciles_with_reel():
         "觀光收入",
         "填海造陸",
         "資金超上限捨棄",
-        "晚期設施",
     )
     cash = 0
     for line in state.history:

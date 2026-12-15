@@ -62,7 +62,9 @@ CREATE TABLE buildings (
   -- 晚期建築靠這兩欄才有實際作用。
   funds_per_turn INTEGER NOT NULL DEFAULT 0,
   food_per_turn INTEGER NOT NULL DEFAULT 0,
-  score INTEGER NOT NULL DEFAULT 0
+  score INTEGER NOT NULL DEFAULT 0,
+  -- 每回合的維持費（資金）。晚期設施有成本，資金才不會一直頂在上限。
+  upkeep_per_turn INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE spawn_rules (
@@ -577,6 +579,30 @@ UPDATE buildings SET food_per_turn = 6, score = 180 WHERE id = 'bathhouse';
 UPDATE buildings SET food_per_turn = 10, score = 240 WHERE id = 'nursery';
 UPDATE buildings SET funds_per_turn = 8, score = 300 WHERE id = 'bell_tower';
 UPDATE buildings SET funds_per_turn = 4, score = 200 WHERE id = 'tide_gate';
+
+-- 晚期設施的維持費：越大的設施每回合越花錢。
+UPDATE buildings SET upkeep_per_turn = 3 WHERE id = 'botanical_garden';
+UPDATE buildings SET upkeep_per_turn = 4 WHERE id = 'market';
+UPDATE buildings SET upkeep_per_turn = 2 WHERE id = 'seawall';
+UPDATE buildings SET upkeep_per_turn = 5 WHERE id = 'barracks';
+UPDATE buildings SET upkeep_per_turn = 6 WHERE id = 'observatory';
+UPDATE buildings SET upkeep_per_turn = 7 WHERE id = 'grand_temple';
+UPDATE buildings SET upkeep_per_turn = 8 WHERE id = 'academy';
+UPDATE buildings SET upkeep_per_turn = 9 WHERE id = 'dockyard';
+UPDATE buildings SET upkeep_per_turn = 5 WHERE id = 'zoo';
+UPDATE buildings SET upkeep_per_turn = 7 WHERE id = 'opera_house';
+UPDATE buildings SET upkeep_per_turn = 6 WHERE id = 'radio_tower';
+UPDATE buildings SET upkeep_per_turn = 6 WHERE id = 'customs_house';
+UPDATE buildings SET upkeep_per_turn = 7 WHERE id = 'arsenal';
+UPDATE buildings SET upkeep_per_turn = 3 WHERE id = 'floodgate';
+UPDATE buildings SET upkeep_per_turn = 10 WHERE id = 'industrial_park';
+UPDATE buildings SET upkeep_per_turn = 3 WHERE id = 'watchtower';
+UPDATE buildings SET upkeep_per_turn = 4 WHERE id = 'pilgrim_hall';
+UPDATE buildings SET upkeep_per_turn = 3 WHERE id = 'clinic';
+UPDATE buildings SET upkeep_per_turn = 2 WHERE id = 'bathhouse';
+UPDATE buildings SET upkeep_per_turn = 4 WHERE id = 'nursery';
+UPDATE buildings SET upkeep_per_turn = 3 WHERE id = 'bell_tower';
+UPDATE buildings SET upkeep_per_turn = 2 WHERE id = 'tide_gate';
 
 INSERT INTO spawn_rules (
   id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,

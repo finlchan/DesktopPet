@@ -3531,6 +3531,17 @@ class IslandState:
                 total += building_yield(cell.building)[2]
         return total
 
+    def _building_table_upkeep(self) -> int:
+        """Per-turn funds cost of buildings that carry a table upkeep."""
+        from .simdb import building_upkeep
+
+        total = 0
+        for row in self.cells:
+            for cell in row:
+                if cell.building:
+                    total += building_upkeep(cell.building)
+        return total
+
     def next_turn(self) -> List[str]:
         """Advance one turn: economy → forests → settlements → disasters → monsters."""
         notes: List[str] = []
@@ -3575,6 +3586,10 @@ class IslandState:
         # 晚期建築的被動產出（來自 buildings 表；舊建築這兩欄都是 0）.
         late_funds, late_food = self._building_table_yields()
         funds_gain += late_funds
+        # 晚期設施的維持費：讓資金不會長時間停在流動上限上。
+        late_upkeep = self._building_table_upkeep()
+        if late_upkeep:
+            funds_gain -= late_upkeep
         # 養殖場：淺灘被動產糧（變體；無勞動）.
         aquafarms = self.aquafarm_count()
         aqua_food = aquafarms * FOOD_PER_AQUAFARM
@@ -3612,6 +3627,8 @@ class IslandState:
             if late_food:
                 bits.append(f"糧食 +{late_food}")
             notes.append(f"晚期設施 產出 {'、'.join(bits)}")
+        if late_upkeep:
+            notes.append(f"晚期設施 維持費 資金 -{late_upkeep}")
         if power_plants:
             bits = f"（含工場供電 +{power_boost}）" if power_boost else ""
             notes.append(f"發電廠×{power_plants} 產資 +{power_funds}{bits}")
