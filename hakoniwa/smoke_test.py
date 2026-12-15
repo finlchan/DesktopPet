@@ -6388,6 +6388,37 @@ def test_cross_axis_buildings_shift_the_other_axis():
     print("cross-axis buildings shift the other axis OK")
 
 
+def test_cell_info_names_the_axis():
+    """方格資訊 says which axis grew a building, from spawn_axis."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from hakoniwa.model import IslandState
+
+    from hakoniwa.dialog import _cell_axis_line
+
+    state = IslandState.new_game()
+    spot = next(
+        (i, j)
+        for i in range(state.size)
+        for j in range(state.size)
+        if state.is_land(i, j)
+    )
+    cell = state.cell(*spot)
+    cell.building = "market"
+    cell.policy_spawn = True
+    cell.spawn_axis = "trd"
+    assert _cell_axis_line(cell) == "\n方針：貿易（自動長出）"
+    cell.spawn_axis = ""
+    assert _cell_axis_line(cell) == ""
+    # A hand-built building never names an axis.
+    hand = state.cell(*spot)
+    hand.building = "farm"
+    hand.policy_spawn = False
+    assert _cell_axis_line(hand) == ""
+    print("cell info names the axis OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -6754,6 +6785,7 @@ def main():
     test_every_policy_is_visible_to_the_player()
     test_late_buildings_deepen_the_codex()
     test_cross_axis_buildings_shift_the_other_axis()
+    test_cell_info_names_the_axis()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

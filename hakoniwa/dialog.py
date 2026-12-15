@@ -1998,6 +1998,19 @@ def _cell_struck_line(cell) -> str:
     return f"\n{struck}襲擊，建築仍在"
 
 
+def _cell_axis_line(cell) -> str:
+    """方格資訊 line naming the axis whose policy grew this building."""
+    axis = str(getattr(cell, "spawn_axis", "") or "")
+    if not axis or not getattr(cell, "building", None):
+        return ""
+    from .simdb import axes
+
+    for row in axes():
+        if str(row["id"]) == axis:
+            return f"\n方針：{row['label']}（自動長出）"
+    return ""
+
+
 def _cell_disaster_line(cell) -> str:
     """方格資訊 line for a SQL disaster scar. Empty when the cell is unmarked."""
     mark = str(getattr(cell, "mark", "") or "")
@@ -2948,7 +2961,7 @@ class HakoniwaIslandDialog(QDialog):
             tree_line = f"\n林木：{trees} 本"
         extra = ("\n" + " · ".join(hints)) if hints else ""
         self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{mline}{_cell_disaster_line(c)}{_cell_struck_line(c)}{extra}"
+            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{mline}{_cell_axis_line(c)}{_cell_disaster_line(c)}{_cell_struck_line(c)}{extra}"
         )
 
     def _on_cell_clicked(self, i: int, j: int) -> None:
@@ -3410,7 +3423,7 @@ class TourismIslandDialog(QDialog):
         monster = self.state.monster_at(i, j)
         mline = f"\n怪獸：{monster.label()}" if monster is not None else ""
         self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}\n建築：{b}{mline}{_cell_disaster_line(cell)}\n（觀光唯讀）"
+            f"格子 ({i},{j})\n地形：{t}\n建築：{b}{mline}{_cell_axis_line(cell)}{_cell_disaster_line(cell)}\n（觀光唯讀）"
         )
         self.map.select(i, j)
         self.hud._layout_overlays()
