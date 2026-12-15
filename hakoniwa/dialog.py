@@ -2495,16 +2495,21 @@ class HakoniwaIslandDialog(QDialog):
         self._refresh_ui()
 
     def _announce_settle(self, notes: List[str]) -> None:
-        """Show the hour's direction line on the marquee. No modal."""
-        lines: List[str] = []
+        """Show the hour on the existing 警報 marquee. No new panel, no modal."""
+        settles: List[str] = []
+        alarms: List[str] = []
         for note in notes:
             text = str(note).strip()
-            if text.startswith("方向") or "方向：" in text:
-                lines.append(text)
-        if not lines:
+            if not text:
+                continue
+            if text.startswith("警報："):
+                alarms.append("【警報】" + text[len("警報：") :])
+            elif text.startswith("方向") or "方向：" in text:
+                settles.append(f"【結算】{text}")
+        if not settles and not alarms:
             return
         # Catch-up can cover many hours. Show the latest settles, not the oldest.
-        self.hud.set_alerts([f"【結算】{line}" for line in lines[-3:]])
+        self.hud.set_alerts(settles[-3:] + alarms)
 
     def _settle_local(self) -> None:
         """Step the shared clock. It keeps running after this window hides."""

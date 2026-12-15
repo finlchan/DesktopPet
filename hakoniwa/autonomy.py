@@ -275,14 +275,14 @@ def stamp_sql_disaster(state, disaster_id: str) -> str:
     return label
 
 
-def _try_disaster(state, total: Dict[str, int]) -> str:
-    """Apply one SQL disaster, weighted by the selected axes. Return its label."""
+def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
+    """Apply one SQL disaster. Return its label and the food delta."""
     axes = _selected_axes(state)
     rows = list(disasters())
     weights = [_adjusted_chance(row, axes) for row in rows]
     total_weight = sum(weights)
     if total_weight <= 0:
-        return ""
+        return "", 0
     rng = turn_rng(int(state.sim_seed), int(state.turn), "disaster")
     roll = rng.randrange(total_weight)
     acc = 0
@@ -292,9 +292,12 @@ def _try_disaster(state, total: Dict[str, int]) -> str:
         if roll < acc:
             chosen = row
             break
+    food_hit = 0
     for stat, amount in disaster_effects(str(chosen["id"])):
         if stat in total:
             total[stat] += int(amount)
+        if stat == "food":
+            food_hit += int(amount)
     removed = sql_building_removal(state, str(chosen["id"]))
     # The mark is stored on a land cell. Meter changes stay in ``total``
     # and are applied with the rest of the hour.
@@ -312,10 +315,11 @@ def _try_disaster(state, total: Dict[str, int]) -> str:
     label = str(chosen["label"])
     if removed:
         label += f"（拆除{removed}）"
-    return label
+    return label, food_hit
 
 
 def _apply_totals(state, total: Dict[str, int]) -> None:
+    """Apply policy and disaster deltas. Food, funds, and population stay at 0 or above."""
     state.funds = max(0, int(state.funds) + int(total["funds"]))
     state.food = max(0, int(state.food) + int(total["food"]))
     state.population = max(0, min(20000, int(state.population) + int(total["people"])))
@@ -360,7 +364,12 @@ def run_autonomous_turn(state) -> List[str]:
     if not primary:
         return []
     total = direction_deltas(state)
-    disaster = _try_disaster(state, total)
+    disaster, food_hit = _try_disaster(state, total)
     _apply_totals(state, total)
     spawned = _try_spawn(state)
-    return [_format_line(primary, secondary, total, spawned, disaster)]
+    lines = [_format_line(primary, secondary, total, spawned, disaster)]
+    # A disaster that spends the last of the food stays at 0 and is announced.
+    if food_hit < 0 and int(state.food) == 0 and disaster:
+        name = disaster.split("（", 1)[0]
+        lines.append(f"警報：{name}，糧食見底")
+    return lines

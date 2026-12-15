@@ -5583,6 +5583,76 @@ def test_monster_covers_scar_until_she_leaves():
     print("monster uncovers the rumor scar OK")
 
 
+def test_blight_cannot_drive_food_negative():
+    """蟲害 stops at 0 food, and the existing 警報 marquee says so."""
+    import os
+    import tempfile
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.autonomy import _apply_totals
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.session import drop_session
+    from hakoniwa.simdb import connect, reset_cache
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    floored = IslandState.new_game()
+    floored.funds = 3
+    floored.food = 4
+    floored.population = 2
+    _apply_totals(
+        floored,
+        {"funds": -9, "food": -12, "people": -5, "military": 0},
+    )
+    assert (floored.funds, floored.food, floored.population) == (0, 0, 0)
+
+    app = QApplication.instance() or QApplication([])
+    con = connect()
+    con.execute("UPDATE disasters SET chance_bp = 0")
+    con.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
+    con.execute("DELETE FROM disaster_mods")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text("{}", encoding="utf-8")
+            dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+            dlg.show()
+            app.processEvents()
+            assert dlg.hud._marquee_enabled
+            assert dlg.state.set_direction("econ_01", "") == "ok"
+            now = int(time.time())
+            # Fresh island has no farm yet, so 蟲害 is what spends the last food.
+            dlg.state.food = 20
+            dlg.state.last_settled_at = _utc_from_epoch(now - SETTLE_INTERVAL_SEC)
+            dlg.session.tick(now)
+            assert dlg.state.food == 0
+            assert dlg.state.funds >= 0
+            assert dlg.state.population >= 0
+            assert dlg.hud.alert_marquee.isVisible()
+            shown = "\n".join(dlg.hud.alert_marquee.alerts())
+            assert "【警報】" in shown
+            assert "蟲害" in shown
+            assert "糧食見底" in shown
+            drop_session(dlg.session.save_path)
+            dlg.close()
+    finally:
+        reset_cache()
+    app.processEvents()
+    print("blight stops at zero food OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5939,6 +6009,7 @@ def main():
     test_history_keeps_hour_two_strike()
     test_different_disaster_marks_stay()
     test_monster_covers_scar_until_she_leaves()
+    test_blight_cannot_drive_food_negative()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
