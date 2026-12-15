@@ -368,6 +368,60 @@ def _try_spawn(state) -> Tuple[str, str]:
     return label, reclaimed
 
 
+def _try_upgrade(state) -> str:
+    """Spend funds raising the level of an existing building.
+
+    This is the recurring sink: it is buyable at every stage, scales with what
+    is already built, and its price grows with the building's size and level.
+    Returns a short note for the direction line, or ''.
+    """
+    from .simdb import (
+        BASELINE_LAND,
+        building_build_cost,
+        constant_int,
+    )
+
+    max_level = constant_int("upgrade_max_level", 0)
+    cost_bp = constant_int("upgrade_cost_bp", 0)
+    if max_level <= 0 or cost_bp <= 0:
+        return ""
+    # Only spend on upgrades with money left over: building still comes first,
+    # so the codex fills up before the surplus goes into levels.
+    reserve = constant_int("upgrade_funds_floor", 0)
+    if int(state.funds) <= reserve:
+        return ""
+    land = state.land_count()
+    candidates = []
+    for i, row in enumerate(state.cells):
+        for j, cell in enumerate(row):
+            if not cell.building or int(cell.level) >= max_level:
+                continue
+            base = building_build_cost(cell.building, BASELINE_LAND)
+            if base <= 0:
+                continue
+            price = (
+                base
+                * cost_bp
+                * (int(cell.level) + 1)
+                // 10000
+            )
+            # Bigger islands pay more for the same works, same rule as builds.
+            extra = max(0, land - BASELINE_LAND)
+            price += (price * constant_int("building_cost_land_bp", 0) * extra) // 10000
+            if price <= int(state.funds):
+                candidates.append((price, i, j, cell))
+    if not candidates:
+        return ""
+    rng = turn_rng(int(state.sim_seed), int(state.turn), "upgrade")
+    price, i, j, cell = candidates[rng.randrange(len(candidates))]
+    state.funds = int(state.funds) - price
+    cell.level = int(cell.level) + 1
+    from .model import BUILDINGS
+
+    name = str(BUILDINGS.get(cell.building, {}).get("label") or cell.building)
+    return f"自動升級{name}→Lv{cell.level}（資金 -{price}）"
+
+
 def _adjusted_chance(state, row, axes: Set[str]) -> int:
     """Base chance plus every SQL mod for an axis the island is following.
 
@@ -621,6 +675,11 @@ def run_autonomous_turn(state) -> List[str]:
     line = _format_line(primary, secondary, landed, spawned, disaster)
     if reclaimed:
         line += f"；{reclaimed}"
+    # The recurring sink: when this hour did not place a building, spend the
+    # surplus upgrading what is already standing.
+    upgraded = "" if spawned else _try_upgrade(state)
+    if upgraded:
+        line += f"；{upgraded}"
     lines = [line]
     # A disaster that spends the last of the food stays at 0 and is announced.
     if food_hit < 0 and int(state.food) == 0 and disaster:

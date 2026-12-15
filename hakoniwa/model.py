@@ -1148,6 +1148,14 @@ def compute_island_score(
     )
 
 
+def _parse_level(raw: Any) -> int:
+    try:
+        value = int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(9, value))
+
+
 @dataclass
 class Cell:
     terrain: str = "sea"
@@ -1158,6 +1166,9 @@ class Cell:
     mark: str = ""
     mark_color: Tuple[int, int, int] = ()
     mark_shape: str = ""
+    # 施設等級（0 = 未升級）。方針每次付錢升一級，效果隨等級放大，
+    # 這是後期可以一直買的資金出口。
+    level: int = 0
     # Set when the idle SQL sim placed this building. Old map disasters
     # may strike the cell, but they do not remove it.
     policy_spawn: bool = False
@@ -1181,6 +1192,8 @@ class Cell:
             data["policy_spawn"] = True
         if self.spawn_axis:
             data["spawn_axis"] = self.spawn_axis
+        if self.level:
+            data["level"] = int(self.level)
         if self.struck:
             data["struck"] = self.struck
         return data
@@ -1229,6 +1242,7 @@ class Cell:
             mark_shape=shape,
             policy_spawn=bool(data.get("policy_spawn")),
             spawn_axis=str(data.get("spawn_axis") or ""),
+            level=_parse_level(data.get("level")),
             struck=str(data.get("struck") or ""),
         )
 
@@ -1397,6 +1411,8 @@ _HISTORY_MARKS = (
     "糧食不足",
     "糧食供給只夠",
     "陸地稅收",
+    "都市維護費",
+    "自動升級",
     "島上自給",
     "晚期設施",
     "填海造陸",
@@ -3504,10 +3520,31 @@ class IslandState:
             notes.append(f"油田枯竭→海 ({i},{j})")
         return notes
 
-    def _building_table_yields(self) -> Tuple[int, int]:
-        """Passive per-turn (funds, food) from buildings that carry a table yield."""
-        from .simdb import building_yield
+    def civic_upkeep(self, gross_income: int = 0) -> int:
+        """都市維護費：每小時從當回合總收入抽一個比例。
 
+        Proportional to income, so it scales with the island automatically: a
+        grown island always has something to spend on upkeep, and the share can
+        never exceed what came in, so building stays funded.
+        """
+        from .simdb import constant_int
+
+        share_bp = constant_int("civic_upkeep_income_bp", 0)
+        if share_bp <= 0:
+            return 0
+        base = max(0, int(gross_income))
+        cost = (base * share_bp) // 10000
+        floor = constant_int("civic_upkeep_min", 0)
+        return max(floor, cost)
+
+    def _building_table_yields(self) -> Tuple[int, int]:
+        """Passive per-turn (funds, food) from buildings that carry a table yield.
+
+        Facility levels multiply the yield, so upgrading keeps paying off.
+        """
+        from .simdb import building_yield, constant_int
+
+        step_bp = constant_int("upgrade_yield_bp", 0)
         funds = 0
         food = 0
         for row in self.cells:
@@ -3515,20 +3552,26 @@ class IslandState:
                 if not cell.building:
                     continue
                 f, d, _score = building_yield(cell.building)
+                if cell.level and step_bp:
+                    mult = 10000 + step_bp * int(cell.level)
+                    f = f * mult // 10000
+                    d = d * mult // 10000
                 funds += f
                 food += d
         return funds, food
 
     def _building_table_score(self) -> int:
-        """Island score contributed by buildings that carry a table score."""
-        from .simdb import building_yield
+        """Island score from buildings, including the table score and levels."""
+        from .simdb import building_yield, constant_int
 
+        per_level = constant_int("upgrade_score_per_level", 0)
         total = 0
         for row in self.cells:
             for cell in row:
                 if not cell.building:
                     continue
                 total += building_yield(cell.building)[2]
+                total += per_level * int(cell.level)
         return total
 
     def _building_table_upkeep(self) -> int:
@@ -3673,6 +3716,14 @@ class IslandState:
         if upkeep:
             self.funds += upkeep
             notes.append(f"秘書維護 {upkeep}")
+
+        # 都市維護費：抽當回合總收入的一個比例。島越大收入越高，維護費
+        # 也越高，所以後期資金不會停在流動上限，也不會被抽到破產。
+        gross = max(0, self.funds - funds_at_economy)
+        civic = self.civic_upkeep(gross)
+        if civic:
+            self.funds = max(0, self.funds - civic)
+            notes.append(f"都市維護費 資金 -{civic}")
 
         # 流動資金軟上限：有銀行緩衝／無銀行捨棄.
         notes.extend(self._apply_funds_cap())

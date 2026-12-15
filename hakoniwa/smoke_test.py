@@ -373,9 +373,14 @@ def test_catalog_costs():
 
 
 def _alice_funds(gained: int) -> int:
-    """Alice takes 8% of a positive yield, then her 15 upkeep."""
+    """Alice takes 8% of a positive yield, then her 15 upkeep, then 都市維護費."""
     bonus = int(gained) * 8 // 100 if gained > 0 else 0
-    return int(gained) + bonus - 15
+    gross = int(gained) + bonus - 15
+    from hakoniwa.simdb import constant_int
+
+    share_bp = constant_int("civic_upkeep_income_bp", 0)
+    civic = max(0, gross) * share_bp // 10000
+    return gross - civic
 
 
 def _guided_food(produced: int) -> int:
@@ -6224,6 +6229,8 @@ def test_week_history_reconciles_with_reel():
                 continue
             # 資金超上限捨棄 carries both the word 資金 and its own label;
             # count it once, through the longer name only.
+            # 資金超上限捨棄 embeds the word 資金, so count it once through
+            # its own label; every other cash line uses its normal label.
             words = (
                 ("資金超上限捨棄",)
                 if "資金超上限捨棄" in line
@@ -6852,6 +6859,67 @@ def test_building_costs_keep_the_late_game_spending():
     print("building costs keep the late game spending OK")
 
 
+def test_recurring_sink_keeps_funds_moving_deep_into_a_run():
+    """Two weeks in, 資金 still moves: 都市維護費 plus upgrades, both from SQL."""
+    import random
+
+    from hakoniwa.autonomy import _try_upgrade
+    from hakoniwa.model import (
+        SETTLE_INTERVAL_SEC,
+        IslandState,
+        _utc_from_epoch,
+    )
+    from hakoniwa.simdb import constant_int
+
+    assert constant_int("civic_upkeep_income_bp", 0) > 0
+    assert constant_int("upgrade_max_level", 0) > 0
+
+    # Civic upkeep scales with income: zero income costs nothing.
+    state = IslandState.new_game()
+    assert state.civic_upkeep(0) == 0
+    assert state.civic_upkeep(10000) > 0
+    assert state.civic_upkeep(20000) > state.civic_upkeep(10000)
+
+    # Upgrading costs funds and raises the level, only with a surplus.
+    poor = IslandState.new_game()
+    poor.funds = 0
+    spot = next(
+        (i, j)
+        for i in range(poor.size)
+        for j in range(poor.size)
+        if poor.is_land(i, j)
+    )
+    poor.cell(*spot).building = "market"
+    assert _try_upgrade(poor) == ""
+    poor.funds = 9999
+    note = _try_upgrade(poor)
+    assert note and "Lv1" in note, note
+    assert poor.cell(*spot).level == 1
+    assert poor.funds < 9999
+
+    # Two weeks of a real run: funds keep moving late in the run.
+    random.seed(0)
+    lived = IslandState.new_game()
+    lived.sim_seed = 11
+    assert lived.set_direction("econ_01", "saf_01") == "ok"
+    origin = 1_700_000_000
+    lived.last_settled_at = _utc_from_epoch(origin)
+    frozen_late = 0
+    previous = None
+    for hour in range(1, 337):
+        lived.settle_due(origin + hour * SETTLE_INTERVAL_SEC)
+        if hour > 168:
+            if previous is not None and lived.funds == previous:
+                frozen_late += 1
+            previous = lived.funds
+    # The second week used to sit at the cap with the digits still.
+    assert frozen_late <= 12, frozen_late
+    assert len(lived.codex) >= 10, sorted(lived.codex)
+    assert lived.terrain_count("shallow") >= 6
+    assert lived.terrain_count("sea") > 0
+    print("recurring sink keeps funds moving OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -7227,6 +7295,7 @@ def main():
     test_disasters_grow_with_the_island()
     test_disasters_are_events_not_every_hour()
     test_building_costs_keep_the_late_game_spending()
+    test_recurring_sink_keeps_funds_moving_deep_into_a_run()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

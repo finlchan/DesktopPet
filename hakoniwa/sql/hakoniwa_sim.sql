@@ -944,6 +944,18 @@ INSERT INTO sim_constants (key, value) VALUES
   -- 工程費隨島變大而增加：每多一格陸地，工程費 +building_cost_land_bp（萬分比）。
   -- 這是後期真正的資金出口，規模越大花得越多。
   ('building_cost_land_bp', '200'),
+  -- 設施升級：後期可以一直買的資金出口。每次付 build_cost × level ×
+  -- upgrade_cost_bp/10000，等級上限 upgrade_max_level；每級加分與加產出。
+  ('upgrade_max_level', '5'),
+  -- 都市維護費：每小時從「當回合總收入」抽一個比例。收入越大抽得越多，
+  -- 所以島再大也永遠花得掉，且不會把島抽到破產（建設費仍有預算）。
+  ('civic_upkeep_income_bp', '1800'),
+  ('civic_upkeep_min', '0'),
+  ('upgrade_cost_bp', '7000'),
+  ('upgrade_score_per_level', '40'),
+  ('upgrade_yield_bp', '2500'),
+  -- 升級前先留一筆建設準備金，圖鑑才會先填滿。
+  ('upgrade_funds_floor', '6000'),
   -- 災害頻率：每小時抽一次的機率（萬分比）。開局低（安靜的一小時是常態），
   -- 每多一格陸地加一點，上限保證不會變成每小時都有。
   ('disaster_chance_bp', '900'),
