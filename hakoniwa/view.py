@@ -73,6 +73,8 @@ class HakoniwaMapWidget(QWidget):
         # Latest Three.js skill frame from OceanWebWidget (blit path).
         self._ocean_frame: Optional[QImage] = None
         self.live_ocean_background = False
+        # When True, skip PNG wash so QWebEngineView under the map shows through.
+        self.ocean_passthrough = False
         self.setMinimumSize(420, 420)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -164,11 +166,32 @@ class HakoniwaMapWidget(QWidget):
     def set_ocean_frame(self, image: Optional[QImage]) -> None:
         """Push a Three.js skill framebuffer for the next paint (or None)."""
         self._ocean_frame = image
-        self.live_ocean_background = image is not None and not image.isNull()
+        self.live_ocean_background = (
+            (image is not None and not image.isNull()) or self.ocean_passthrough
+        )
+        self.update()
+
+    def set_ocean_passthrough(self, enabled: bool) -> None:
+        """Let the WebEngine ocean under this map show through (no static PNG)."""
+        enabled = bool(enabled)
+        if self.ocean_passthrough == enabled:
+            if enabled:
+                self.live_ocean_background = True
+            return
+        self.ocean_passthrough = enabled
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, enabled)
+        self.setAutoFillBackground(not enabled)
+        if enabled:
+            self.setStyleSheet("background: transparent;")
+            self.live_ocean_background = True
+        else:
+            self.setStyleSheet("")
+            frame = self._ocean_frame
+            self.live_ocean_background = frame is not None and not frame.isNull()
         self.update()
 
     def _paint_background(self, painter: QPainter) -> None:
-        """Sea backdrop: live Three.js skill frame, PNG, or teal wash.
+        """Sea backdrop: live Three.js skill frame, see-through WebEngine, PNG, or wash.
 
         Sea *cells* are still tiled on top either way. Living ocean is margins only.
         """
@@ -177,6 +200,9 @@ class HakoniwaMapWidget(QWidget):
             painter.drawImage(self.rect(), frame)
             # Slight darken so HUD text stays readable over bright water.
             painter.fillRect(self.rect(), QColor(8, 24, 36, 50))
+            return
+        if self.ocean_passthrough:
+            # Leave transparent so OceanWebWidget under the map is visible.
             return
         bg = self._atlas.ocean_background()
         if bg is not None and not bg.isNull():

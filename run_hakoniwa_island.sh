@@ -17,5 +17,5 @@ export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:---enable-unsafe
 
 echo
 echo "Opening 箱庭島 standalone..."
-echo "  Living ocean needs WebGPU in Qt WebEngine or Chrome."
-exec "$PY" -m hakoniwa --auto-skill-browser
+echo "  Living margin ocean: WebGPU skill when available, else Three.js WebGL fallback."
+exec "$PY" -m hakoniwa

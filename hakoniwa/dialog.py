@@ -719,8 +719,8 @@ class HakoniwaMapHud(QWidget):
         self.setStyleSheet(HAKONIWA_HUD_STYLE)
         self.map = map_widget
         self.map.setParent(self)
-        # Living ocean from AI+Three.js WebGPU skill (wolffe ocean-water), not GLSL.
-        # If Qt WebEngine lacks WebGPU, margins fall back to PNG and status explains it.
+        # Living ocean: WebGPU ocean-water skill, else Three.js WebGL Gerstner fallback.
+        # Static PNG only if WebEngine is missing or both skill pages fail.
         self.ocean: OceanWebWidget | None = None
         self.ocean_web_status = "not started"
         if webengine_available():
@@ -1651,10 +1651,18 @@ class HakoniwaMapHud(QWidget):
         return super().eventFilter(watched, event)
 
     def _on_ocean_web_status(self, msg: str) -> None:
-        """Track Three.js skill WebGPU status (no GLSL substitute)."""
+        """Track Three.js ocean backend (WebGPU skill or WebGL fallback)."""
         self.ocean_web_status = msg
-        if self.ocean is not None and self.ocean._failed:
+        if self.ocean is None:
+            return
+        if self.ocean._failed:
+            self.map.set_ocean_passthrough(False)
             self.map.set_ocean_frame(None)
+            return
+        if self.ocean.is_alive:
+            # Prefer see-through WebEngine for WebGL; blit still applies when grabs work.
+            self.map.set_ocean_passthrough(bool(self.ocean.passthrough_preferred))
+            self._layout_overlays()
 
     def _raise_overlays(self) -> None:
         # Bottom → top: ocean, map, HUD chrome.

@@ -2880,14 +2880,18 @@ def test_tool_enabled_rules():
 
 
 def test_ocean_web_skill_files():
-    """AI+Three.js ocean-water skill assets ship with the package."""
-    from hakoniwa.ocean_web import WEB_ROOT, webengine_available
+    """AI+Three.js ocean-water skill + WebGL fallback assets ship with the package."""
+    from hakoniwa.ocean_web import WEB_ROOT, OceanSkillServer, webengine_available
 
     assert (WEB_ROOT / "index.html").is_file()
+    assert (WEB_ROOT / "webgl-ocean.html").is_file()
+    assert (WEB_ROOT / "vendor" / "three.module.js").is_file()
     assert (WEB_ROOT / "scripts" / "ocean.tsl.js").is_file()
     assert (WEB_ROOT / "scripts" / "planar-reflection.js").is_file()
+    # URL helpers must not require start() for path shape.
+    assert "webgl-ocean.html" in OceanSkillServer(port=8765).webgl_url()
     print(
-        "ocean_web: skill files OK; webengine_available=",
+        "ocean_web: skill + WebGL fallback OK; webengine_available=",
         webengine_available(),
     )
 

@@ -32,10 +32,10 @@ set "QTWEBENGINE_CHROMIUM_FLAGS=--enable-unsafe-webgpu --enable-features=Vulkan,
 
 echo.
 echo Opening 箱庭島 standalone...
-echo   - Living ocean needs WebGPU in Qt WebEngine or Chrome.
-echo   - If WebGPU is missing, margins stay on PNG and the skill page opens in your browser.
+echo   - Living margin ocean: WebGPU skill when available, else Three.js WebGL fallback.
+echo   - Margins must animate in-app; static PNG only if WebEngine is missing.
 echo.
-%PY_CMD% -m hakoniwa --auto-skill-browser
+%PY_CMD% -m hakoniwa
 set "EC=%ERRORLEVEL%"
 if not "%EC%"=="0" (
     echo Exit code %EC%

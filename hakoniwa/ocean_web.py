@@ -1,12 +1,15 @@
-"""Three.js WebGPU ocean backdrop from AI+Three.js skills (not GLSL).
+"""Three.js living ocean backdrop from AI+Three.js skills.
 
-Serves ``hakoniwa/web/ocean_skill/`` (wolffe ``ocean-water`` skill + Vault80
-ocean-foam HTML) over localhost and optionally embeds it in Qt WebEngine.
+Serves ``hakoniwa/web/ocean_skill/`` over localhost and embeds it in Qt
+WebEngine:
 
-Vault80 / wolffe skills require WebGPU with no WebGL fallback. If Qt WebEngine
-cannot create a WebGPU device (common when Vulkan fails), this module reports
-that clearly and callers should open a Chrome skill preview instead of faking
-the look in GLSL.
+1. **Best path** — wolffe ``ocean-water`` WebGPU skill (``index.html``).
+2. **Always-moving fallback** — Three.js WebGL Gerstner/foam host
+   (``webgl-ocean.html``), skill techniques rewritten for WebGLRenderer so
+   Qt WebEngine without WebGPU still animates margins (never a still PNG).
+
+Static PNG/wash is only used when WebEngine itself is missing or both
+WebGPU and WebGL skill pages fail to start.
 """
 
 from __future__ import annotations
@@ -14,9 +17,9 @@ from __future__ import annotations
 import http.server
 import socketserver
 import threading
-import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from PySide6.QtCore import QTimer, QUrl, Signal, Qt
 from PySide6.QtWidgets import QWidget
@@ -50,8 +53,21 @@ class OceanSkillServer:
         return f"http://127.0.0.1:{self._port}"
 
     def skill_url(self, aerial: bool = True, preset: str = "Coastal breeze") -> str:
-        q = f"aerial={'1' if aerial else '0'}&preset={preset.replace(' ', '%20')}"
+        q = f"aerial={'1' if aerial else '0'}&preset={quote(preset)}"
         return f"{self.base_url}/index.html?{q}"
+
+    def webgl_url(
+        self,
+        aerial: bool = True,
+        preset: str = "Coastal breeze",
+        oblique: float = 0.65,
+    ) -> str:
+        q = (
+            f"aerial={'1' if aerial else '0'}"
+            f"&preset={quote(preset)}"
+            f"&oblique={oblique}"
+        )
+        return f"{self.base_url}/webgl-ocean.html?{q}"
 
     def vault80_foam_url(self) -> str:
         return f"{self.base_url}/vault80-ocean-foam.html"
@@ -117,11 +133,11 @@ def apply_webgpu_chromium_flags() -> None:
 
 
 class OceanWebWidget(QWidget):
-    """QWebEngineView host for the ocean-water skill page.
+    """QWebEngineView host for living Three.js ocean (WebGPU or WebGL).
 
     Emits ``frameReady(QImage)`` when a non-black grab succeeds (blit path).
-    Emits ``statusChanged(str)`` with WebGPU / load diagnostics.
-    ``webgpu_ok`` is False when the skill cannot run inside Qt WebEngine.
+    Emits ``statusChanged(str)`` with backend / load diagnostics.
+    ``is_alive`` is True when either WebGPU skill or WebGL fallback is running.
     """
 
     frameReady = Signal(object)
@@ -134,12 +150,17 @@ class OceanWebWidget(QWidget):
         self._failed = False
         self._ready = False
         self.webgpu_ok = False
+        self.webgl_ok = False
+        self.backend: Optional[str] = None
         self._status = "init"
         self._server = shared_skill_server()
         self._grab_timer = QTimer(self)
         self._grab_timer.setInterval(66)
         self._grab_timer.timeout.connect(self._grab_frame)
-        self._probe_done = False
+        self._probe_token = 0
+        self._load_mode = "webgpu"  # or "webgl"
+        self._black_grabs = 0
+        self.passthrough_preferred = False
 
         if not webengine_available():
             self._failed = True
@@ -161,12 +182,16 @@ class OceanWebWidget(QWidget):
         self._view = view
         view.loadFinished.connect(self._on_load)
         url = self._server.skill_url(aerial=True, preset="Coastal breeze")
-        self._set_status(f"loading {url}")
+        self._set_status(f"loading WebGPU skill {url}")
         view.load(QUrl(url))
 
     @property
     def is_alive(self) -> bool:
-        return bool(self._ready and self.webgpu_ok and not self._failed)
+        return bool(
+            self._ready
+            and not self._failed
+            and (self.webgpu_ok or self.webgl_ok)
+        )
 
     def _set_status(self, msg: str) -> None:
         self._status = msg
@@ -181,41 +206,72 @@ class OceanWebWidget(QWidget):
         if self._view is None:
             return
         if not ok:
-            self._failed = True
-            self._set_status("skill page failed to load")
+            if self._load_mode == "webgpu":
+                self._set_status("WebGPU skill page failed to load; trying WebGL…")
+                self._start_webgl_fallback()
+            else:
+                self._failed = True
+                self._ready = False
+                self._set_status("WebGL ocean page failed to load")
             return
-        # Probe WebGPU after scripts may have run.
-        QTimer.singleShot(1200, self._probe_webgpu)
+        delay = 1400 if self._load_mode == "webgpu" else 900
+        token = self._probe_token
+        if self._load_mode == "webgpu":
+            QTimer.singleShot(delay, lambda: self._probe_webgpu(token))
+        else:
+            QTimer.singleShot(delay, lambda: self._probe_webgl(token))
 
-    def _probe_webgpu(self) -> None:
-        if self._view is None or self._probe_done:
+    def _start_webgl_fallback(self) -> None:
+        if self._view is None:
             return
-        self._probe_done = True
+        self._load_mode = "webgl"
+        self._probe_token += 1
+        self.webgpu_ok = False
+        self.webgl_ok = False
+        self.backend = None
+        self._ready = False
+        self._failed = False
+        self._black_grabs = 0
+        url = self._server.webgl_url(aerial=True, preset="Coastal breeze", oblique=0.65)
+        self._set_status(f"loading WebGL fallback {url}")
+        self._view.load(QUrl(url))
+
+    def _mark_alive(self, backend: str, detail: str) -> None:
+        self.backend = backend
+        self.webgpu_ok = backend == "WebGPU"
+        self.webgl_ok = backend == "WebGL"
+        self._ready = True
+        self._failed = False
+        # WebGL usually composites under Qt; prefer see-through + blit.
+        self.passthrough_preferred = backend == "WebGL"
+        self._set_status(f"{backend} ocean OK · {detail}")
+        self._grab_timer.start()
+
+    def _probe_webgpu(self, token: int) -> None:
+        if self._view is None or token != self._probe_token or self._load_mode != "webgpu":
+            return
         page = self._view.page()
 
         def done(result) -> None:
+            if token != self._probe_token or self._load_mode != "webgpu":
+                return
             info = result if isinstance(result, dict) else {}
             gpu = bool(info.get("gpu"))
             skill = bool(info.get("skill"))
             backend = info.get("backend")
             err = info.get("err")
-            self.webgpu_ok = bool(gpu and (skill or backend == "WebGPU"))
-            if self.webgpu_ok:
-                self._ready = True
-                self._failed = False
-                self._set_status(
-                    f"WebGPU OK · skill={info.get('name', 'ocean-water')} · preset={info.get('preset')}"
-                )
-                self._grab_timer.start()
-            else:
-                self._ready = False
-                self._failed = True
-                self.webgpu_ok = False
-                self._set_status(
-                    "WebGPU unavailable in Qt WebEngine "
-                    f"(gpu={gpu}, backend={backend}, err={err}). "
-                    "Open Chrome skill preview — do not use GLSL fake."
-                )
+            # Require navigator.gpu + skill marker; frames may still be 0 early.
+            if gpu and (skill or backend == "WebGPU") and not err:
+                name = info.get("name") or "ocean-water"
+                preset = info.get("preset") or "Coastal breeze"
+                self._mark_alive("WebGPU", f"skill={name} · preset={preset}")
+                return
+            self._set_status(
+                "WebGPU unavailable in Qt WebEngine "
+                f"(gpu={gpu}, backend={backend}, err={err}); "
+                "switching to Three.js WebGL fallback"
+            )
+            self._start_webgl_fallback()
 
         page.runJavaScript(
             """
@@ -225,6 +281,7 @@ class OceanWebWidget(QWidget):
                 skill: !!(window.__HAKONIWA_OCEAN__ && window.__HAKONIWA_OCEAN__.webgpu),
                 name: window.__HAKONIWA_OCEAN__ && window.__HAKONIWA_OCEAN__.skill,
                 preset: window.__HAKONIWA_OCEAN__ && window.__HAKONIWA_OCEAN__.preset,
+                frames: window.__HAKONIWA_OCEAN__ && window.__HAKONIWA_OCEAN__.frames,
                 backend: null,
                 err: null
               };
@@ -238,13 +295,66 @@ class OceanWebWidget(QWidget):
                   out.backend = 'WebGPU';
                 }
               } catch (e) { out.err = String(e); }
-              // skill page sets this after successful renderer.init()
-              if (window.__HAKONIWA_OCEAN__) out.skill = true;
+              if (window.__HAKONIWA_OCEAN__ && window.__HAKONIWA_OCEAN__.webgpu) {
+                out.skill = true;
+              }
               return out;
             })();
             """,
             done,
         )
+
+    def _probe_webgl(self, token: int) -> None:
+        if self._view is None or token != self._probe_token or self._load_mode != "webgl":
+            return
+        page = self._view.page()
+
+        def done(result) -> None:
+            if token != self._probe_token or self._load_mode != "webgl":
+                return
+            info = result if isinstance(result, dict) else {}
+            webgl = bool(info.get("webgl"))
+            frames = int(info.get("frames") or 0)
+            err = info.get("err")
+            t = info.get("time")
+            if webgl and frames > 0 and not err:
+                self._mark_alive(
+                    "WebGL",
+                    f"skill={info.get('name')} · frames={frames} · t={t}",
+                )
+                return
+            # One short retry — module import / first frames can lag.
+            if webgl and frames == 0 and not err:
+                QTimer.singleShot(700, lambda: self._probe_webgl_retry(token))
+                return
+            self._ready = False
+            self._failed = True
+            self.webgl_ok = False
+            self._set_status(
+                f"WebGL ocean failed (webgl={webgl}, frames={frames}, err={err})"
+            )
+
+        page.runJavaScript(
+            """
+            (() => {
+              const o = window.__HAKONIWA_OCEAN__ || {};
+              return {
+                webgl: !!o.webgl,
+                frames: o.frames || 0,
+                time: o.time || 0,
+                name: o.skill || null,
+                backend: o.backend || null,
+                err: o.err || null
+              };
+            })();
+            """,
+            done,
+        )
+
+    def _probe_webgl_retry(self, token: int) -> None:
+        if token != self._probe_token:
+            return
+        self._probe_webgl(token)
 
     def _grab_frame(self) -> None:
         if not self.is_alive or self._view is None:
@@ -252,12 +362,20 @@ class OceanWebWidget(QWidget):
         try:
             pix = self._view.grab()
             if pix is None or pix.isNull():
+                self._black_grabs += 1
+                if self._black_grabs > 45:
+                    self.passthrough_preferred = True
+                    self.statusChanged.emit(self._status + " · grab black → passthrough")
                 return
             img = pix.toImage()
             # Detect black / empty grabs (common when WebGPU isn't composited).
             c = img.pixelColor(img.width() // 2, img.height() // 2)
             if c.red() + c.green() + c.blue() < 12:
+                self._black_grabs += 1
+                if self._black_grabs > 45:
+                    self.passthrough_preferred = True
                 return
+            self._black_grabs = 0
             self.frameReady.emit(img.copy())
         except Exception:
             pass
