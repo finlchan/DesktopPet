@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from hakoniwa.model import IslandState
+from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState
 
 from .store import IslandStore
 
@@ -26,13 +28,39 @@ def _api_key() -> Optional[str]:
 
 
 store = IslandStore(_data_dir())
+
+
+async def _hourly_settle_loop() -> None:
+    """Sleep until the next hour boundary, then run the SQL sim."""
+    while True:
+        wait = store.seconds_until_settle()
+        # A due clock returns 0. Sleep a second so a capped catch-up can continue
+        # without spinning, and so cancellation stays responsive.
+        await asyncio.sleep(max(1, int(wait)))
+        await asyncio.to_thread(store.settle_due)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Catch up missed hours before serving, then keep the hourly tick."""
+    await asyncio.to_thread(store.settle_due)
+    task = asyncio.create_task(_hourly_settle_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 app = FastAPI(
     title="箱庭島",
     description=(
         "NAS-ready island server (v1): home island + multi-island tourism. "
-        "Custom auth later."
+        "The island settles itself once per hour. Custom auth later."
     ),
     version="0.2.0",
+    lifespan=_lifespan,
 )
 
 
@@ -85,12 +113,17 @@ async def require_api_key(
 
 @app.get("/health")
 def health() -> Dict[str, Any]:
+    snap = store.snapshot()
     return {
         "ok": True,
         "service": "hakoniwa-island",
         "version": "0.2.0",
         "auth": "api_key" if _api_key() else "none",
         "islands": len(store.list_islands()),
+        "settle_interval_sec": SETTLE_INTERVAL_SEC,
+        "seconds_until_settle": store.seconds_until_settle(),
+        "last_settled_at": snap.get("last_settled_at") or "",
+        "turn": snap.get("turn"),
     }
 
 
@@ -246,8 +279,27 @@ def launch_rocket() -> ActionResult:
 
 @app.post("/api/v1/island/turn", response_model=ActionResult, dependencies=[Depends(require_api_key)])
 def advance_turn() -> ActionResult:
+    """One sim turn on demand. Not the play path — the hourly loop settles the island."""
     notes, island = store.next_turn()
     return ActionResult(ok=True, notes=notes, island=island)
+
+
+class DirectionBody(BaseModel):
+    primary: str = ""
+    secondary: str = ""
+
+
+@app.post(
+    "/api/v1/island/direction",
+    response_model=ActionResult,
+    dependencies=[Depends(require_api_key)],
+)
+def set_direction(body: DirectionBody) -> ActionResult:
+    """Store the two policies on the live island. Does not advance the hour."""
+    msg, island = store.set_direction(body.primary, body.secondary)
+    if msg != "ok":
+        return ActionResult(ok=False, error=msg, island=island)
+    return ActionResult(ok=True, island=island)
 
 
 class CommentBody(BaseModel):

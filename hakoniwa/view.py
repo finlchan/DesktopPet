@@ -230,6 +230,33 @@ class HakoniwaMapWidget(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPixmap(dest, pix, QRectF(content))
 
+    def _paint_disaster_mark(self, painter: QPainter, cell, cx: float, cy: float) -> None:
+        """SQL disaster scar. Shape and color are stored on the cell."""
+        if not cell.mark or len(cell.mark_color) != 3:
+            return
+        color = QColor(*cell.mark_color)
+        painter.setBrush(QBrush(color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        radius = max(6.0, self.cell * 0.16)
+        shape = cell.mark_shape or "circle"
+        if shape == "square":
+            painter.drawRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2))
+        elif shape == "bar":
+            painter.drawRect(QRectF(cx - radius * 1.6, cy - radius * 0.35, radius * 3.2, radius * 0.7))
+        elif shape == "diamond":
+            painter.drawPolygon(QPolygonF([
+                QPointF(cx, cy - radius),
+                QPointF(cx + radius, cy),
+                QPointF(cx, cy + radius),
+                QPointF(cx - radius, cy),
+            ]))
+        elif shape == "ring":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(color, max(3.0, radius * 0.45)))
+            painter.drawEllipse(QPointF(cx, cy), radius, radius)
+        else:
+            painter.drawEllipse(QPointF(cx, cy), radius, radius)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -279,6 +306,8 @@ class HakoniwaMapWidget(QWidget):
                         painter.setBrush(QBrush(QColor(*bcol)))
                         painter.setPen(QPen(QColor(30, 30, 30, 200), 1.0))
                         painter.drawPolygon(poly)
+
+            self._paint_disaster_mark(painter, cell, cx, cy)
 
             # Monster: user PNG when dropped, else axis-aligned color square.
             monster = self.state.monster_at(i, j)

@@ -25,6 +25,7 @@ Color-block placeholders only — user art later.
 
 from __future__ import annotations
 
+import calendar
 import random
 import time
 import uuid
@@ -161,6 +162,33 @@ MOUNTAIN_ONLY_BUILDINGS = frozenset({"quarry"})
 MOUNTAIN_FAMILY = frozenset({"mountain", "onsen_mountain"})
 # 建築目錄可見，但永遠不可點選建造.
 HARD_LOCKED_BUILDINGS = frozenset({"onsen_village"})
+# 後期建築：只由方針在長期執行中長出來，不進建造抽屜，也不可手動放置.
+SPAWN_ONLY_BUILDINGS = frozenset(
+    {
+        "botanical_garden",
+        "observatory",
+        "grand_temple",
+        "market",
+        "academy",
+        "seawall",
+        "dockyard",
+        "barracks",
+        "zoo",
+        "opera_house",
+        "radio_tower",
+        "customs_house",
+        "arsenal",
+        "floodgate",
+        "industrial_park",
+        "watchtower",
+        "pilgrim_hall",
+        "clinic",
+        "bathhouse",
+        "nursery",
+        "bell_tower",
+        "tide_gate",
+    }
+)
 # Catalog（變體）: 養殖場只能建在淺灘.
 SHALLOW_ONLY_BUILDINGS = frozenset({"aquafarm"})
 # Catalog: 海底基地只能建在深海（非淺灘／油田）.
@@ -266,6 +294,7 @@ FUNDS_PER_FACTORY = 10   # catalog ~1 億／千人；本機短局用 ×10 回饋
 FUNDS_PER_QUARRY = 8    # catalog 採掘場產資；本機短局略低於工場
 FUNDS_PER_OILFIELD = 50  # catalog 海底油田約千億級；本機短局被動產資
 FOOD_PER_500_POP = 100  # 人口每 500 人／回合耗約 100 噸
+FOOD_PER_500_POP_GROUP = 500  # the band width that costs FOOD_PER_500_POP
 MIN_FOOD_NEED = 20      # 小島 soft floor
 # 海上掘削發現油田機率（定本約 1%/次×數量；短局提高可玩性）.
 OIL_DISCOVER_CHANCE = 0.55
@@ -444,6 +473,126 @@ BUILDINGS = {
         "color": (186, 140, 108),
         "cost": 0,
         "tall": True,
+    },
+    # 後期建築：只能由方針在長期執行中長出來，不進建造抽屜（見
+    # SPAWN_ONLY_BUILDINGS）。門檻是人口、回合、資金或陸地格數。
+    "botanical_garden": {
+        "label": "植物園",
+        "color": (58, 138, 92),
+        "cost": 0,
+    },
+    "observatory": {
+        "label": "天文台",
+        "color": (78, 84, 128),
+        "cost": 0,
+        "tall": True,
+    },
+    "grand_temple": {
+        "label": "大神殿",
+        "color": (168, 62, 58),
+        "cost": 0,
+        "tall": True,
+    },
+    "market": {
+        "label": "中央市場",
+        "color": (206, 150, 62),
+        "cost": 0,
+    },
+    "academy": {
+        "label": "研究院",
+        "color": (62, 112, 168),
+        "cost": 0,
+        "tall": True,
+    },
+    "seawall": {
+        "label": "海堤",
+        "color": (104, 126, 136),
+        "cost": 0,
+    },
+    "dockyard": {
+        "label": "大船塢",
+        "color": (48, 92, 128),
+        "cost": 0,
+    },
+    "barracks": {
+        "label": "駐屯地",
+        "color": (110, 106, 62),
+        "cost": 0,
+    },
+    # 第二層後期建築：要等上面那些先出現，所以發現時間再往後推。
+    "zoo": {
+        "label": "動物園",
+        "color": (150, 118, 66),
+        "cost": 0,
+    },
+    "opera_house": {
+        "label": "歌劇院",
+        "color": (140, 78, 120),
+        "cost": 0,
+        "tall": True,
+    },
+    "radio_tower": {
+        "label": "電波塔",
+        "color": (86, 140, 132),
+        "cost": 0,
+        "tall": True,
+    },
+    "customs_house": {
+        "label": "稅關",
+        "color": (118, 104, 84),
+        "cost": 0,
+    },
+    "arsenal": {
+        "label": "兵工廠",
+        "color": (96, 84, 72),
+        "cost": 0,
+    },
+    "floodgate": {
+        "label": "水門",
+        "color": (74, 118, 150),
+        "cost": 0,
+    },
+    "industrial_park": {
+        "label": "工業團地",
+        "color": (128, 116, 96),
+        "cost": 0,
+    },
+    "watchtower": {
+        "label": "望樓",
+        "color": (122, 108, 88),
+        "cost": 0,
+        "tall": True,
+    },
+    "pilgrim_hall": {
+        "label": "參拜會館",
+        "color": (176, 108, 84),
+        "cost": 0,
+    },
+    "clinic": {
+        "label": "診療所",
+        "color": (206, 214, 218),
+        "cost": 0,
+    },
+    "bathhouse": {
+        "label": "澡堂",
+        "color": (168, 148, 128),
+        "cost": 0,
+    },
+    "nursery": {
+        "label": "育兒所",
+        "color": (214, 176, 168),
+        "cost": 0,
+    },
+    "bell_tower": {
+        "label": "鐘樓",
+        "color": (156, 132, 96),
+        "cost": 0,
+        "tall": True,
+    },
+    "tide_gate": {
+        "label": "潮門",
+        "color": (84, 132, 142),
+        "cost": 0,
     },
 }
 
@@ -999,11 +1148,33 @@ def compute_island_score(
     )
 
 
+def _parse_level(raw: Any) -> int:
+    try:
+        value = int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(9, value))
+
+
 @dataclass
 class Cell:
     terrain: str = "sea"
     building: Optional[str] = None
     trees: int = 0  # only meaningful on 森；植林起點 TREE_MIN
+    # SQL disaster scar. Empty on a normal cell. Color is stored so a
+    # reopened save paints the same mark without rerolling.
+    mark: str = ""
+    mark_color: Tuple[int, int, int] = ()
+    mark_shape: str = ""
+    # 施設等級（0 = 未升級）。方針每次付錢升一級，效果隨等級放大，
+    # 這是後期可以一直買的資金出口。
+    level: int = 0
+    # Set when the idle SQL sim placed this building. Old map disasters
+    # may strike the cell, but they do not remove it.
+    policy_spawn: bool = False
+    # Axis whose spawn rule placed it ('' for anything placed by hand).
+    spawn_axis: str = ""
+    struck: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -1012,6 +1183,19 @@ class Cell:
         }
         if self.terrain == "forest" or self.trees:
             data["trees"] = int(self.trees)
+        if self.mark:
+            data["mark"] = self.mark
+            data["mark_shape"] = self.mark_shape or "circle"
+            if len(self.mark_color) == 3:
+                data["mark_color"] = [int(c) for c in self.mark_color]
+        if self.policy_spawn:
+            data["policy_spawn"] = True
+        if self.spawn_axis:
+            data["spawn_axis"] = self.spawn_axis
+        if self.level:
+            data["level"] = int(self.level)
+        if self.struck:
+            data["struck"] = self.struck
         return data
 
     @classmethod
@@ -1037,7 +1221,30 @@ class Cell:
             trees = clamp_trees(trees if trees > 0 else TREE_MIN)
         else:
             trees = 0
-        return cls(terrain=terrain, building=building, trees=trees)
+        mark = str(data.get("mark") or "")
+        shape = str(data.get("mark_shape") or "")
+        color: Tuple[int, int, int] = ()
+        raw_color = data.get("mark_color")
+        if isinstance(raw_color, (list, tuple)) and len(raw_color) == 3:
+            try:
+                color = (int(raw_color[0]), int(raw_color[1]), int(raw_color[2]))
+            except (TypeError, ValueError):
+                color = ()
+        if not mark:
+            shape = ""
+            color = ()
+        return cls(
+            terrain=terrain,
+            building=building,
+            trees=trees,
+            mark=mark,
+            mark_color=color,
+            mark_shape=shape,
+            policy_spawn=bool(data.get("policy_spawn")),
+            spawn_axis=str(data.get("spawn_axis") or ""),
+            level=_parse_level(data.get("level")),
+            struck=str(data.get("struck") or ""),
+        )
 
 
 @dataclass
@@ -1113,8 +1320,33 @@ class Monster:
         return cls(kind=kind, i=i, j=j, hp=hp)
 
 
+# One autonomous sim turn per hour. The player does not press a key to advance.
+SETTLE_INTERVAL_SEC = 3600
+# A bad or very old stamp must not run thousands of turns in one wake-up.
+SETTLE_CATCHUP_CAP = 168
+# The window looks this often. The sim still moves only when an hour is due.
+SETTLE_POLL_MS = 60_000
+
+
 def _utc_now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _utc_from_epoch(epoch: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(epoch)))
+
+
+def _parse_utc_iso(text: str) -> Optional[int]:
+    """UTC ISO ``YYYY-MM-DDTHH:MM:SSZ`` → epoch seconds, or None."""
+    raw = str(text or "").strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1]
+    if not raw:
+        return None
+    try:
+        return int(calendar.timegm(time.strptime(raw, "%Y-%m-%dT%H:%M:%S")))
+    except (OverflowError, ValueError):
+        return None
 
 
 def _parse_comments(raw: Any) -> List[GuestbookEntry]:
@@ -1144,6 +1376,88 @@ def _parse_monsters(raw: Any, size: int) -> List[Monster]:
     return out
 
 
+def _stable_seed(island_id: str, created_at: str) -> int:
+    """Replay seed from the island identity. Not Python's salted hash()."""
+    n = 2166136261
+    for ch in f"{island_id}|{created_at}":
+        n = ((n ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+    return n or 1
+
+
+def _clean_codex(raw: Any) -> List[str]:
+    """Seen building ids, first-seen order, unknown keys dropped."""
+    out: List[str] = []
+    seen = set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        key = str(item or "")
+        if not key or key not in BUILDINGS or key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
+# 歷史記錄 keeps 方向, disasters, and hourly meter lines (消耗糧食,
+# 秘書維護, and the other upkeep notes) after the short log trims them.
+# A full catch-up is 168 hours, about a dozen meter lines an hour, so the
+# cap holds several weeks before anything is dropped.
+HISTORY_CAP = 6000
+_HISTORY_MARKS = (
+    "方向：",
+    "消耗糧食",
+    "人口 stub",
+    "糧食不足",
+    "糧食供給只夠",
+    "陸地稅收",
+    "都市維護費",
+    "自動升級",
+    "島上自給",
+    "晚期設施",
+    "填海造陸",
+    "銀行緩衝存款",
+    "資金超上限捨棄",
+    "秘書維護",
+    "秘書與農業研發",
+    "秘書政務效率",
+    "產糧",
+    "產資",
+    "觀光收入",
+    "火災",
+    "颱風",
+    "地震！",
+    "地震謠言",
+    "海嘯",
+    "噴火",
+    "受創仍在",
+    "蟲害",
+    "強風",
+    "小潮汛",
+    "騷動",
+    "旱魃",
+    "疫病",
+    "景氣低迷",
+)
+
+
+def _keep_in_history(msg: str) -> bool:
+    return any(mark in msg for mark in _HISTORY_MARKS)
+
+
+def _parse_history(data: Dict[str, Any]) -> List[str]:
+    raw = data.get("history") if isinstance(data, dict) else None
+    if isinstance(raw, list):
+        lines = [str(item) for item in raw if str(item).strip()]
+    else:
+        lines = [
+            str(item)
+            for item in (data.get("log") or [])
+            if _keep_in_history(str(item))
+        ]
+    return lines[-HISTORY_CAP:]
+
+
 @dataclass
 class IslandState:
     size: int = GRID_SIZE
@@ -1167,8 +1481,19 @@ class IslandState:
     secretary_slots: int = SECRETARY_SLOT_START
     research: Dict[str, int] = field(default_factory=dict)
     dialogue_dismissed: str = ""
+    # Idle direction. Empty until the player picks 主方針／副方針.
+    # Only those two rows from hakoniwa/sql/hakoniwa_sim.sql apply each turn.
+    direction_primary: str = ""
+    direction_secondary: str = ""
+    sim_seed: int = 0  # 0 → derived in __post_init__; saved so replays match
+    # UTC ISO. The next sim turn is due one hour after this stamp.
+    last_settled_at: str = ""
+    military: int = 0  # idle 軍備，不進頂部狀態列
+    codex: List[str] = field(default_factory=list)  # buildings that have appeared
     cells: List[List[Cell]] = field(default_factory=list)
     log: List[str] = field(default_factory=list)
+    # 方向 and disaster lines kept for 歷史記錄 after the short log trims them.
+    history: List[str] = field(default_factory=list)
     comments: List[GuestbookEntry] = field(default_factory=list)
     monsters: List[Monster] = field(default_factory=list)
     island_id: str = "home"  # multi-island catalog id (home | demo-* | …)
@@ -1178,9 +1503,32 @@ class IslandState:
             self.created_at = _utc_now_iso()
         if not str(self.player_name or "").strip():
             self.player_name = "島主"
-        if not self.cells:
+        self.direction_primary = str(self.direction_primary or "")
+        self.direction_secondary = str(self.direction_secondary or "")
+        try:
+            self.sim_seed = int(self.sim_seed or 0)
+        except (TypeError, ValueError):
+            self.sim_seed = 0
+        if self.sim_seed <= 0:
+            self.sim_seed = _stable_seed(self.island_id, self.created_at)
+        if not str(self.last_settled_at or "").strip():
+            self.last_settled_at = _utc_now_iso()
+        else:
+            self.last_settled_at = str(self.last_settled_at).strip()
+        try:
+            self.military = max(0, int(self.military or 0))
+        except (TypeError, ValueError):
+            self.military = 0
+        self.codex = _clean_codex(self.codex)
+        fresh = not self.cells
+        if fresh:
             self.cells = self._new_map()
             self._log("島已生成：中央 7 格陸地（泥／草），沿岸淺灘，其餘為海。")
+            self._log(
+                "尚未選定發展方向。資訊→島嶼方針：選一條主方針與一條副方針。"
+                "選定後每小時自動結算，不用按鍵推進回合。"
+            )
+        self.scan_codex()
         self._ensure_secretary()
 
     def _new_map(self) -> List[List[Cell]]:
@@ -1197,10 +1545,145 @@ class IslandState:
                     grid[ni][nj] = Cell("shallow")
         return grid
 
+    def scan_codex(self) -> None:
+        """Remember every building currently on the map. Removals stay 已見."""
+        for row in self.cells:
+            for c in row:
+                if c.building:
+                    self.remember_building(c.building)
+
+    def remember_building(self, kind: str) -> None:
+        if not kind or kind not in BUILDINGS or kind in self.codex:
+            return
+        self.codex.append(kind)
+
+    def cycle_direction(self, pid: str) -> str:
+        """Pick or clear one development policy.
+
+        First free slot is 主方針, then 副方針. Clicking the primary promotes
+        the secondary. A pair listed in policy_exclusions is refused.
+        Returns ``ok`` or a short Chinese reason.
+        """
+        from .simdb import exclusion_reason, policy_row
+
+        pid = str(pid or "").strip()
+        if policy_row(pid) is None:
+            return "沒有這條方針"
+        if self.direction_primary == pid:
+            self.direction_primary = self.direction_secondary
+            self.direction_secondary = ""
+            return "ok"
+        if self.direction_secondary == pid:
+            self.direction_secondary = ""
+            return "ok"
+        if not self.direction_primary:
+            self.direction_primary = pid
+            if self.direction_secondary:
+                reason = exclusion_reason(pid, self.direction_secondary)
+                if reason:
+                    self.direction_secondary = ""
+            return "ok"
+        reason = exclusion_reason(self.direction_primary, pid)
+        if reason:
+            return reason
+        self.direction_secondary = pid
+        return "ok"
+
+    def set_direction(self, primary: str, secondary: str) -> str:
+        """Set both direction slots at once. Empty primary clears the pair."""
+        from .simdb import exclusion_reason, policy_row
+
+        primary = str(primary or "").strip()
+        secondary = str(secondary or "").strip()
+        if secondary and not primary:
+            primary, secondary = secondary, ""
+        if primary and policy_row(primary) is None:
+            return "沒有這條方針"
+        if secondary and policy_row(secondary) is None:
+            return "沒有這條方針"
+        if primary and secondary and primary == secondary:
+            secondary = ""
+        if primary and secondary:
+            reason = exclusion_reason(primary, secondary)
+            if reason:
+                return reason
+        self.direction_primary = primary
+        self.direction_secondary = secondary
+        return "ok"
+
+    def seconds_until_settle(self, now: Optional[float] = None) -> int:
+        """Seconds until the next hourly sim turn. 0 means at least one is due."""
+        now_i = int(time.time() if now is None else now)
+        last = _parse_utc_iso(self.last_settled_at)
+        if last is None:
+            return SETTLE_INTERVAL_SEC
+        remain = SETTLE_INTERVAL_SEC - (now_i - last)
+        if remain <= 0:
+            return 0
+        return int(remain)
+
+    def settle_due(self, now: Optional[float] = None) -> List[str]:
+        """Run ``next_turn`` once for each elapsed hour since ``last_settled_at``.
+
+        This is the unattended loop. A fresh island (no stamp yet) only stamps
+        the clock and waits a full hour. Notes are the combined turn notes.
+        """
+        now_i = int(time.time() if now is None else now)
+        last = _parse_utc_iso(self.last_settled_at)
+        if last is None:
+            self.last_settled_at = _utc_from_epoch(now_i)
+            return []
+        if now_i < last:
+            return []
+        due = (now_i - last) // SETTLE_INTERVAL_SEC
+        if due <= 0:
+            return []
+        due = min(int(due), SETTLE_CATCHUP_CAP)
+        notes: List[str] = []
+        for _ in range(due):
+            notes.extend(self.next_turn())
+        self.last_settled_at = _utc_from_epoch(last + due * SETTLE_INTERVAL_SEC)
+        return notes
+
     def _log(self, msg: str) -> None:
         self.log.append(msg)
         if len(self.log) > 80:
             self.log = self.log[-80:]
+        if _keep_in_history(msg):
+            self.history.append(msg)
+            if len(self.history) > HISTORY_CAP:
+                self._trim_history()
+
+    def _trim_history(self) -> None:
+        """Drop the oldest detail line first; 方向 lines are the ones to keep.
+
+        A full-week catch-up adds about a dozen meter lines an hour. Trimming
+        head-first would eventually erase every early 方向 line, so those are
+        protected while detail lines are dropped instead.
+        """
+        excess = len(self.history) - HISTORY_CAP
+        kept: List[str] = []
+        for line in self.history:
+            if excess > 0 and "方向：" not in line:
+                excess -= 1
+                continue
+            kept.append(line)
+        if excess > 0:
+            # Only 方向 lines left over the cap: drop the oldest of those.
+            kept = kept[excess:]
+        self.history = kept
+
+    def history_panel_text(self) -> str:
+        """歷史記錄框: older 方向／disaster lines, then the latest log lines."""
+        recent = list(self.log[-30:])
+        recent_set = set(recent)
+        kept = [line for line in self.history if line not in recent_set]
+        parts = []
+        if kept:
+            parts.append("\n".join(kept))
+        if recent:
+            parts.append("\n".join(recent))
+        return "\n".join(parts)
 
     def cell(self, i: int, j: int) -> Cell:
         return self.cells[i][j]
@@ -1412,7 +1895,7 @@ class IslandState:
             decoys=self.building_count("decoy"),
             satellite_active=self.has_satellite(),
             bank_deposit=self.bank_deposit,
-        ) + self.achievement_score()
+        ) + self.achievement_score() + self._building_table_score()
 
     def tourist_appearance(self, i: int, j: int) -> Tuple[str, Optional[str]]:
 
@@ -1440,6 +1923,20 @@ class IslandState:
             + self.park_count() * HAPPINESS_POP_PER_PARK
             + self.amusement_park_count() * HAPPINESS_POP_PER_AMUSEMENT
         )
+
+    def _food_supported_pop(self, food_gain: int) -> int:
+        """Maximum population whose per-turn food need fits this hour's supply.
+
+        Need is ``max(MIN_FOOD_NEED, (pop // 500) * 100)``, so a supply of
+        ``bands * 100`` feeds up to ``500 * bands + 499`` people. Capping
+        growth here stops an island without farms from growing past its food
+        and then starving down hour after hour.
+        """
+        gain = max(0, int(food_gain))
+        if gain < MIN_FOOD_NEED:
+            return 0
+        bands = gain // FOOD_PER_500_POP
+        return min(20000, FOOD_PER_500_POP_GROUP * bands + (FOOD_PER_500_POP_GROUP - 1))
 
     def missile_cost(self) -> int:
         """Cheaper 飛彈 when ≥1 飛彈基地 exists (local-first stub)."""
@@ -1887,11 +2384,14 @@ class IslandState:
         return self.toggle_policy(pid)
 
     def shown_income(self) -> int:
-        """Policy, secretary upkeep, and achievement modifiers for 每回合資金收支."""
+        """Policy, secretary upkeep, achievement, and idle-direction funds."""
+        from .autonomy import direction_deltas
+
         return (
             self.policy_modifier_sum("funds")
             + self.secretary_upkeep()
             + ACHIEVEMENT_INCOME_EACH * len(self.achievements)
+            + int(direction_deltas(self).get("funds", 0))
         )
 
     def shown_turn_balances(self) -> Tuple[int, int, int]:
@@ -1975,8 +2475,15 @@ class IslandState:
         food += self.secretary_food_bonus(food_gain)
         food += self.greenhouse_food()
         people += self.policy_modifier_sum("people")
+        from .autonomy import direction_deltas
+
+        idle = direction_deltas(self)
+        food += int(idle.get("food", 0))
+        people += int(idle.get("people", 0))
         if people > 0:
             people = min(max(0, 20000 - self.population), people)
+        elif people < 0:
+            people = max(-self.population, people)
         return funds, food, people
 
     def shown_air(self) -> int:
@@ -2022,6 +2529,8 @@ class IslandState:
         return kind == "onsen_village" and "onsen_village" in self.achievements
 
     def placement_hard_locked(self, kind: str) -> bool:
+        if kind in SPAWN_ONLY_BUILDINGS:
+            return True
         return kind in HARD_LOCKED_BUILDINGS and not self.achievement_unlocks(kind)
 
     def collect_achievements(self) -> List[str]:
@@ -2046,11 +2555,20 @@ class IslandState:
             notes.append(f"成就「{label}」分數 +{points}")
         return notes
 
-    def can_place_building(self, i: int, j: int, kind: str) -> bool:
-        """Whether ``kind`` can be placed at (i,j) ignoring funds."""
-        if self.placement_hard_locked(kind):
+    def can_place_building(self, i: int, j: int, kind: str, for_spawn: bool = False) -> bool:
+        """Whether ``kind`` can be placed at (i,j) ignoring funds.
+
+        ``for_spawn`` lets the idle sim place 後期建築 (SPAWN_ONLY_BUILDINGS)
+        that the build drawer must never offer.
+        """
+        spawn_only = for_spawn and kind in SPAWN_ONLY_BUILDINGS
+        if self.placement_hard_locked(kind) and not spawn_only:
             return False
-        if kind not in PLACEABLE_BUILDINGS and not self.achievement_unlocks(kind):
+        if (
+            kind not in PLACEABLE_BUILDINGS
+            and not spawn_only
+            and not self.achievement_unlocks(kind)
+        ):
             return False
         ok, _ = self.building_unlock_met(kind)
         if not ok:
@@ -2108,6 +2626,7 @@ class IslandState:
             return f"資金不足（需要 {cost}）"
         self.funds -= cost
         c.building = kind
+        self.remember_building(kind)
         label = BUILDINGS[kind]["label"]
         self._log(f"回合 {self.turn}：在 ({i},{j}) 建設{label}（−{cost} 資金）")
         return "ok"
@@ -2634,6 +3153,11 @@ class IslandState:
             )
             return notes
 
+        held = self._policy_hold_note(c, i, j, "怪獸")
+        if held:
+            notes.append(held)
+            return notes
+
         if c.building is not None:
             blabel = BUILDINGS[c.building]["label"]
             c.building = None
@@ -2789,6 +3313,19 @@ class IslandState:
             parts.append(f"{capped} 片已達上限 {TREE_MAX}")
         return ["林木生長：" + "；".join(parts)]
 
+    def _policy_hold_note(self, cell: Cell, i: int, j: int, event: str) -> Optional[str]:
+        """Log a hit on a SQL-placed building and leave the building up.
+
+        Old map disasters (fire, typhoon, quake, tsunami, eruption) used to
+        clear the cell. A building the idle sim placed stays unless a SQL
+        ``disaster_effects`` row removes it. The note is what the log shows.
+        """
+        if not cell.policy_spawn or not cell.building or cell.building not in BUILDINGS:
+            return None
+        cell.struck = event
+        label = BUILDINGS[cell.building]["label"]
+        return f"{event}！{label}受創仍在 ({i},{j})"
+
     def _apply_disasters(self) -> List[str]:
         """Fire / typhoon / quake / tsunami stubs; forest／防波堤／衛星／研究所 mitigate some."""
         notes: List[str] = []
@@ -2817,6 +3354,10 @@ class IslandState:
                     chance *= FOREST_FIRE_FACTOR
                 if random.random() >= chance:
                     continue
+                held = self._policy_hold_note(c, i, j, "火災")
+                if held:
+                    notes.append(held)
+                    continue
                 parts: List[str] = []
                 if c.building is not None:
                     parts.append(BUILDINGS[c.building]["label"])
@@ -2839,6 +3380,10 @@ class IslandState:
                     chance *= FOREST_TYPHOON_FACTOR
                 if random.random() >= chance:
                     continue
+                held = self._policy_hold_note(c, i, j, "颱風")
+                if held:
+                    notes.append(held)
+                    continue
                 c.building = None
                 if c.terrain != "grass":
                     c.terrain = "grass"
@@ -2853,6 +3398,10 @@ class IslandState:
                 if not quakable:
                     continue
                 if random.random() >= QUAKE_BASE_CHANCE * sat:
+                    continue
+                held = self._policy_hold_note(c, i, j, "地震")
+                if held:
+                    notes.append(held)
                     continue
                 parts = []
                 if c.building is not None:
@@ -2890,6 +3439,10 @@ class IslandState:
                         chance *= BREAKWATER_TSUNAMI_FACTOR
                     if random.random() >= chance:
                         continue
+                    held = self._policy_hold_note(c, i, j, "海嘯")
+                    if held:
+                        notes.append(held)
+                        continue
                     parts = []
                     if c.building is not None:
                         parts.append(BUILDINGS[c.building]["label"])
@@ -2913,16 +3466,20 @@ class IslandState:
         if land_cells and random.random() < VOLCANO_BASE_CHANCE * sat:
             vi, vj = random.choice(land_cells)
             c = self.cell(vi, vj)
-            prev = c.terrain
-            cleared = c.building
-            c.terrain = "mountain"
-            c.building = None
-            c.trees = 0
+            held = self._policy_hold_note(c, vi, vj, "噴火")
             erupted.add((vi, vj))
-            detail = TERRAIN[prev]["label"]
-            if cleared:
-                detail += f"／{BUILDINGS[cleared]['label']}"
-            notes.append(f"噴火！{detail}→山 ({vi},{vj})")
+            if held:
+                notes.append(held)
+            else:
+                prev = c.terrain
+                cleared = c.building
+                c.terrain = "mountain"
+                c.building = None
+                c.trees = 0
+                detail = TERRAIN[prev]["label"]
+                if cleared:
+                    detail += f"／{BUILDINGS[cleared]['label']}"
+                notes.append(f"噴火！{detail}→山 ({vi},{vj})")
 
         # 異變：火災／地震／海嘯／噴火都抽完之後，仍是普通山、且不是本回合新噴出的山。
         # 隨機抽在那些災害之後，不改火災／地震／海嘯／飛彈的結果。
@@ -2963,6 +3520,71 @@ class IslandState:
             notes.append(f"油田枯竭→海 ({i},{j})")
         return notes
 
+    def civic_upkeep(self, gross_income: int = 0) -> int:
+        """都市維護費：每小時從當回合總收入抽一個比例。
+
+        Proportional to income, so it scales with the island automatically: a
+        grown island always has something to spend on upkeep, and the share can
+        never exceed what came in, so building stays funded.
+        """
+        from .simdb import constant_int
+
+        share_bp = constant_int("civic_upkeep_income_bp", 0)
+        if share_bp <= 0:
+            return 0
+        base = max(0, int(gross_income))
+        cost = (base * share_bp) // 10000
+        floor = constant_int("civic_upkeep_min", 0)
+        return max(floor, cost)
+
+    def _building_table_yields(self) -> Tuple[int, int]:
+        """Passive per-turn (funds, food) from buildings that carry a table yield.
+
+        Facility levels multiply the yield, so upgrading keeps paying off.
+        """
+        from .simdb import building_yield, constant_int
+
+        step_bp = constant_int("upgrade_yield_bp", 0)
+        funds = 0
+        food = 0
+        for row in self.cells:
+            for cell in row:
+                if not cell.building:
+                    continue
+                f, d, _score = building_yield(cell.building)
+                if cell.level and step_bp:
+                    mult = 10000 + step_bp * int(cell.level)
+                    f = f * mult // 10000
+                    d = d * mult // 10000
+                funds += f
+                food += d
+        return funds, food
+
+    def _building_table_score(self) -> int:
+        """Island score from buildings, including the table score and levels."""
+        from .simdb import building_yield, constant_int
+
+        per_level = constant_int("upgrade_score_per_level", 0)
+        total = 0
+        for row in self.cells:
+            for cell in row:
+                if not cell.building:
+                    continue
+                total += building_yield(cell.building)[2]
+                total += per_level * int(cell.level)
+        return total
+
+    def _building_table_upkeep(self) -> int:
+        """Per-turn funds cost of buildings that carry a table upkeep."""
+        from .simdb import building_upkeep
+
+        total = 0
+        for row in self.cells:
+            for cell in row:
+                if cell.building:
+                    total += building_upkeep(cell.building)
+        return total
+
     def next_turn(self) -> List[str]:
         """Advance one turn: economy → forests → settlements → disasters → monsters."""
         notes: List[str] = []
@@ -2999,10 +3621,28 @@ class IslandState:
             power_boost = int(factory_funds * POWER_FACTORY_BONUS)
             factory_funds += power_boost
         funds_gain = factory_funds + quarry_funds + power_funds
+        # 基本稅收：每格陸地每回合的資金，沒有工場的組合也撐得住維護費.
+        from .simdb import constant_int
+
+        land_tax = constant_int("funds_per_land", 0) * self.land_count()
+        funds_gain += land_tax
+        # 晚期建築的被動產出（來自 buildings 表；舊建築這兩欄都是 0）.
+        late_funds, late_food = self._building_table_yields()
+        funds_gain += late_funds
+        # 晚期設施的維持費：抵掉一部分收入，讓島的收支不只靠稅收。
+        late_upkeep = self._building_table_upkeep()
+        if late_upkeep:
+            funds_gain -= late_upkeep
         # 養殖場：淺灘被動產糧（變體；無勞動）.
         aquafarms = self.aquafarm_count()
         aqua_food = aquafarms * FOOD_PER_AQUAFARM
         food_gain += aqua_food
+        # 自給糧食：每格陸地的基本產量，讓沒有農場的方針組合也活得住.
+        from .simdb import constant_int
+
+        self_food = constant_int("food_per_land", 0) * self.land_count()
+        food_gain += self_food
+        food_gain += late_food
         food_need = max(0, (self.population // 500) * FOOD_PER_500_POP)
         if food_need == 0 and self.population > 0:
             food_need = MIN_FOOD_NEED
@@ -3015,15 +3655,28 @@ class IslandState:
             notes.append(f"秘書與農業研發 糧食 +{bonus_food}")
         self.funds += funds_gain
         notes.append(
-            f"農場×{farms} 產糧 +{food_gain - aqua_food}；"
+            f"農場×{farms} 產糧 +{food_gain - aqua_food - self_food - late_food}；"
             f"工場×{factories} 產資 +{factory_funds}；"
             f"採掘場×{quarries} 產資 +{quarry_funds}"
         )
         if aquafarms:
             notes.append(f"養殖場×{aquafarms} 產糧 +{aqua_food}")
+        if self_food:
+            notes.append(f"島上自給 糧食 +{self_food}（陸 {self.land_count()} 格）")
+        if late_funds or late_food:
+            bits = []
+            if late_funds:
+                bits.append(f"資金 +{late_funds}")
+            if late_food:
+                bits.append(f"糧食 +{late_food}")
+            notes.append(f"晚期設施 產出 {'、'.join(bits)}")
+        if late_upkeep:
+            notes.append(f"晚期設施 維持費 資金 -{late_upkeep}")
         if power_plants:
             bits = f"（含工場供電 +{power_boost}）" if power_boost else ""
             notes.append(f"發電廠×{power_plants} 產資 +{power_funds}{bits}")
+        if land_tax:
+            notes.append(f"陸地稅收 資金 +{land_tax}（陸 {self.land_count()} 格）")
 
         # 海底油田：被動產資（無勞動）＋枯竭機率.
         notes.extend(self._oilfield_income_and_depletion())
@@ -3064,6 +3717,14 @@ class IslandState:
             self.funds += upkeep
             notes.append(f"秘書維護 {upkeep}")
 
+        # 都市維護費：抽當回合總收入的一個比例。島越大收入越高，維護費
+        # 也越高，所以後期資金不會停在流動上限，也不會被抽到破產。
+        gross = max(0, self.funds - funds_at_economy)
+        civic = self.civic_upkeep(gross)
+        if civic:
+            self.funds = max(0, self.funds - civic)
+            notes.append(f"都市維護費 資金 -{civic}")
+
         # 流動資金軟上限：有銀行緩衝／無銀行捨棄.
         notes.extend(self._apply_funds_cap())
 
@@ -3085,8 +3746,15 @@ class IslandState:
             happy = self.happiness_bonus()
             if farms > 0 or self.land_count() >= 7 or happy > 0 or attract_bonus > 0:
                 growth = random.randint(0, 20) + farms * 5 + happy + attract_bonus
+            # 糧食供給決定人口上限：需求超過產量就不再長人。
+            ceiling = self._food_supported_pop(food_gain)
+            room = max(0, ceiling - self.population)
+            if growth > room:
+                growth = room
+            before_pop = self.population
             self.population = min(20000, self.population + growth)
-            if growth:
+            landed = self.population - before_pop
+            if landed:
                 bits = []
                 if happy:
                     bits.append(f"安穩 +{happy}")
@@ -3094,18 +3762,20 @@ class IslandState:
                     bits.append(f"誘致 +{attract_bonus}")
                 if bits:
                     notes.append(
-                        f"人口 stub +{growth}（含{'／'.join(bits)}）"
+                        f"人口 stub +{landed}（含{'／'.join(bits)}）"
                         f" → {self.population}"
                     )
                 else:
-                    notes.append(f"人口 stub +{growth} → {self.population}")
+                    notes.append(f"人口 stub +{landed} → {self.population}")
         else:
             starved = self.food
             self.food = 0
+            before_pop = self.population
             loss = max(10, self.population // 10)
             self.population = max(0, self.population - loss)
+            landed = before_pop - self.population
             notes.append(
-                f"糧食不足（僅 {starved}）！人口 −{loss} → {self.population}"
+                f"糧食不足（僅 {starved}）！糧食 −{starved}、人口 −{landed} → {self.population}"
             )
             if attract_bonus:
                 notes.append("誘致活動因糧食不足未能增人")
@@ -3177,6 +3847,10 @@ class IslandState:
         notes.extend(self.advance_policies())
         notes.extend(self.advance_research())
         notes.extend(self.advance_secretary())
+        self.scan_codex()
+        from .autonomy import run_autonomous_turn
+
+        notes.extend(run_autonomous_turn(self))
         self.dialogue_dismissed = ""
 
         self.turn += 1
@@ -3248,8 +3922,15 @@ class IslandState:
             "secretary_slots": int(self.secretary_slots),
             "research": {key: int(value) for key, value in self.research.items()},
             "dialogue_dismissed": self.dialogue_dismissed,
+            "direction_primary": self.direction_primary,
+            "direction_secondary": self.direction_secondary,
+            "sim_seed": int(self.sim_seed),
+            "last_settled_at": self.last_settled_at,
+            "military": int(self.military),
+            "codex": list(self.codex),
             "cells": [[c.to_dict() for c in row] for row in self.cells],
             "log": list(self.log[-40:]),
+            "history": list(self.history[-HISTORY_CAP:]),
             "comments": [c.to_dict() for c in self.comments],
             "monsters": [m.to_dict() for m in self.monsters],
         }
@@ -3294,6 +3975,18 @@ class IslandState:
             raw_slots = SECRETARY_SLOT_START
         raw_research = _parse_research(data.get("research"))
         raw_dismissed = str(data.get("dialogue_dismissed") or "")
+        raw_primary = str(data.get("direction_primary") or "")
+        raw_secondary = str(data.get("direction_secondary") or "")
+        try:
+            raw_seed = int(data.get("sim_seed") or 0)
+        except (TypeError, ValueError):
+            raw_seed = 0
+        raw_settled = str(data.get("last_settled_at") or "").strip()
+        try:
+            raw_military = int(data.get("military") or 0)
+        except (TypeError, ValueError):
+            raw_military = 0
+        raw_codex = data.get("codex") if isinstance(data.get("codex"), list) else []
         state = cls(
             size=size,
             turn=int(data.get("turn") or 1),
@@ -3318,8 +4011,15 @@ class IslandState:
             secretary_slots=raw_slots,
             research=raw_research,
             dialogue_dismissed=raw_dismissed,
+            direction_primary=raw_primary,
+            direction_secondary=raw_secondary,
+            sim_seed=raw_seed,
+            last_settled_at=raw_settled,
+            military=raw_military,
+            codex=list(raw_codex),
             cells=parsed if ok else [],
             log=[str(x) for x in (data.get("log") or [])][-80:],
+            history=_parse_history(data),
             comments=_parse_comments(data.get("comments")),
             monsters=_parse_monsters(data.get("monsters"), size),
             island_id=str(raw_id).strip() or "home",

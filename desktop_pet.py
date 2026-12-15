@@ -9423,6 +9423,7 @@ class PetWindow(QWidget):
         self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.label.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.label.setAcceptDrops(False)
+        self._start_island_clock()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -9432,6 +9433,18 @@ class PetWindow(QWidget):
         self.load_pet_settings()
         restore_pet_geometry(self.cfg, self)
         self._bind_screen_signals()
+
+    def _start_island_clock(self) -> None:
+        """Settle 箱庭島 every hour even when its window is closed."""
+        try:
+            from hakoniwa.save import default_save_path
+            from hakoniwa.session import island_session
+
+            url = str(self.cfg.get("hakoniwa", "server_url") or "")
+            key = str(self.cfg.get("hakoniwa", "api_key") or "")
+            island_session(default_save_path(self.cfg.config_path.parent), url, key)
+        except Exception:
+            return
 
     def clamp_to_screen(self):
         """Keep the pet within an available screen area (multi-monitor safe)."""

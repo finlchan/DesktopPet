@@ -63,11 +63,29 @@ All numeric / function chrome sits **inside the map viewport** (`HakoniwaMapHud`
 | Action log | Bottom-right | ~70% transparent; 通知→歷史記錄框 |
 | Guestbook | Bottom center | ~70% transparent; **closed by default**; open via 留言 icon |
 | Icon bar | Bottom-left | 通知／建築／資訊／留言／設定 — hover micro-animations |
-| Build drawer | Full height, left | 建築 icon → **tree browse** (formal categories) + right detail／放置; unmet unlock prereqs hard-locked (🔒); no building thumbnails in the tree |
-| Island profile | Above icon bar | 資訊 icon → 本島基本資料 (player／created／name／turn／size…) |
+| Build drawer | Full height, left | 建築 icon → **建築圖鑑** (seen／未見). Auto-build fills the island; the drawer does not place buildings |
+| Island profile | Above icon bar | 資訊 icon → 本島基本資料；**島嶼方針** picks 1 primary + 1 secondary development policy |
 | Settings drawer | Above icon bar | 設定 icon → server connection |
 
 「通知」opens a small menu: 歷史記錄框／警報／方格資訊（independent）. 「資訊」shows island profile — not the tile box.
+
+## Idle direction（發展方向）
+
+The player picks **one primary and one secondary** policy. The island then runs itself **once per hour**. There is no turn key.
+
+| | |
+|---|---|
+| SQL | `hakoniwa/sql/hakoniwa_sim.sql` (loaded into SQLite; the hourly settle reads this file only) |
+| Tables | `policies` (100), `policy_effects`, `policy_exclusions`, `axis_bonuses`, `policy_bonuses`, `buildings` (50), `spawn_rules` (87), `building_axis_effects` (93), `disasters` (8), `disaster_effects`, `disaster_mods`, `sim_constants` |
+| Axes | 經濟、軍事、文化、信仰、科技、人口、貿易、防災、擴張、福利 — 10 policies each |
+| Hour | `last_settled_at` plus 3600s. Each due hour runs one full turn: primary effects in full, secondary at `secondary_percent`, at most one `spawn_rules` building (codex, and it costs funds — the price scales with island size), at most one disaster. Whether a disaster happens is one SQL chance (`disaster_chance_bp`, rising with land, capped) and `disaster_mods` decides which one, so a quiet hour is normal. The disaster changes the meters and leaves its SQL mark on a land cell. Food, funds, and population from those effects stay at 0 or above. A disaster that empties the food shows on the existing 警報 marquee. A building that hour placed stays through later fire, typhoon, quake, tsunami, eruption, and a monster stomp unless `disaster_effects` has `building` with a negative amount. One `方向：…` log line. 通知 → 歷史記錄框 keeps those direction and disaster lines, plus 消耗糧食, 人口 stub, and the other hourly meter lines, after the short log moves on. A later disaster does not paint over an older mark |
+| Server | `hakoniwa_server` lifespan catches up missed hours, then sleeps until the next boundary and calls `store.settle_due`. `GET /health` reports `seconds_until_settle` |
+| Desktop Pet | While 箱庭島 is open, a 60s timer notices the hour. **Online:** `GET /api/v1/island` and refresh the HUD and log. **Offline:** `IslandState.settle_due` on the local JSON, including hours that passed while the window was closed. No modal, no T key |
+| Long run | `food_per_land` / `funds_per_land` give every axis pair a small yield, growth stops at the food supply, and the island buys a coastal plot when no plot is free. A 168-hour headless run keeps funds/food/population non-negative, fills the codex, and leaves no repeated hours |
+| Direction | 資訊 → 島嶼方針. Online, the pair is `POST /api/v1/island/direction` onto the live island so the next hour uses it. 建築 opens 建築圖鑑（已見／未見） |
+| Seed | `sim_seed` is stored on the island. Same seed + same two policies replay the same autonomous rolls |
+
+Check: `python -m hakoniwa.autonomy_smoke`
 
 No permanent right-side build column. Server URL / 本機·連線 live under 設定.
 
