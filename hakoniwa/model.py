@@ -1232,6 +1232,42 @@ def _clean_codex(raw: Any) -> List[str]:
     return out
 
 
+# 歷史記錄 keeps 方向 and disaster lines after the short HUD log trims them.
+# One direction line per hour, plus a few strikes, across a full catch-up.
+HISTORY_CAP = 600
+_HISTORY_MARKS = (
+    "方向：",
+    "火災",
+    "颱風",
+    "地震！",
+    "地震謠言",
+    "海嘯",
+    "噴火",
+    "受創仍在",
+    "蟲害",
+    "強風",
+    "小潮汛",
+    "騷動",
+)
+
+
+def _keep_in_history(msg: str) -> bool:
+    return any(mark in msg for mark in _HISTORY_MARKS)
+
+
+def _parse_history(data: Dict[str, Any]) -> List[str]:
+    raw = data.get("history") if isinstance(data, dict) else None
+    if isinstance(raw, list):
+        lines = [str(item) for item in raw if str(item).strip()]
+    else:
+        lines = [
+            str(item)
+            for item in (data.get("log") or [])
+            if _keep_in_history(str(item))
+        ]
+    return lines[-HISTORY_CAP:]
+
+
 @dataclass
 class IslandState:
     size: int = GRID_SIZE
@@ -1266,6 +1302,8 @@ class IslandState:
     codex: List[str] = field(default_factory=list)  # buildings that have appeared
     cells: List[List[Cell]] = field(default_factory=list)
     log: List[str] = field(default_factory=list)
+    # 方向 and disaster lines kept for 歷史記錄 after the short log trims them.
+    history: List[str] = field(default_factory=list)
     comments: List[GuestbookEntry] = field(default_factory=list)
     monsters: List[Monster] = field(default_factory=list)
     island_id: str = "home"  # multi-island catalog id (home | demo-* | …)
@@ -1421,6 +1459,22 @@ class IslandState:
         self.log.append(msg)
         if len(self.log) > 80:
             self.log = self.log[-80:]
+        if _keep_in_history(msg):
+            self.history.append(msg)
+            if len(self.history) > HISTORY_CAP:
+                self.history = self.history[-HISTORY_CAP:]
+
+    def history_panel_text(self) -> str:
+        """歷史記錄框: older 方向／disaster lines, then the latest log lines."""
+        recent = list(self.log[-30:])
+        recent_set = set(recent)
+        kept = [line for line in self.history if line not in recent_set]
+        parts = []
+        if kept:
+            parts.append("\n".join(kept))
+        if recent:
+            parts.append("\n".join(recent))
+        return "\n".join(parts)
 
     def cell(self, i: int, j: int) -> Cell:
         return self.cells[i][j]
@@ -3529,6 +3583,7 @@ class IslandState:
             "codex": list(self.codex),
             "cells": [[c.to_dict() for c in row] for row in self.cells],
             "log": list(self.log[-40:]),
+            "history": list(self.history[-HISTORY_CAP:]),
             "comments": [c.to_dict() for c in self.comments],
             "monsters": [m.to_dict() for m in self.monsters],
         }
@@ -3617,6 +3672,7 @@ class IslandState:
             codex=list(raw_codex),
             cells=parsed if ok else [],
             log=[str(x) for x in (data.get("log") or [])][-80:],
+            history=_parse_history(data),
             comments=_parse_comments(data.get("comments")),
             monsters=_parse_monsters(data.get("monsters"), size),
             island_id=str(raw_id).strip() or "home",

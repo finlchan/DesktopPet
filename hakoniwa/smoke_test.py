@@ -5366,6 +5366,85 @@ def test_policy_park_survives_monster():
     print("policy park survives a monster OK")
 
 
+def test_history_keeps_hour_two_strike():
+    """通知 → 歷史記錄框 still shows the hour-2 disaster after hour 9."""
+    import os
+    import random
+    import tempfile
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+    from hakoniwa.session import drop_session
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    def _hour2(text: str) -> str:
+        found = [
+            line for line in text.splitlines() if line.startswith("回合 2→3：方向：")
+        ]
+        assert len(found) == 1
+        return found[0]
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        random.seed(0)
+        dlg.state.sim_seed = 11
+        assert dlg.state.set_direction("cul_01", "wel_04") == "ok"
+        origin = 1_700_000_000
+        dlg.state.last_settled_at = _utc_from_epoch(origin)
+        dlg.state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
+        assert dlg.state.turn >= 10
+        dlg.state.last_settled_at = _utc_from_epoch(int(time.time()))
+        dlg.hud.set_log_visible(True)
+        dlg._refresh_ui()
+        assert dlg.hud._log_visible
+        assert not dlg.log_view.isHidden()
+        text = dlg.log_view.toPlainText()
+        hour2 = _hour2(text)
+        assert "強風" in hour2
+        assert "回合 2→3：秘書維護" not in text
+        assert any(line.startswith("回合 9→10：方向：") for line in text.splitlines())
+        assert "海嘯！公園受創仍在" in text
+        dlg.session._save()
+        drop_session(dlg.session.save_path)
+        dlg.close()
+
+        again = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        again.show()
+        app.processEvents()
+        again.hud.set_log_visible(True)
+        again._refresh_ui()
+        kept = _hour2(again.log_view.toPlainText())
+        assert kept == hour2
+        assert "海嘯！公園受創仍在" in again.log_view.toPlainText()
+        again.hud.set_log_visible(False)
+        assert again.log_view.isHidden()
+        again.hud.set_log_visible(True)
+        assert not again.log_view.isHidden()
+        assert _hour2(again.log_view.toPlainText()) == hour2
+        drop_session(again.session.save_path)
+        again.close()
+    app.processEvents()
+    print("history keeps the hour-2 strike OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5719,6 +5798,7 @@ def main():
     test_disaster_mark_names_the_cell()
     test_policy_park_survives_later_disasters()
     test_policy_park_survives_monster()
+    test_history_keeps_hour_two_strike()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

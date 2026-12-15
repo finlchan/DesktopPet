@@ -2699,7 +2699,7 @@ class HakoniwaIslandDialog(QDialog):
             self.stats.set_values(current, animate=animate, suffix=monster_bit)
             if getattr(self, "_status_seen_ready", True):
                 save_status_seen(self._status_seen_path, current)
-        self.log_view.setPlainText("\n".join(s.log[-30:]))
+        self.log_view.setPlainText(s.history_panel_text())
         bar = self.log_view.verticalScrollBar()
         bar.setValue(bar.maximum())
         self.map.update()
