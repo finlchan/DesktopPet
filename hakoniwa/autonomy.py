@@ -146,7 +146,7 @@ def _reclaim_land(state) -> str:
                     continue
                 state.funds = int(state.funds) - cost
                 state.cells[i][j] = Cell("grass")
-                return f"填海造陸 ({i},{j})"
+                return f"填海造陸 −{cost} 資金 ({i},{j})"
     return ""
 
 

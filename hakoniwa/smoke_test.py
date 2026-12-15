@@ -6091,6 +6091,69 @@ def test_long_unattended_run():
     print("long unattended run stays sane OK")
 
 
+def test_week_history_reconciles_with_reel():
+    """A whole week of catch-up: kept history still adds up, hour 2 included."""
+    import random
+    import re
+
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+
+    sign = {"+": 1, "-": -1, "\u2212": -1}
+
+    def posted(text: str, word: str) -> int:
+        total = 0
+        for match in re.finditer(word + r"\s*([+\-\u2212])(\d+)", text):
+            total += sign[match.group(1)] * int(match.group(2))
+        return total
+
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 11
+    assert state.set_direction("econ_01", "saf_01") == "ok"
+    origin = 1_700_000_000
+    state.last_settled_at = _utc_from_epoch(origin)
+    start_food = state.food
+    start_pop = state.population
+    start_cash = state.funds + state.bank_deposit
+    state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+    assert len(state.history) > 1500
+    # The oldest 方向 line is still readable a week later.
+    assert any(line.startswith("回合 2→3：方向：") for line in state.history)
+    food = sum(posted(line, "糧食") + posted(line, "產糧") for line in state.history)
+    assert start_food + food == state.food, (start_food + food, state.food)
+    stub = sum(
+        int(match.group(1))
+        for line in state.history
+        for match in re.finditer(r"人口 stub \+(\d+)", line)
+    )
+    starved = sum(
+        int(match.group(1))
+        for line in state.history
+        for match in re.finditer(r"人口 −(\d+)", line)
+    )
+    policy = sum(
+        posted(line, "人口") for line in state.history if "方向：" in line
+    )
+    assert start_pop + stub - starved + policy == state.population
+    # 資金: the hour's income and costs minus deposits moved into the bank.
+    cash_words = (
+        "資金",
+        "產資",
+        "秘書維護",
+        "秘書政務效率",
+        "觀光收入",
+        "填海造陸",
+        "資金超上限捨棄",
+    )
+    cash = 0
+    for line in state.history:
+        if "銀行緩衝存款" in line:
+            continue
+        for word in cash_words:
+            cash += posted(line, word)
+    assert start_cash + cash == state.funds + state.bank_deposit
+    print("a week of history adds up OK")
+
 def test_sql_content_coverage():
     """Every policy, building, axis, and disaster actually reaches the player."""
     from hakoniwa.simdb import (
@@ -6545,6 +6608,7 @@ def main():
     test_history_explains_food_drop()
     test_history_explains_population()
     test_long_unattended_run()
+    test_week_history_reconciles_with_reel()
     test_sql_content_coverage()
     test_every_policy_is_visible_to_the_player()
     test_oblique_preview_png_if_possible()

@@ -1235,8 +1235,9 @@ def _clean_codex(raw: Any) -> List[str]:
 
 # 歷史記錄 keeps 方向, disasters, and hourly meter lines (消耗糧食,
 # 秘書維護, and the other upkeep notes) after the short log trims them.
-# A full catch-up is 168 hours, several meter lines each.
-HISTORY_CAP = 1600
+# A full catch-up is 168 hours, about a dozen meter lines an hour, so the
+# cap holds several weeks before anything is dropped.
+HISTORY_CAP = 6000
 _HISTORY_MARKS = (
     "方向：",
     "消耗糧食",
@@ -1246,6 +1247,8 @@ _HISTORY_MARKS = (
     "陸地稅收",
     "島上自給",
     "填海造陸",
+    "銀行緩衝存款",
+    "資金超上限捨棄",
     "秘書維護",
     "秘書與農業研發",
     "秘書政務效率",
@@ -1480,7 +1483,26 @@ class IslandState:
         if _keep_in_history(msg):
             self.history.append(msg)
             if len(self.history) > HISTORY_CAP:
-                self.history = self.history[-HISTORY_CAP:]
+                self._trim_history()
+
+    def _trim_history(self) -> None:
+        """Drop the oldest detail line first; 方向 lines are the ones to keep.
+
+        A full-week catch-up adds about a dozen meter lines an hour. Trimming
+        head-first would eventually erase every early 方向 line, so those are
+        protected while detail lines are dropped instead.
+        """
+        excess = len(self.history) - HISTORY_CAP
+        kept: List[str] = []
+        for line in self.history:
+            if excess > 0 and "方向：" not in line:
+                excess -= 1
+                continue
+            kept.append(line)
+        if excess > 0:
+            # Only 方向 lines left over the cap: drop the oldest of those.
+            kept = kept[excess:]
+        self.history = kept
 
     def history_panel_text(self) -> str:
         """歷史記錄框: older 方向／disaster lines, then the latest log lines."""
