@@ -7,6 +7,7 @@ database this module builds; they do not keep a second copy of the numbers.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -14,30 +15,60 @@ SQL_PATH = Path(__file__).resolve().parent / "sql" / "hakoniwa_sim.sql"
 # Repo-relative path recorded in the PR and in sim_constants.sql_path.
 SQL_REPO_PATH = "hakoniwa/sql/hakoniwa_sim.sql"
 
-_CACHE: Dict[str, sqlite3.Connection] = {}
+# One in-memory database shared by every thread that reads it (the hourly
+# server settles on a worker thread; the UI reads on the main thread). Each
+# thread gets its own connection object, because sqlite3 connections cannot
+# cross threads, but they all see the same data. Every reload uses a fresh
+# database name so a reset really discards the old rows.
+_CACHE: Dict[str, object] = {}
+_LOCAL = threading.local()
+_LOCK = threading.Lock()
+_GENERATION = [0]
 
 Effect = Tuple[str, int]
 
 
 def reset_cache() -> None:
     """Drop the cached database so the next read reloads the SQL file."""
-    con = _CACHE.pop("con", None)
-    if con is not None:
-        con.close()
+    with _LOCK:
+        root = _CACHE.pop("root", None)
+        _CACHE.pop("uri", None)
+        _LOCAL.con = None
+        _LOCAL.gen = None
+        if root is not None:
+            root.close()
+
+
+def _load_root() -> str:
+    """Build the shared in-memory database once per process."""
+    script = SQL_PATH.read_text(encoding="utf-8")
+    _GENERATION[0] += 1
+    uri = f"file:hakoniwa_sim_{_GENERATION[0]}?mode=memory&cache=shared"
+    root = sqlite3.connect(uri, uri=True, check_same_thread=False)
+    root.row_factory = sqlite3.Row
+    root.executescript(script)
+    root.commit()
+    _CACHE["root"] = root
+    _CACHE["uri"] = uri
+    return uri
 
 
 def connect() -> sqlite3.Connection:
-    """Return the process-wide connection loaded from the SQL file."""
-    con = _CACHE.get("con")
-    if con is not None:
+    """Return this thread's connection to the shared SQL database."""
+    cached_uri = _CACHE.get("uri")
+    con = getattr(_LOCAL, "con", None)
+    if con is not None and getattr(_LOCAL, "uri", None) == cached_uri:
         return con
     if not SQL_PATH.is_file():
         raise FileNotFoundError(f"missing idle sim SQL: {SQL_PATH}")
-    script = SQL_PATH.read_text(encoding="utf-8")
-    con = sqlite3.connect(":memory:")
-    con.row_factory = sqlite3.Row
-    con.executescript(script)
-    _CACHE["con"] = con
+    with _LOCK:
+        uri = _CACHE.get("uri")
+        if not uri:
+            uri = _load_root()
+        con = sqlite3.connect(str(uri), uri=True)
+        con.row_factory = sqlite3.Row
+    _LOCAL.con = con
+    _LOCAL.uri = str(uri)
     return con
 
 
