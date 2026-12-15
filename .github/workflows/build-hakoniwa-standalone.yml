@@ -174,3 +174,14 @@ jobs:
               --latest=false
             echo "Created standalone release $RELEASE_TAG with HakoniwaIsland.exe"
           fi
+
+          # Moving a tag turns an existing release back into a draft, which would
+          # leave the EXE unreachable. Always finish with a published release.
+          if [ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true" ]; then
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+            echo "Published draft release $RELEASE_TAG"
+          fi
+
+          # The download link must be live, not a draft-only preview.
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '"draft=\(.isDraft) assets=\([.assets[].name] | join(","))"'
