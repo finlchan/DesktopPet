@@ -6419,6 +6419,59 @@ def test_cell_info_names_the_axis():
     print("cell info names the axis OK")
 
 
+def test_policy_page_shows_cross_axis_effects():
+    """The 方針 page says what the primary axis is pushing on the secondary."""
+    import os
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_pet  # noqa: F401
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.session import drop_session
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        assert dlg.state.set_direction("trd_03", "exp_05") == "ok"
+        dlg._refresh_ui()
+        before = dlg.hud.policy_page_text()
+        assert "推動" not in before
+        spot = next(
+            (i, j)
+            for i in range(dlg.state.size)
+            for j in range(dlg.state.size)
+            if dlg.state.is_land(i, j) and not dlg.state.cell(i, j).building
+        )
+        cell = dlg.state.cell(*spot)
+        cell.building = "harbor"
+        cell.policy_spawn = True
+        cell.spawn_axis = "trd"
+        dlg._refresh_ui()
+        after = dlg.hud.policy_page_text()
+        assert "港灣 推動擴張軸" in after, after
+        assert "災害" in after
+        drop_session(dlg.session.save_path)
+        dlg.close()
+    app.processEvents()
+    print("policy page shows cross-axis effects OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -6786,6 +6839,7 @@ def main():
     test_late_buildings_deepen_the_codex()
     test_cross_axis_buildings_shift_the_other_axis()
     test_cell_info_names_the_axis()
+    test_policy_page_shows_cross_axis_effects()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

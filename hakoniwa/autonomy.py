@@ -227,6 +227,53 @@ def _weighted_pick(rng: random.Random, rules: Sequence, weights: Sequence[int]):
     return rules[-1]
 
 
+def cross_axis_summary(state) -> List[str]:
+    """Readable lines for the 方針 page: what the primary axis is pushing.
+
+    Derived from cells the primary axis spawned and ``building_axis_effects``,
+    so the lines disappear when those buildings are gone.
+    """
+    from .model import BUILDINGS
+    from .simdb import axes
+
+    primary, secondary = _active_pair(state)
+    if not primary or not secondary:
+        return []
+    primary_axis = str(policy_row(primary)["axis_id"])
+    secondary_axis = str(policy_row(secondary)["axis_id"])
+    labels = {str(row["id"]): str(row["label"]) for row in axes()}
+    spawn_names: List[str] = []
+    disaster_names: List[str] = []
+    disaster_amount = 0
+    for row in state.cells:
+        for cell in row:
+            if not cell.building or cell.spawn_axis != primary_axis:
+                continue
+            name = str(
+                BUILDINGS.get(cell.building, {}).get("label") or cell.building
+            )
+            for effect in building_axis_effects(cell.building):
+                if str(effect["target_axis"]) != secondary_axis:
+                    continue
+                if str(effect["kind"]) == "spawn":
+                    if name not in spawn_names:
+                        spawn_names.append(name)
+                elif str(effect["kind"]) == "disaster":
+                    disaster_amount += int(effect["amount_bp"])
+                    if name not in disaster_names:
+                        disaster_names.append(name)
+    target = labels.get(secondary_axis, secondary_axis)
+    lines: List[str] = []
+    for name in spawn_names:
+        lines.append(f"{name} 推動{target}軸：{target}的建築更容易長出來")
+    if disaster_names and disaster_amount:
+        direction = "更容易發生" if disaster_amount > 0 else "比較不容易發生"
+        lines.append(
+            f"{'／'.join(disaster_names)} 讓{target}軸的災害{direction}"
+        )
+    return lines
+
+
 def _future_rules(state, axes: Set[str]) -> List:
     """Rules still out of reach only because no plot is free yet.
 

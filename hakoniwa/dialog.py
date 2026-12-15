@@ -1142,6 +1142,9 @@ class HakoniwaMapHud(QWidget):
         ]
         if self._direction_notice:
             lines.append(self._direction_notice)
+        from .autonomy import cross_axis_summary
+
+        lines.extend(cross_axis_summary(state))
         self._policy_header.setText("\n".join(lines))
         for pid, btn in self._policy_buttons.items():
             row = policy_row(pid)
