@@ -193,6 +193,31 @@ def spawn_rules() -> List[sqlite3.Row]:
     )
 
 
+def building_yield(building_id: str) -> Tuple[int, int, int]:
+    """Passive (funds, food, score) per turn contributed by one building.
+
+    Late buildings carry their effect in these columns; older buildings keep
+    their existing code paths and return zeros here.
+    """
+    if not building_id:
+        return 0, 0, 0
+    row = connect().execute(
+        """
+        SELECT funds_per_turn, food_per_turn, score
+        FROM buildings
+        WHERE id = ?
+        """,
+        (building_id,),
+    ).fetchone()
+    if row is None:
+        return 0, 0, 0
+    return (
+        int(row["funds_per_turn"]),
+        int(row["food_per_turn"]),
+        int(row["score"]),
+    )
+
+
 def building_axis_effects(building_id: str) -> List[sqlite3.Row]:
     """How one placed building pushes the other axis (spawn weight or disaster)."""
     if not building_id:

@@ -1398,6 +1398,7 @@ _HISTORY_MARKS = (
     "糧食供給只夠",
     "陸地稅收",
     "島上自給",
+    "晚期設施",
     "填海造陸",
     "銀行緩衝存款",
     "資金超上限捨棄",
@@ -1878,7 +1879,7 @@ class IslandState:
             decoys=self.building_count("decoy"),
             satellite_active=self.has_satellite(),
             bank_deposit=self.bank_deposit,
-        ) + self.achievement_score()
+        ) + self.achievement_score() + self._building_table_score()
 
     def tourist_appearance(self, i: int, j: int) -> Tuple[str, Optional[str]]:
 
@@ -3503,6 +3504,33 @@ class IslandState:
             notes.append(f"油田枯竭→海 ({i},{j})")
         return notes
 
+    def _building_table_yields(self) -> Tuple[int, int]:
+        """Passive per-turn (funds, food) from buildings that carry a table yield."""
+        from .simdb import building_yield
+
+        funds = 0
+        food = 0
+        for row in self.cells:
+            for cell in row:
+                if not cell.building:
+                    continue
+                f, d, _score = building_yield(cell.building)
+                funds += f
+                food += d
+        return funds, food
+
+    def _building_table_score(self) -> int:
+        """Island score contributed by buildings that carry a table score."""
+        from .simdb import building_yield
+
+        total = 0
+        for row in self.cells:
+            for cell in row:
+                if not cell.building:
+                    continue
+                total += building_yield(cell.building)[2]
+        return total
+
     def next_turn(self) -> List[str]:
         """Advance one turn: economy → forests → settlements → disasters → monsters."""
         notes: List[str] = []
@@ -3544,6 +3572,9 @@ class IslandState:
 
         land_tax = constant_int("funds_per_land", 0) * self.land_count()
         funds_gain += land_tax
+        # 晚期建築的被動產出（來自 buildings 表；舊建築這兩欄都是 0）.
+        late_funds, late_food = self._building_table_yields()
+        funds_gain += late_funds
         # 養殖場：淺灘被動產糧（變體；無勞動）.
         aquafarms = self.aquafarm_count()
         aqua_food = aquafarms * FOOD_PER_AQUAFARM
@@ -3553,6 +3584,7 @@ class IslandState:
 
         self_food = constant_int("food_per_land", 0) * self.land_count()
         food_gain += self_food
+        food_gain += late_food
         food_need = max(0, (self.population // 500) * FOOD_PER_500_POP)
         if food_need == 0 and self.population > 0:
             food_need = MIN_FOOD_NEED
@@ -3565,7 +3597,7 @@ class IslandState:
             notes.append(f"秘書與農業研發 糧食 +{bonus_food}")
         self.funds += funds_gain
         notes.append(
-            f"農場×{farms} 產糧 +{food_gain - aqua_food - self_food}；"
+            f"農場×{farms} 產糧 +{food_gain - aqua_food - self_food - late_food}；"
             f"工場×{factories} 產資 +{factory_funds}；"
             f"採掘場×{quarries} 產資 +{quarry_funds}"
         )
@@ -3573,6 +3605,13 @@ class IslandState:
             notes.append(f"養殖場×{aquafarms} 產糧 +{aqua_food}")
         if self_food:
             notes.append(f"島上自給 糧食 +{self_food}（陸 {self.land_count()} 格）")
+        if late_funds or late_food:
+            bits = []
+            if late_funds:
+                bits.append(f"資金 +{late_funds}")
+            if late_food:
+                bits.append(f"糧食 +{late_food}")
+            notes.append(f"晚期設施 產出 {'、'.join(bits)}")
         if power_plants:
             bits = f"（含工場供電 +{power_boost}）" if power_boost else ""
             notes.append(f"發電廠×{power_plants} 產資 +{power_funds}{bits}")

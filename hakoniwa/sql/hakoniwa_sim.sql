@@ -57,7 +57,12 @@ CREATE TABLE buildings (
   label TEXT NOT NULL,
   category TEXT NOT NULL,
   blurb TEXT NOT NULL,
-  auto_pool INTEGER NOT NULL
+  auto_pool INTEGER NOT NULL,
+  -- 每回合的被動產出與島分數。0 表示沿用程式內原有權重（舊建築不受影響），
+  -- 晚期建築靠這兩欄才有實際作用。
+  funds_per_turn INTEGER NOT NULL DEFAULT 0,
+  food_per_turn INTEGER NOT NULL DEFAULT 0,
+  score INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE spawn_rules (
@@ -546,6 +551,32 @@ INSERT INTO buildings (id, label, category, blurb, auto_pool) VALUES
   ('nursery', '育兒所', '民生', '診療所之後的育兒所，人口再上一層。', 1),
   ('bell_tower', '鐘樓', '観光', '參拜會館之後的鐘樓，信仰與文化都更旺。', 1),
   ('tide_gate', '潮門', '港湾', '水門之後的潮門，臨海防線拉長。', 1);
+
+-- 晚期建築的被動產出與島分數（每回合；分數計入島分數）。
+UPDATE buildings SET funds_per_turn = 12, food_per_turn = 6, score = 260
+  WHERE id = 'botanical_garden';
+UPDATE buildings SET funds_per_turn = 10, food_per_turn = 10, score = 220
+  WHERE id = 'market';
+UPDATE buildings SET funds_per_turn = 6, score = 200 WHERE id = 'seawall';
+UPDATE buildings SET funds_per_turn = 4, score = 180 WHERE id = 'barracks';
+UPDATE buildings SET funds_per_turn = 8, score = 320 WHERE id = 'observatory';
+UPDATE buildings SET funds_per_turn = 14, score = 400 WHERE id = 'grand_temple';
+UPDATE buildings SET funds_per_turn = 6, score = 360 WHERE id = 'academy';
+UPDATE buildings SET funds_per_turn = 18, score = 340 WHERE id = 'dockyard';
+UPDATE buildings SET funds_per_turn = 10, score = 240 WHERE id = 'zoo';
+UPDATE buildings SET funds_per_turn = 12, score = 300 WHERE id = 'opera_house';
+UPDATE buildings SET funds_per_turn = 6, score = 300 WHERE id = 'radio_tower';
+UPDATE buildings SET funds_per_turn = 16, score = 260 WHERE id = 'customs_house';
+UPDATE buildings SET funds_per_turn = 8, score = 280 WHERE id = 'arsenal';
+UPDATE buildings SET funds_per_turn = 4, score = 220 WHERE id = 'floodgate';
+UPDATE buildings SET funds_per_turn = 20, score = 380 WHERE id = 'industrial_park';
+UPDATE buildings SET food_per_turn = 4, score = 160 WHERE id = 'watchtower';
+UPDATE buildings SET funds_per_turn = 10, score = 280 WHERE id = 'pilgrim_hall';
+UPDATE buildings SET food_per_turn = 8, score = 200 WHERE id = 'clinic';
+UPDATE buildings SET food_per_turn = 6, score = 180 WHERE id = 'bathhouse';
+UPDATE buildings SET food_per_turn = 10, score = 240 WHERE id = 'nursery';
+UPDATE buildings SET funds_per_turn = 8, score = 300 WHERE id = 'bell_tower';
+UPDATE buildings SET funds_per_turn = 4, score = 200 WHERE id = 'tide_gate';
 
 INSERT INTO spawn_rules (
   id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,

@@ -6144,6 +6144,7 @@ def test_week_history_reconciles_with_reel():
         "觀光收入",
         "填海造陸",
         "資金超上限捨棄",
+        "晚期設施",
     )
     cash = 0
     for line in state.history:
@@ -6497,6 +6498,42 @@ def test_codex_unseen_rows_say_how_to_get_them():
     met, reason = unlock_met(state, "farm")
     assert met is True and reason == ""
     print("codex unseen rows say how to get them OK")
+
+
+def test_late_buildings_do_something():
+    """A late building is not a blank tile: it yields and scores, from SQL."""
+    import random
+
+    from hakoniwa.model import IslandState
+    from hakoniwa.simdb import building_yield
+
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 11
+    spot = next(
+        (i, j)
+        for i in range(state.size)
+        for j in range(state.size)
+        if state.is_land(i, j) and not state.cell(i, j).building
+    )
+    base_score = state.island_score()
+    base_funds, base_food = state._building_table_yields()
+    cell = state.cell(*spot)
+    cell.building = "market"
+    funds, food, score = building_yield("market")
+    assert (funds, food, score) != (0, 0, 0)
+    assert state._building_table_yields() == (base_funds + funds, base_food + food)
+    assert state.island_score() == base_score + score
+
+    # The hour posts that yield in the history, so it still reconciles.
+    state.food = 5000
+    notes = state.next_turn()
+    assert any("晚期設施" in note for note in notes), notes
+    assert any("晚期設施" in line for line in state.history)
+    # Older buildings keep their existing code path: no table yield.
+    for legacy in ("farm", "factory", "harbor", "park"):
+        assert building_yield(legacy) == (0, 0, 0), legacy
+    print("late buildings yield and score OK")
 
 
 def test_odometer_status_seen_skip():
@@ -6868,6 +6905,7 @@ def main():
     test_cell_info_names_the_axis()
     test_policy_page_shows_cross_axis_effects()
     test_codex_unseen_rows_say_how_to_get_them()
+    test_late_buildings_do_something()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
