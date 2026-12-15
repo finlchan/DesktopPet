@@ -66,27 +66,29 @@ jobs:
           python -m PyInstaller --noconfirm --onefile --windowed --icon "%ISLAND_ICON%" --add-data "hakoniwa\assets;hakoniwa/assets" --add-data "hakoniwa\sql;hakoniwa/sql" --hidden-import hakoniwa --hidden-import hakoniwa.dialog --hidden-import hakoniwa.view --hidden-import hakoniwa.model --hidden-import hakoniwa.grid --hidden-import hakoniwa.tiles --hidden-import hakoniwa.user_art --hidden-import hakoniwa.save --hidden-import hakoniwa.remote --hidden-import hakoniwa.session --hidden-import hakoniwa.simdb --hidden-import hakoniwa.autonomy --hidden-import hakoniwa.build_tree --collect-submodules hakoniwa --hidden-import pet_chrome --name "HakoniwaIsland" hakoniwa\standalone.py
 
       - name: Run the built EXE self-test (real idle turn from bundled SQL)
-        shell: cmd
+        shell: pwsh
         run: |
-          REM A windowed EXE has no console, so --selftest writes a report beside
-          REM the EXE and returns a pass/fail exit code. This catches a missing
-          REM hakoniwa\sql the way a user would hit it.
-          dist\HakoniwaIsland.exe --selftest
-          if errorlevel 1 (
-            echo ERROR: self-test failed.
-            if exist "dist\HakoniwaIsland.selftest.txt" type "dist\HakoniwaIsland.selftest.txt"
-            exit /b 1
-          )
-          if not exist "dist\HakoniwaIsland.selftest.txt" (
-            echo ERROR: self-test wrote no report file.
-            exit /b 1
-          )
-          type "dist\HakoniwaIsland.selftest.txt"
-          findstr /C:"RESULT=OK" "dist\HakoniwaIsland.selftest.txt" >nul
-          if errorlevel 1 (
-            echo ERROR: self-test report does not say RESULT=OK.
-            exit /b 1
-          )
+          # A windowed EXE has no console and cmd does not reliably wait for it,
+          # so this uses Start-Process -Wait and judges by the exit code plus the
+          # report the EXE writes beside itself. That catches a missing
+          # hakoniwa\sql the way a user would hit it.
+          $exe = Join-Path $PWD "dist\HakoniwaIsland.exe"
+          $report = Join-Path $PWD "dist\HakoniwaIsland.selftest.txt"
+          if (Test-Path $report) { Remove-Item $report -Force }
+
+          $proc = Start-Process -FilePath $exe -ArgumentList "--selftest" -Wait -PassThru
+          Write-Host "self-test exit code: $($proc.ExitCode)"
+
+          if (-not (Test-Path $report)) {
+            throw "self-test wrote no report file at $report"
+          }
+          Get-Content $report | Write-Host
+          if ($proc.ExitCode -ne 0) {
+            throw "self-test exited with code $($proc.ExitCode)"
+          }
+          if (-not (Select-String -Path $report -Pattern "RESULT=OK" -Quiet)) {
+            throw "self-test report does not say RESULT=OK"
+          }
 
       - name: Verify the EXE carries the sim SQL and no Desktop Pet config
         shell: bash

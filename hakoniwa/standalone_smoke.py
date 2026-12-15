@@ -38,6 +38,15 @@ def test_ci_runs_the_exe_selftest_before_publishing() -> None:
     assert workflow.index("--selftest") < workflow.index("Publish EXE"), (
         "self-test must run before publishing"
     )
+    # A windowed EXE has no console and cmd may not wait for it, so CI must use
+    # Start-Process -Wait and read the report the EXE writes beside itself.
+    assert "Start-Process" in workflow and "-Wait" in workflow, (
+        "self-test must wait for the GUI EXE to finish"
+    )
+    assert "RESULT=OK" in workflow, "self-test must require RESULT=OK"
+    assert "dist\\HakoniwaIsland.selftest.txt" in workflow, (
+        "self-test must read the report from dist, beside the EXE"
+    )
     print("CI self-tests the built EXE OK")
 
 
