@@ -30,6 +30,17 @@ def test_build_paths_bundle_the_sim_sql() -> None:
     print("standalone build paths bundle the sim SQL OK")
 
 
+def test_ci_runs_the_exe_selftest_before_publishing() -> None:
+    """The built EXE must prove it can load its SQL before a release is made."""
+    workflow = _read(".github/workflows/build-hakoniwa-standalone.yml")
+    assert "--selftest" in workflow, "CI must run the built EXE with --selftest"
+    # The self-test step must come before the publish step, or a broken EXE ships.
+    assert workflow.index("--selftest") < workflow.index("Publish EXE"), (
+        "self-test must run before publishing"
+    )
+    print("CI self-tests the built EXE OK")
+
+
 def test_standalone_entry_does_not_import_desktop_pet() -> None:
     """The island EXE must not pull Desktop Pet in at all."""
     src = _read("hakoniwa/standalone.py")
@@ -99,12 +110,29 @@ def test_island_config_is_its_own_file() -> None:
     print("island config is standalone OK")
 
 
+def test_selftest_takes_a_real_turn() -> None:
+    """The same check CI runs against the EXE must pass from source too."""
+    from hakoniwa.standalone import run_selftest
+
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp) / "selftest.txt"
+        code = run_selftest(report)
+        assert code == 0, f"self-test failed with code {code}"
+        text = report.read_text(encoding="utf-8")
+        assert "RESULT=OK" in text
+        assert "policies=100" in text
+        assert "spawn_rules=87" in text
+    print("self-test takes a real idle turn OK")
+
+
 def main() -> None:
     test_build_paths_bundle_the_sim_sql()
+    test_ci_runs_the_exe_selftest_before_publishing()
     test_standalone_entry_does_not_import_desktop_pet()
     test_standalone_build_excludes_desktop_pet_data()
     test_island_tag_cannot_collide_with_desktop_pet()
     test_island_config_is_its_own_file()
+    test_selftest_takes_a_real_turn()
     print("hakoniwa standalone smoke_test: OK")
 
 

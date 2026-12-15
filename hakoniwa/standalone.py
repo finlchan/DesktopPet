@@ -66,6 +66,9 @@ class IslandConfig:
 
     def load(self) -> None:
         if not self.config_path.exists():
+            # Write the default file on first run so it is there to edit, and so
+            # the folder layout matches what the release notes promise.
+            self.save()
             return
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
@@ -128,8 +131,79 @@ def acquire_single_instance() -> QLockFile | None:
     return lock
 
 
+def run_selftest(report_path: Path | None = None) -> int:
+    """Prove the frozen EXE can load its bundled SQL and take a real turn.
+
+    A windowed EXE has no console on Windows, so the result goes to a file and
+    the exit code carries pass/fail. CI runs the built EXE with ``--selftest``
+    before publishing, which catches a missing ``hakoniwa/sql`` for real.
+    """
+    import random
+
+    lines: List[str] = []
+
+    def note(text: str) -> None:
+        # A windowed EXE often has no stdout (sys.stdout is None), so printing
+        # must never be the thing that fails the check.
+        lines.append(text)
+        try:
+            print(text)
+        except Exception:
+            pass
+
+    try:
+        from hakoniwa import simdb
+        from hakoniwa.autonomy import run_autonomous_turn
+        from hakoniwa.model import IslandState
+
+        note(f"frozen={getattr(sys, 'frozen', False)}")
+        note(f"sql_path={simdb.SQL_PATH}")
+        if not simdb.SQL_PATH.is_file():
+            note("FAIL missing idle sim SQL")
+            return 2
+        con = simdb.connect()
+        for table in ("axes", "policies", "spawn_rules", "disasters"):
+            count = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            note(f"{table}={count}")
+            if count <= 0:
+                note(f"FAIL empty table {table}")
+                return 3
+
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 4242
+        if state.cycle_direction("econ_01") != "ok":
+            note("FAIL could not set primary policy")
+            return 4
+        notes = run_autonomous_turn(state)
+        note(f"turn_notes={notes}")
+        if not notes:
+            note("FAIL the idle turn produced no log line")
+            return 5
+        note("RESULT=OK")
+        return 0
+    except Exception as exc:  # noqa: BLE001 - report anything the EXE hits
+        note(f"FAIL {type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        if report_path is not None:
+            try:
+                report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
+
+def selftest_report_path() -> Path:
+    """Report beside the EXE, named after it."""
+    stem = Path(sys.executable).stem if getattr(sys, "frozen", False) else "HakoniwaIsland"
+    return app_dir() / f"{stem}.selftest.txt"
+
+
 def main(argv: List[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
+
+    if "--selftest" in argv:
+        return run_selftest(selftest_report_path())
 
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
