@@ -76,7 +76,7 @@ The player picks **one primary and one secondary** policy. The island then runs 
 | | |
 |---|---|
 | SQL | `hakoniwa/sql/hakoniwa_sim.sql` (loaded into SQLite; the hourly settle reads this file only) |
-| Tables | `policies` (100), `policy_effects`, `policy_exclusions`, `axis_bonuses`, `policy_bonuses`, `buildings`, `spawn_rules`, `disasters` (8), `disaster_effects`, `disaster_mods`, `sim_constants` |
+| Tables | `policies` (100), `policy_effects`, `policy_exclusions`, `axis_bonuses`, `policy_bonuses`, `buildings` (50), `spawn_rules` (87), `building_axis_effects` (93), `disasters` (8), `disaster_effects`, `disaster_mods`, `sim_constants` |
 | Axes | 經濟、軍事、文化、信仰、科技、人口、貿易、防災、擴張、福利 — 10 policies each |
 | Hour | `last_settled_at` plus 3600s. Each due hour runs one full turn: primary effects in full, secondary at `secondary_percent`, at most one `spawn_rules` building (codex), at most one disaster (`disaster_mods`, including 防災). The disaster changes the meters and leaves its SQL mark on a land cell. Food, funds, and population from those effects stay at 0 or above. A disaster that empties the food shows on the existing 警報 marquee. A building that hour placed stays through later fire, typhoon, quake, tsunami, eruption, and a monster stomp unless `disaster_effects` has `building` with a negative amount. One `方向：…` log line. 通知 → 歷史記錄框 keeps those direction and disaster lines, plus 消耗糧食, 人口 stub, and the other hourly meter lines, after the short log moves on. A later disaster does not paint over an older mark |
 | Server | `hakoniwa_server` lifespan catches up missed hours, then sleeps until the next boundary and calls `store.settle_due`. `GET /health` reports `seconds_until_settle` |
