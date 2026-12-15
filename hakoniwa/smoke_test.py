@@ -5217,6 +5217,113 @@ def test_disaster_mark_names_the_cell():
     print("disaster mark names the cell OK")
 
 
+def test_policy_park_survives_later_disasters():
+    """A SQL park is still on its cell after hour 7, and the log names the hit."""
+    import os
+    import random
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.autonomy import sql_building_removal
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+    from hakoniwa.session import drop_session
+    from hakoniwa.simdb import connect
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        dlg.hud.set_tile_info_visible(True)
+        random.seed(0)
+        dlg.state.sim_seed = 11
+        assert dlg.state.set_direction("cul_01", "wel_04") == "ok"
+        origin = 1_700_000_000
+        dlg.state.last_settled_at = _utc_from_epoch(origin)
+        notes = dlg.state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
+        assert dlg.state.turn >= 8
+        for coord in ((9, 8), (10, 9)):
+            cell = dlg.state.cell(*coord)
+            assert cell.building == "park", coord
+            assert cell.policy_spawn
+            assert cell.terrain == "grass"
+        assert any("海嘯！公園受創仍在" in note for note in notes)
+        assert any("海嘯！公園受創仍在" in line for line in dlg.state.log)
+        dlg._refresh_ui()
+        _show_map(dlg)
+        assert _center_matches_building(dlg.map, 9, 8, "park")
+        assert _center_matches_building(dlg.map, 10, 9, "park")
+        dlg._on_cell_clicked(9, 8)
+        assert "公園" in dlg.sel_label.text()
+        assert "海嘯襲擊，建築仍在" in dlg.sel_label.text()
+        # The simulated clock is years behind. Stamp it current so reopen
+        # shows this island instead of catching up another week of hours.
+        import time
+
+        dlg.state.last_settled_at = _utc_from_epoch(int(time.time()))
+        dlg.session._save()
+        drop_session(dlg.session.save_path)
+        dlg.close()
+
+        again = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        again.show()
+        app.processEvents()
+        again.hud.set_tile_info_visible(True)
+        assert again.state.cell(9, 8).building == "park"
+        assert again.state.cell(10, 9).building == "park"
+        again._refresh_ui()
+        _show_map(again)
+        assert _center_matches_building(again.map, 9, 8, "park")
+        again._on_cell_clicked(9, 8)
+        assert "海嘯襲擊，建築仍在" in again.sel_label.text()
+        drop_session(again.session.save_path)
+        again.close()
+
+    # A negative building row is the only SQL order that takes the park down.
+    con = connect()
+    con.execute(
+        "INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES ('gale', 'building', -1)"
+    )
+    try:
+        from hakoniwa.model import IslandState
+
+        victim = IslandState.new_game()
+        spot = next(
+            (i, j)
+            for i in range(victim.size)
+            for j in range(victim.size)
+            if victim.can_place_building(i, j, "park")
+        )
+        cell = victim.cell(*spot)
+        cell.building = "park"
+        cell.policy_spawn = True
+        assert sql_building_removal(victim, "blight") == ""
+        assert cell.building == "park"
+        assert sql_building_removal(victim, "gale") == "公園"
+        assert cell.building is None
+    finally:
+        con.execute(
+            "DELETE FROM disaster_effects WHERE disaster_id = 'gale' AND stat = 'building'"
+        )
+    app.processEvents()
+    print("policy park survives later disasters OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5568,6 +5675,7 @@ def main():
     test_reopen_keeps_island_on_map()
     test_sql_disaster_marks_map()
     test_disaster_mark_names_the_cell()
+    test_policy_park_survives_later_disasters()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

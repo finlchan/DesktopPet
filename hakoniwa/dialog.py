@@ -1990,6 +1990,14 @@ def _dp():
     return dp
 
 
+def _cell_struck_line(cell) -> str:
+    """方格資訊 line when an old map disaster hit a building that stayed."""
+    struck = str(getattr(cell, "struck", "") or "")
+    if not struck or not getattr(cell, "building", None):
+        return ""
+    return f"\n{struck}襲擊，建築仍在"
+
+
 def _cell_disaster_line(cell) -> str:
     """方格資訊 line for a SQL disaster scar. Empty when the cell is unmarked."""
     mark = str(getattr(cell, "mark", "") or "")
@@ -2935,7 +2943,7 @@ class HakoniwaIslandDialog(QDialog):
             tree_line = f"\n林木：{trees} 本"
         extra = ("\n" + " · ".join(hints)) if hints else ""
         self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{mline}{_cell_disaster_line(c)}{extra}"
+            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{mline}{_cell_disaster_line(c)}{_cell_struck_line(c)}{extra}"
         )
 
     def _on_cell_clicked(self, i: int, j: int) -> None:

@@ -172,7 +172,9 @@ def _try_spawn(state) -> str:
     if cell is None:
         return ""
     i, j = cell
-    state.cell(i, j).building = kind
+    placed = state.cell(i, j)
+    placed.building = kind
+    placed.policy_spawn = True
     state.remember_building(kind)
     from .model import BUILDINGS
 
@@ -189,24 +191,56 @@ def _adjusted_chance(row, axes: Set[str]) -> int:
 
 
 def _mark_cell(state) -> Optional[Tuple[int, int]]:
-    """A land cell for the scar. Prefer one with no building and no mark."""
-    built: Optional[Tuple[int, int]] = None
-    any_land: Optional[Tuple[int, int]] = None
+    """An empty land cell for the scar. Never cover a building.
+
+    When every empty cell already has a mark, the next scar replaces the
+    first of those marks. The building keeps the center of its own cell.
+    """
+    reuse: Optional[Tuple[int, int]] = None
     for i in range(state.size):
         for j in range(state.size):
             if not state.is_land(i, j):
                 continue
-            if any_land is None:
-                any_land = (i, j)
             cell = state.cell(i, j)
-            if cell.mark:
-                continue
             if cell.building:
-                if built is None:
-                    built = (i, j)
                 continue
-            return i, j
-    return built or any_land
+            if not cell.mark:
+                return i, j
+            if reuse is None:
+                reuse = (i, j)
+    return reuse
+
+
+def _clear_policy_building(state) -> str:
+    """Remove one SQL-placed building. Empty when none is standing."""
+    from .model import BUILDINGS
+
+    for i in range(state.size):
+        for j in range(state.size):
+            cell = state.cell(i, j)
+            if not cell.policy_spawn or not cell.building:
+                continue
+            label = str(BUILDINGS.get(cell.building, {}).get("label") or cell.building)
+            cell.building = None
+            cell.policy_spawn = False
+            cell.struck = ""
+            return label
+    return ""
+
+
+def sql_building_removal(state, disaster_id: str) -> str:
+    """Remove a SQL-placed building only when disaster_effects says so.
+
+    A row with stat ``building`` and a negative amount is that order.
+    Meter-only rows leave the building up.
+    """
+    removes = any(
+        stat == "building" and int(amount) < 0
+        for stat, amount in disaster_effects(disaster_id)
+    )
+    if not removes:
+        return ""
+    return _clear_policy_building(state)
 
 
 def stamp_sql_disaster(state, disaster_id: str) -> str:
@@ -227,6 +261,7 @@ def stamp_sql_disaster(state, disaster_id: str) -> str:
             state.population = max(
                 0, min(20000, int(state.population) + int(amount))
             )
+    removed = sql_building_removal(state, disaster_id)
     coord = _mark_cell(state)
     if coord is not None:
         cell = state.cell(*coord)
@@ -237,7 +272,10 @@ def stamp_sql_disaster(state, disaster_id: str) -> str:
             int(visual["mark_g"]),
             int(visual["mark_b"]),
         )
-    return str(visual["label"])
+    label = str(visual["label"])
+    if removed:
+        label += f"（拆除{removed}）"
+    return label
 
 
 def _try_disaster(state, total: Dict[str, int]) -> str:
@@ -260,6 +298,7 @@ def _try_disaster(state, total: Dict[str, int]) -> str:
     for stat, amount in disaster_effects(str(chosen["id"])):
         if stat in total:
             total[stat] += int(amount)
+    removed = sql_building_removal(state, str(chosen["id"]))
     # The mark is stored on a land cell. Meter changes stay in ``total``
     # and are applied with the rest of the hour.
     visual = disaster_visual(str(chosen["id"]))
@@ -273,7 +312,10 @@ def _try_disaster(state, total: Dict[str, int]) -> str:
             int(visual["mark_g"]),
             int(visual["mark_b"]),
         )
-    return str(chosen["label"])
+    label = str(chosen["label"])
+    if removed:
+        label += f"（拆除{removed}）"
+    return label
 
 
 def _apply_totals(state, total: Dict[str, int]) -> None:

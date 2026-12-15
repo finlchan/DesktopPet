@@ -1010,6 +1010,10 @@ class Cell:
     mark: str = ""
     mark_color: Tuple[int, int, int] = ()
     mark_shape: str = ""
+    # Set when the idle SQL sim placed this building. Old map disasters
+    # may strike the cell, but they do not remove it.
+    policy_spawn: bool = False
+    struck: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -1023,6 +1027,10 @@ class Cell:
             data["mark_shape"] = self.mark_shape or "circle"
             if len(self.mark_color) == 3:
                 data["mark_color"] = [int(c) for c in self.mark_color]
+        if self.policy_spawn:
+            data["policy_spawn"] = True
+        if self.struck:
+            data["struck"] = self.struck
         return data
 
     @classmethod
@@ -1067,6 +1075,8 @@ class Cell:
             mark=mark,
             mark_color=color,
             mark_shape=shape,
+            policy_spawn=bool(data.get("policy_spawn")),
+            struck=str(data.get("struck") or ""),
         )
 
 
@@ -3010,6 +3020,19 @@ class IslandState:
             parts.append(f"{capped} 片已達上限 {TREE_MAX}")
         return ["林木生長：" + "；".join(parts)]
 
+    def _policy_hold_note(self, cell: Cell, i: int, j: int, event: str) -> Optional[str]:
+        """Log a hit on a SQL-placed building and leave the building up.
+
+        Old map disasters (fire, typhoon, quake, tsunami, eruption) used to
+        clear the cell. A building the idle sim placed stays unless a SQL
+        ``disaster_effects`` row removes it. The note is what the log shows.
+        """
+        if not cell.policy_spawn or not cell.building or cell.building not in BUILDINGS:
+            return None
+        cell.struck = event
+        label = BUILDINGS[cell.building]["label"]
+        return f"{event}！{label}受創仍在 ({i},{j})"
+
     def _apply_disasters(self) -> List[str]:
         """Fire / typhoon / quake / tsunami stubs; forest／防波堤／衛星／研究所 mitigate some."""
         notes: List[str] = []
@@ -3038,6 +3061,10 @@ class IslandState:
                     chance *= FOREST_FIRE_FACTOR
                 if random.random() >= chance:
                     continue
+                held = self._policy_hold_note(c, i, j, "火災")
+                if held:
+                    notes.append(held)
+                    continue
                 parts: List[str] = []
                 if c.building is not None:
                     parts.append(BUILDINGS[c.building]["label"])
@@ -3060,6 +3087,10 @@ class IslandState:
                     chance *= FOREST_TYPHOON_FACTOR
                 if random.random() >= chance:
                     continue
+                held = self._policy_hold_note(c, i, j, "颱風")
+                if held:
+                    notes.append(held)
+                    continue
                 c.building = None
                 if c.terrain != "grass":
                     c.terrain = "grass"
@@ -3074,6 +3105,10 @@ class IslandState:
                 if not quakable:
                     continue
                 if random.random() >= QUAKE_BASE_CHANCE * sat:
+                    continue
+                held = self._policy_hold_note(c, i, j, "地震")
+                if held:
+                    notes.append(held)
                     continue
                 parts = []
                 if c.building is not None:
@@ -3111,6 +3146,10 @@ class IslandState:
                         chance *= BREAKWATER_TSUNAMI_FACTOR
                     if random.random() >= chance:
                         continue
+                    held = self._policy_hold_note(c, i, j, "海嘯")
+                    if held:
+                        notes.append(held)
+                        continue
                     parts = []
                     if c.building is not None:
                         parts.append(BUILDINGS[c.building]["label"])
@@ -3134,16 +3173,20 @@ class IslandState:
         if land_cells and random.random() < VOLCANO_BASE_CHANCE * sat:
             vi, vj = random.choice(land_cells)
             c = self.cell(vi, vj)
-            prev = c.terrain
-            cleared = c.building
-            c.terrain = "mountain"
-            c.building = None
-            c.trees = 0
+            held = self._policy_hold_note(c, vi, vj, "噴火")
             erupted.add((vi, vj))
-            detail = TERRAIN[prev]["label"]
-            if cleared:
-                detail += f"／{BUILDINGS[cleared]['label']}"
-            notes.append(f"噴火！{detail}→山 ({vi},{vj})")
+            if held:
+                notes.append(held)
+            else:
+                prev = c.terrain
+                cleared = c.building
+                c.terrain = "mountain"
+                c.building = None
+                c.trees = 0
+                detail = TERRAIN[prev]["label"]
+                if cleared:
+                    detail += f"／{BUILDINGS[cleared]['label']}"
+                notes.append(f"噴火！{detail}→山 ({vi},{vj})")
 
         # 異變：火災／地震／海嘯／噴火都抽完之後，仍是普通山、且不是本回合新噴出的山。
         # 隨機抽在那些災害之後，不改火災／地震／海嘯／飛彈的結果。

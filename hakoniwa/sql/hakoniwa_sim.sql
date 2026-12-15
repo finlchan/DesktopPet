@@ -553,6 +553,10 @@ INSERT INTO disasters (id, label, chance_bp, mark, mark_r, mark_g, mark_b, mark_
   ('tide', '小潮汛', 2200, 'tide', 30, 130, 170, 'ring'),
   ('unrest', '騷動', 1400, 'unrest', 170, 50, 40, 'square');
 
+-- stat: funds, food, people, military, or building.
+-- building with a negative amount removes one SQL-placed building.
+-- These rows only move meters, so a later fire／typhoon／quake／tsunami
+-- may mark the cell but does not take the building down.
 INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES
   ('blight', 'food', -12),
   ('gale', 'funds', -6),
