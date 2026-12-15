@@ -3586,7 +3586,7 @@ class IslandState:
         # 晚期建築的被動產出（來自 buildings 表；舊建築這兩欄都是 0）.
         late_funds, late_food = self._building_table_yields()
         funds_gain += late_funds
-        # 晚期設施的維持費：讓資金不會長時間停在流動上限上。
+        # 晚期設施的維持費：抵掉一部分收入，讓島的收支不只靠稅收。
         late_upkeep = self._building_table_upkeep()
         if late_upkeep:
             funds_gain -= late_upkeep

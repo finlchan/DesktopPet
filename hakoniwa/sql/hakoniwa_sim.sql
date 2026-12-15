@@ -63,7 +63,7 @@ CREATE TABLE buildings (
   funds_per_turn INTEGER NOT NULL DEFAULT 0,
   food_per_turn INTEGER NOT NULL DEFAULT 0,
   score INTEGER NOT NULL DEFAULT 0,
-  -- 每回合的維持費（資金）。晚期設施有成本，資金才不會一直頂在上限。
+  -- 每回合的維持費（資金）。晚期設施每回合吃掉一部分收入。
   upkeep_per_turn INTEGER NOT NULL DEFAULT 0
 );
 
