@@ -5828,6 +5828,77 @@ def test_history_explains_food_drop():
     print("history explains the food drop OK")
 
 
+def _population_deltas(text: str):
+    import re
+
+    values = []
+    for line in text.splitlines():
+        for match in re.finditer(r"人口 stub \+(\d+)", line):
+            values.append(int(match.group(1)))
+        if "人口 stub" in line:
+            continue
+        for match in re.finditer(r"人口 ([+\-−])(\d+)", line):
+            sign = 1 if match.group(1) == "+" else -1
+            values.append(sign * int(match.group(2)))
+    return values
+
+
+def test_history_explains_population():
+    """人口 stub lines stay in 歷史記錄 and add up to the reel over several hours."""
+    import os
+    import random
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _parse_utc_iso, _utc_from_epoch
+    from hakoniwa.session import drop_session
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        assert dlg.state.set_direction("econ_01", "") == "ok"
+        start_pop = dlg.state.population
+        random.seed(1)
+        for _hour in range(3):
+            stamp = _parse_utc_iso(dlg.state.last_settled_at)
+            assert stamp is not None
+            dlg.state.last_settled_at = _utc_from_epoch(stamp - SETTLE_INTERVAL_SEC)
+            dlg.session.tick()
+        assert dlg.state.turn >= 4
+        for i in range(40):
+            dlg.state._log(f"填充 {i}")
+        dlg._refresh_ui()
+        history = dlg.log_view.toPlainText()
+        stubs = [line for line in history.splitlines() if "人口 stub" in line]
+        assert len(stubs) >= 2
+        assert any("回合 1→2：人口 stub" in line for line in stubs)
+        assert any("回合 3→4：人口 stub" in line for line in stubs)
+        deltas = _population_deltas(history)
+        assert dlg.stats._odometers["population"].value() == dlg.state.population
+        assert start_pop + sum(deltas) == dlg.state.population
+        drop_session(dlg.session.save_path)
+        dlg.close()
+    app.processEvents()
+    print("history explains population OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -6187,6 +6258,7 @@ def main():
     test_blight_cannot_drive_food_negative()
     test_direction_line_matches_reel()
     test_history_explains_food_drop()
+    test_history_explains_population()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

@@ -1239,6 +1239,7 @@ HISTORY_CAP = 1600
 _HISTORY_MARKS = (
     "方向：",
     "消耗糧食",
+    "人口 stub",
     "糧食不足",
     "秘書維護",
     "秘書與農業研發",
@@ -3417,8 +3418,10 @@ class IslandState:
             happy = self.happiness_bonus()
             if farms > 0 or self.land_count() >= 7 or happy > 0 or attract_bonus > 0:
                 growth = random.randint(0, 20) + farms * 5 + happy + attract_bonus
+            before_pop = self.population
             self.population = min(20000, self.population + growth)
-            if growth:
+            landed = self.population - before_pop
+            if landed:
                 bits = []
                 if happy:
                     bits.append(f"安穩 +{happy}")
@@ -3426,18 +3429,20 @@ class IslandState:
                     bits.append(f"誘致 +{attract_bonus}")
                 if bits:
                     notes.append(
-                        f"人口 stub +{growth}（含{'／'.join(bits)}）"
+                        f"人口 stub +{landed}（含{'／'.join(bits)}）"
                         f" → {self.population}"
                     )
                 else:
-                    notes.append(f"人口 stub +{growth} → {self.population}")
+                    notes.append(f"人口 stub +{landed} → {self.population}")
         else:
             starved = self.food
             self.food = 0
+            before_pop = self.population
             loss = max(10, self.population // 10)
             self.population = max(0, self.population - loss)
+            landed = before_pop - self.population
             notes.append(
-                f"糧食不足（僅 {starved}）！人口 −{loss} → {self.population}"
+                f"糧食不足（僅 {starved}）！人口 −{landed} → {self.population}"
             )
             if attract_bonus:
                 notes.append("誘致活動因糧食不足未能增人")
