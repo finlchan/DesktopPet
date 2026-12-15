@@ -1232,11 +1232,20 @@ def _clean_codex(raw: Any) -> List[str]:
     return out
 
 
-# 歷史記錄 keeps 方向 and disaster lines after the short HUD log trims them.
-# One direction line per hour, plus a few strikes, across a full catch-up.
-HISTORY_CAP = 600
+# 歷史記錄 keeps 方向, disasters, and hourly meter lines (消耗糧食,
+# 秘書維護, and the other upkeep notes) after the short log trims them.
+# A full catch-up is 168 hours, several meter lines each.
+HISTORY_CAP = 1600
 _HISTORY_MARKS = (
     "方向：",
+    "消耗糧食",
+    "糧食不足",
+    "秘書維護",
+    "秘書與農業研發",
+    "秘書政務效率",
+    "產糧",
+    "產資",
+    "觀光收入",
     "火災",
     "颱風",
     "地震！",

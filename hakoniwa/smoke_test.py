@@ -5419,7 +5419,8 @@ def test_history_keeps_hour_two_strike():
         text = dlg.log_view.toPlainText()
         hour2 = _hour2(text)
         assert "強風" in hour2
-        assert "回合 2→3：秘書維護" not in text
+        assert "回合 2→3：秘書維護" in text
+        assert "回合 2→3：勞動" not in text
         assert any(line.startswith("回合 9→10：方向：") for line in text.splitlines())
         assert "海嘯！公園受創仍在" in text
         dlg.session._save()
@@ -5743,6 +5744,88 @@ def test_direction_line_matches_reel():
         reset_cache()
     app.processEvents()
     print("direction line matches the reel OK")
+
+
+def _food_deltas(text: str):
+    import re
+
+    found = []
+    for line in text.splitlines():
+        for match in re.finditer(r"糧食 ([+\-−])(\d+)", line):
+            sign = 1 if match.group(1) == "+" else -1
+            found.append((line, sign * int(match.group(2))))
+    return found
+
+
+def test_history_explains_food_drop():
+    """消耗糧食 stays beside the 方向 line, and together they match the reel."""
+    import os
+    import tempfile
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+    from hakoniwa.session import drop_session
+    from hakoniwa.simdb import connect, reset_cache
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    con = connect()
+    con.execute("UPDATE disasters SET chance_bp = 0")
+    con.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
+    con.execute("DELETE FROM disaster_mods")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text("{}", encoding="utf-8")
+            dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+            dlg.show()
+            app.processEvents()
+            assert dlg.state.set_direction("econ_01", "") == "ok"
+            start_food = 20
+            dlg.state.food = start_food
+            now = int(time.time())
+            dlg.state.last_settled_at = _utc_from_epoch(now - SETTLE_INTERVAL_SEC)
+            dlg.session.tick(now)
+            assert dlg.stats._odometers["food"].value() == dlg.state.food == 0
+            # Push the short log forward. The upkeep line has to remain anyway.
+            for i in range(40):
+                dlg.state._log(f"填充 {i}")
+            dlg._refresh_ui()
+            history = dlg.log_view.toPlainText()
+            assert "填充 39" in history
+            consumption = [
+                line for line in history.splitlines() if "消耗糧食" in line
+            ]
+            assert len(consumption) == 1
+            assert "秘書維護" in history
+            direction = next(
+                line for line in history.splitlines() if "方向：自由港市" in line
+            )
+            deltas = _food_deltas(history)
+            disaster = _signed_stat(direction, "糧食")
+            assert disaster != dlg.state.food - start_food
+            assert any(value == disaster for _line, value in deltas)
+            assert any("消耗糧食" in line for line, _value in deltas)
+            assert start_food + sum(value for _line, value in deltas) == dlg.state.food
+            drop_session(dlg.session.save_path)
+            dlg.close()
+    finally:
+        reset_cache()
+    app.processEvents()
+    print("history explains the food drop OK")
 
 
 def test_odometer_status_seen_skip():
@@ -6103,6 +6186,7 @@ def main():
     test_monster_covers_scar_until_she_leaves()
     test_blight_cannot_drive_food_negative()
     test_direction_line_matches_reel()
+    test_history_explains_food_drop()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
