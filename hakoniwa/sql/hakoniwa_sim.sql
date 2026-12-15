@@ -75,7 +75,12 @@ CREATE TABLE spawn_rules (
 CREATE TABLE disasters (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
-  chance_bp INTEGER NOT NULL
+  chance_bp INTEGER NOT NULL,
+  mark TEXT NOT NULL,
+  mark_r INTEGER NOT NULL,
+  mark_g INTEGER NOT NULL,
+  mark_b INTEGER NOT NULL,
+  mark_shape TEXT NOT NULL
 );
 
 CREATE TABLE disaster_effects (
@@ -541,12 +546,12 @@ INSERT INTO spawn_rules (
   (31, 'undersea_base', 'mil', 4, 800, 8, 400, '', 1),
   (32, 'factory', 'exp', 10, 10000, 1, 0, '', 3);
 
-INSERT INTO disasters (id, label, chance_bp) VALUES
-  ('blight', '蟲害', 1800),
-  ('gale', '強風', 1600),
-  ('rumor', '地震謠言', 1200),
-  ('tide', '小潮汛', 2200),
-  ('unrest', '騷動', 1400);
+INSERT INTO disasters (id, label, chance_bp, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
+  ('blight', '蟲害', 1800, 'blight', 120, 90, 30, 'circle'),
+  ('gale', '強風', 1600, 'gale', 230, 230, 240, 'bar'),
+  ('rumor', '地震謠言', 1200, 'rumor', 90, 60, 140, 'diamond'),
+  ('tide', '小潮汛', 2200, 'tide', 30, 130, 170, 'ring'),
+  ('unrest', '騷動', 1400, 'unrest', 170, 50, 40, 'square');
 
 INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES
   ('blight', 'food', -12),

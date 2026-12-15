@@ -1005,6 +1005,11 @@ class Cell:
     terrain: str = "sea"
     building: Optional[str] = None
     trees: int = 0  # only meaningful on 森；植林起點 TREE_MIN
+    # SQL disaster scar. Empty on a normal cell. Color is stored so a
+    # reopened save paints the same mark without rerolling.
+    mark: str = ""
+    mark_color: Tuple[int, int, int] = ()
+    mark_shape: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -1013,6 +1018,11 @@ class Cell:
         }
         if self.terrain == "forest" or self.trees:
             data["trees"] = int(self.trees)
+        if self.mark:
+            data["mark"] = self.mark
+            data["mark_shape"] = self.mark_shape or "circle"
+            if len(self.mark_color) == 3:
+                data["mark_color"] = [int(c) for c in self.mark_color]
         return data
 
     @classmethod
@@ -1038,7 +1048,26 @@ class Cell:
             trees = clamp_trees(trees if trees > 0 else TREE_MIN)
         else:
             trees = 0
-        return cls(terrain=terrain, building=building, trees=trees)
+        mark = str(data.get("mark") or "")
+        shape = str(data.get("mark_shape") or "")
+        color: Tuple[int, int, int] = ()
+        raw_color = data.get("mark_color")
+        if isinstance(raw_color, (list, tuple)) and len(raw_color) == 3:
+            try:
+                color = (int(raw_color[0]), int(raw_color[1]), int(raw_color[2]))
+            except (TypeError, ValueError):
+                color = ()
+        if not mark:
+            shape = ""
+            color = ()
+        return cls(
+            terrain=terrain,
+            building=building,
+            trees=trees,
+            mark=mark,
+            mark_color=color,
+            mark_shape=shape,
+        )
 
 
 @dataclass

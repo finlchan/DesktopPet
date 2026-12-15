@@ -16,6 +16,7 @@ from .simdb import (
     constant_int,
     disaster_effects,
     disaster_mods,
+    disaster_visual,
     disasters,
     effects,
     exclusion_reason,
@@ -112,6 +113,8 @@ def _selected_axes(state) -> Set[str]:
 def _first_cell(state, kind: str) -> Optional[Tuple[int, int]]:
     for i in range(state.size):
         for j in range(state.size):
+            if state.cell(i, j).mark:
+                continue
             if state.can_place_building(i, j, kind):
                 return i, j
     return None
@@ -185,6 +188,58 @@ def _adjusted_chance(row, axes: Set[str]) -> int:
     return max(0, chance)
 
 
+def _mark_cell(state) -> Optional[Tuple[int, int]]:
+    """A land cell for the scar. Prefer one with no building and no mark."""
+    built: Optional[Tuple[int, int]] = None
+    any_land: Optional[Tuple[int, int]] = None
+    for i in range(state.size):
+        for j in range(state.size):
+            if not state.is_land(i, j):
+                continue
+            if any_land is None:
+                any_land = (i, j)
+            cell = state.cell(i, j)
+            if cell.mark:
+                continue
+            if cell.building:
+                if built is None:
+                    built = (i, j)
+                continue
+            return i, j
+    return built or any_land
+
+
+def stamp_sql_disaster(state, disaster_id: str) -> str:
+    """Apply one SQL disaster to the meters and leave its mark on the map.
+
+    Effects and the mark color/shape come from the disasters tables. The
+    terrain kind is unchanged, so 海／淺灘 stay what they were.
+    """
+    visual = disaster_visual(disaster_id)
+    if visual is None:
+        return ""
+    for stat, amount in disaster_effects(disaster_id):
+        if stat == "funds":
+            state.funds = max(0, int(state.funds) + int(amount))
+        elif stat == "food":
+            state.food = max(0, int(state.food) + int(amount))
+        elif stat == "people":
+            state.population = max(
+                0, min(20000, int(state.population) + int(amount))
+            )
+    coord = _mark_cell(state)
+    if coord is not None:
+        cell = state.cell(*coord)
+        cell.mark = str(visual["mark"])
+        cell.mark_shape = str(visual["mark_shape"] or "circle")
+        cell.mark_color = (
+            int(visual["mark_r"]),
+            int(visual["mark_g"]),
+            int(visual["mark_b"]),
+        )
+    return str(visual["label"])
+
+
 def _try_disaster(state, total: Dict[str, int]) -> str:
     """Apply one SQL disaster, weighted by the selected axes. Return its label."""
     axes = _selected_axes(state)
@@ -205,6 +260,19 @@ def _try_disaster(state, total: Dict[str, int]) -> str:
     for stat, amount in disaster_effects(str(chosen["id"])):
         if stat in total:
             total[stat] += int(amount)
+    # The mark is stored on a land cell. Meter changes stay in ``total``
+    # and are applied with the rest of the hour.
+    visual = disaster_visual(str(chosen["id"]))
+    coord = _mark_cell(state)
+    if visual is not None and coord is not None:
+        cell = state.cell(*coord)
+        cell.mark = str(visual["mark"])
+        cell.mark_shape = str(visual["mark_shape"] or "circle")
+        cell.mark_color = (
+            int(visual["mark_r"]),
+            int(visual["mark_g"]),
+            int(visual["mark_b"]),
+        )
     return str(chosen["label"])
 
 

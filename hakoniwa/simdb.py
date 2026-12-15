@@ -164,8 +164,25 @@ def spawn_rules() -> List[sqlite3.Row]:
 
 def disasters() -> List[sqlite3.Row]:
     return _rows(
-        "SELECT id, label, chance_bp FROM disasters ORDER BY id"
+        """
+        SELECT id, label, chance_bp, mark, mark_r, mark_g, mark_b, mark_shape
+        FROM disasters
+        ORDER BY id
+        """
     )
+
+
+def disaster_visual(disaster_id: str) -> Optional[sqlite3.Row]:
+    if not disaster_id:
+        return None
+    return connect().execute(
+        """
+        SELECT id, label, mark, mark_r, mark_g, mark_b, mark_shape
+        FROM disasters
+        WHERE id = ?
+        """,
+        (disaster_id,),
+    ).fetchone()
 
 
 def disaster_effects(disaster_id: str) -> List[Effect]:

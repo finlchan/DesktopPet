@@ -5015,6 +5015,122 @@ def test_reopen_keeps_island_on_map():
     print("reopen keeps the island OK")
 
 
+def _center_matches_rgb(map_widget, i: int, j: int, rgb) -> bool:
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QImage, QPainter
+
+    from hakoniwa.grid import cell_center
+
+    cx, cy = cell_center(i, j, map_widget.cell)
+    ox, oy = map_widget._origin_offset()
+    map_widget.pan_by(
+        map_widget.width() / 2.0 - (cx + ox),
+        map_widget.height() / 2.0 - (cy + oy),
+    )
+    image = QImage(map_widget.size(), QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    try:
+        map_widget.render(painter, QPoint(0, 0))
+    finally:
+        painter.end()
+    x = max(0, min(image.width() - 1, int(map_widget.width() / 2)))
+    y = max(0, min(image.height() - 1, int(map_widget.height() / 2)))
+    got = image.pixelColor(x, y)
+    return (
+        abs(got.red() - rgb[0]) + abs(got.green() - rgb[1]) + abs(got.blue() - rgb[2])
+        < 48
+    )
+
+
+def test_sql_disaster_marks_map():
+    """A SQL disaster moves the meters and leaves a mark that survives reopen."""
+    import os
+    import random
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.autonomy import stamp_sql_disaster
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _parse_utc_iso, _utc_from_epoch
+    from hakoniwa.save import load_island, save_island
+    from hakoniwa.simdb import disaster_effects, disaster_visual
+    from hakoniwa.view import HakoniwaMapWidget
+
+    def _marked(state):
+        for i in range(state.size):
+            for j in range(state.size):
+                cell = state.cell(i, j)
+                if cell.mark:
+                    return i, j, cell
+        return None
+
+    def _paint(state, i, j, rgb) -> bool:
+        widget = HakoniwaMapWidget(state)
+        widget.resize(900, 700)
+        widget.repaint()
+        return _center_matches_rgb(widget, i, j, rgb)
+
+    app = QApplication.instance() or QApplication([])
+    blight = IslandState.new_game()
+    before_food = blight.food
+    before_funds = blight.funds
+    assert stamp_sql_disaster(blight, "blight") == "蟲害"
+    food_hit = sum(amount for stat, amount in disaster_effects("blight") if stat == "food")
+    assert food_hit != 0
+    assert blight.food == before_food + food_hit
+    assert blight.funds == before_funds
+    spot = _marked(blight)
+    assert spot is not None
+    visual = disaster_visual("blight")
+    rgb = (int(visual["mark_r"]), int(visual["mark_g"]), int(visual["mark_b"]))
+    assert spot[2].mark == visual["mark"]
+    assert spot[2].mark_color == rgb
+    assert spot[2].terrain != "sea"
+    assert _paint(blight, spot[0], spot[1], rgb)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "island.json"
+        save_island(blight, path)
+        loaded = load_island(path)
+    assert loaded is not None
+    assert loaded.cell(spot[0], spot[1]).mark == visual["mark"]
+    assert loaded.cell(spot[0], spot[1]).mark_color == rgb
+    assert loaded.food == blight.food
+    assert _paint(loaded, spot[0], spot[1], rgb)
+
+    unrest = IslandState.new_game()
+    people = unrest.population
+    assert stamp_sql_disaster(unrest, "unrest") == "騷動"
+    people_hit = sum(amount for stat, amount in disaster_effects("unrest") if stat == "people")
+    assert unrest.population == max(0, people + people_hit)
+    other = _marked(unrest)
+    assert other is not None
+    other_visual = disaster_visual("unrest")
+    other_rgb = (
+        int(other_visual["mark_r"]),
+        int(other_visual["mark_g"]),
+        int(other_visual["mark_b"]),
+    )
+    assert other[2].mark != spot[2].mark
+    assert other_rgb != rgb
+    assert _paint(unrest, other[0], other[1], other_rgb)
+
+    random.seed(0)
+    lived = IslandState.new_game()
+    lived.sim_seed = 11
+    lived.set_direction("econ_01", "saf_01")
+    origin = _parse_utc_iso(lived.last_settled_at)
+    assert origin is not None
+    lived.last_settled_at = _utc_from_epoch(origin - SETTLE_INTERVAL_SEC)
+    notes = lived.settle_due()
+    assert any("蟲害" in note for note in notes)
+    assert any(cell.mark == "blight" for row in lived.cells for cell in row)
+    app.processEvents()
+    print("sql disaster marks the map OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5364,6 +5480,7 @@ def main():
     test_policy_variety_map_colors()
     test_status_reel_rolls_each_hour()
     test_reopen_keeps_island_on_map()
+    test_sql_disaster_marks_map()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
