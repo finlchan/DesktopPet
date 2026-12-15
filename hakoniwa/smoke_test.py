@@ -6149,7 +6149,14 @@ def test_week_history_reconciles_with_reel():
     for line in state.history:
         if "銀行緩衝存款" in line:
             continue
-        for word in cash_words:
+        # 資金超上限捨棄 carries both the word 資金 and its own label;
+        # count it once, through the longer name only.
+        words = (
+            ("資金超上限捨棄",)
+            if "資金超上限捨棄" in line
+            else tuple(w for w in cash_words if w != "資金超上限捨棄")
+        )
+        for word in words:
             cash += posted(line, word)
     assert start_cash + cash == state.funds + state.bank_deposit
     print("a week of history adds up OK")
