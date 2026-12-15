@@ -2635,19 +2635,22 @@ class HakoniwaIslandDialog(QDialog):
         # Arm open-island odometer roll once the window is on screen.
         if self._pending_open_roll is not None and not self._open_roll_armed:
             self._open_roll_armed = True
-            frm, to = self._pending_open_roll
+            frm, _to = self._pending_open_roll
             self._pending_open_roll = None
             monster_bit = self._monster_status_suffix()
             self.stats.set_values(frm, animate=False, suffix=monster_bit)
-            # Persist *current* snapshot immediately so a same-turn re-open
-            # does not replay the roll even if the animation is still running.
-            save_status_seen(self._status_seen_path, to)
-            QTimer.singleShot(
-                40,
-                lambda: self.stats.set_values(
-                    to, animate=True, suffix=self._monster_status_suffix()
-                ),
-            )
+            # Roll to whatever the island is when the reel starts, not a
+            # snapshot taken before a later hour settled.
+            save_status_seen(self._status_seen_path, snapshot_from_state(self.state))
+
+            def _roll_open() -> None:
+                self.stats.set_values(
+                    snapshot_from_state(self.state),
+                    animate=True,
+                    suffix=self._monster_status_suffix(),
+                )
+
+            QTimer.singleShot(40, _roll_open)
             if hasattr(self, "hud"):
                 self.hud._layout_overlays()
 
@@ -2664,13 +2667,14 @@ class HakoniwaIslandDialog(QDialog):
         # Order locked: 狀態 | 資金[odo] | 糧食 | 人口 | 回合 | 格數 | 分數.
         monster_bit = self._monster_status_suffix()
         current = snapshot_from_state(s)
-        # While a pending open-roll is waiting for showEvent, park digits on the
-        # previous snapshot so the roll is visible; otherwise update live.
-        if self._pending_open_roll is not None:
+        # A visible window always rolls to the live hour. A hidden window
+        # keeps the old digits only until it is shown.
+        if self._pending_open_roll is not None and not self.isVisible():
             frm, _to = self._pending_open_roll
             self.stats.set_values(frm, animate=False, suffix=monster_bit)
         else:
-            # Mid-session: short reel when visible; snap while hidden (tests).
+            if self.isVisible():
+                self._pending_open_roll = None
             animate = self.isVisible()
             self.stats.set_values(current, animate=animate, suffix=monster_bit)
             if getattr(self, "_status_seen_ready", True):

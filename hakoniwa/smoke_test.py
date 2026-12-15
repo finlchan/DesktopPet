@@ -4832,6 +4832,103 @@ def _placed_sql_building(state, allowed):
     return None
 
 
+def _rolling_meters(stats) -> set:
+    rolling = set()
+    for key, odo in stats._odometers.items():
+        if any(reel._anim is not None for reel in odo._reels):
+            rolling.add(key)
+    return rolling
+
+
+def test_status_reel_rolls_each_hour():
+    """Two open-window hours roll 資金／糧食／人口, including the secondary half."""
+    import os
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_pet  # noqa: F401
+    from hakoniwa.autonomy import direction_deltas, scale_amount
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _parse_utc_iso, _utc_from_epoch
+    from hakoniwa.session import drop_session
+    from hakoniwa.simdb import constant_int, disaster_effects, disasters, effects
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    def _effect(pid: str, stat: str) -> int:
+        return sum(amount for name, amount in effects(pid) if name == stat)
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        dlg._pending_open_roll = None
+        dlg._status_seen_ready = True
+        assert dlg.state.set_direction("econ_10", "wel_05") == "ok"
+        pct = constant_int("secondary_percent", 50)
+        half_funds = scale_amount(_effect("wel_05", "funds"), pct)
+        half_food = scale_amount(_effect("wel_05", "food"), pct)
+        assert half_funds != 0 and half_food != 0
+        deltas = direction_deltas(dlg.state)
+        assert deltas["funds"] == _effect("econ_10", "funds") + half_funds
+        assert deltas["food"] == _effect("econ_10", "food") + half_food
+        seen = []
+        for _hour in range(2):
+            before = {
+                "funds": dlg.state.funds,
+                "food": dlg.state.food,
+                "population": dlg.state.population,
+            }
+            stamp = _parse_utc_iso(dlg.state.last_settled_at)
+            assert stamp is not None
+            dlg.state.last_settled_at = _utc_from_epoch(stamp - SETTLE_INTERVAL_SEC)
+            dlg.session.tick()
+            text = dlg.stats.text()
+            assert str(dlg.state.funds) in text
+            assert str(dlg.state.food) in text
+            assert str(dlg.state.population) in text
+            assert dlg.stats._odometers["funds"].value() == dlg.state.funds
+            assert dlg.stats._odometers["food"].value() == dlg.state.food
+            assert dlg.stats._odometers["population"].value() == dlg.state.population
+            rolling = _rolling_meters(dlg.stats)
+            assert "funds" in rolling and "food" in rolling
+            assert dlg.state.funds != before["funds"]
+            assert dlg.state.food != before["food"]
+            direction = next(line for line in reversed(dlg.state.log) if "方向：" in line)
+            assert "國庫備蓄" in direction and "超市補貼" in direction
+            fund_hit = 0
+            for row in disasters():
+                if str(row["label"]) not in direction:
+                    continue
+                for stat, amount in disaster_effects(str(row["id"])):
+                    if stat == "funds":
+                        fund_hit += int(amount)
+            # New island: no workplace yield yet. The reel's new 資金 is
+            # the old balance plus the SQL pair (secondary at half) plus upkeep
+            # plus whatever disaster the tables applied.
+            assert dlg.state.funds == (
+                before["funds"] + deltas["funds"] + dlg.state.secretary_upkeep() + fund_hit
+            )
+            seen.append((dlg.state.funds, dlg.state.food, dlg.state.population))
+        assert seen[0] != seen[1]
+        drop_session(dlg.session.save_path)
+    app.processEvents()
+    print("status reel rolls each hour OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5179,6 +5276,7 @@ def main():
     test_settle_visible_in_window()
     test_server_snapshot_is_the_only_hour()
     test_policy_variety_map_colors()
+    test_status_reel_rolls_each_hour()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
