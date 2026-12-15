@@ -8302,6 +8302,14 @@ class MiniProgramsSubMenu(PopupPanel):
     def open_hakoniwa(self):
         self._suppress_hide = True
         if self.hakoniwa_dialog is None:
+            # Chromium flags must be set before the first QWebEngineView
+            # (living margin ocean inside 箱庭島).
+            try:
+                from hakoniwa.ocean_web import apply_webgpu_chromium_flags
+
+                apply_webgpu_chromium_flags()
+            except Exception:
+                pass
             from hakoniwa import HakoniwaIslandDialog
 
             self.hakoniwa_dialog = HakoniwaIslandDialog(self.cfg, None)

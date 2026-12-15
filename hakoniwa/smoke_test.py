@@ -2879,6 +2879,46 @@ def test_tool_enabled_rules():
     assert "平地" in reason
 
 
+def test_ocean_web_skill_files():
+    """AI+Three.js ocean-water skill + WebGL fallback assets ship with the package."""
+    from hakoniwa.ocean_web import WEB_ROOT, OceanSkillServer, webengine_available
+
+    assert (WEB_ROOT / "index.html").is_file()
+    assert (WEB_ROOT / "webgl-ocean.html").is_file()
+    assert (WEB_ROOT / "vendor" / "three.module.js").is_file()
+    assert (WEB_ROOT / "scripts" / "ocean.tsl.js").is_file()
+    assert (WEB_ROOT / "scripts" / "planar-reflection.js").is_file()
+    # URL helpers must not require start() for path shape.
+    assert "webgl-ocean.html" in OceanSkillServer(port=8765).webgl_url()
+    print(
+        "ocean_web: skill + WebGL fallback OK; webengine_available=",
+        webengine_available(),
+    )
+
+
+def test_standalone_entry_imports():
+    """``python -m hakoniwa`` entry modules import cleanly."""
+    import hakoniwa.__main__  # noqa: F401
+    from hakoniwa import standalone
+
+    assert callable(standalone.main)
+    print("hakoniwa standalone entry OK")
+
+
+def test_ocean_gl_offscreen_fallback():
+    """Under Qt offscreen, live Gerstner is skipped; PNG/wash path stays."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    from hakoniwa.ocean_gl import ocean_gl_supported
+
+    assert ocean_gl_supported() is False
+    print("ocean_gl: offscreen fallback (no live GL) OK")
+
+
 def test_dialog_import_offscreen():
     """Instantiate dialog under offscreen Qt if available."""
     import os
@@ -2912,6 +2952,9 @@ def test_dialog_import_offscreen():
     assert dlg.guestbook_view.parent() is dlg.hud.guestbook_frame
     assert dlg.map.parent() is dlg.hud
     assert dlg.server_url.parent() is dlg.hud.settings_body
+    # Offscreen / no WebGPU frames yet: map keeps PNG/wash (no live blit).
+    # OceanWebWidget may exist when QtWebEngine is installed, but must not claim live.
+    assert dlg.map.live_ocean_background is False
     assert dlg.conn_status.parent() is dlg.hud.settings_body
     assert not dlg.hud.tools_drawer.isVisible()
     # Guestbook closed by default; open via 留言 icon.
@@ -4918,6 +4961,9 @@ def main():
     test_remote_url_normalize()
     test_tool_enabled_rules()
     test_odometer_status_seen_skip()
+    test_ocean_web_skill_files()
+    test_standalone_entry_imports()
+    test_ocean_gl_offscreen_fallback()
     test_dialog_import_offscreen()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
