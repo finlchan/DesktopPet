@@ -1990,6 +1990,18 @@ def _dp():
     return dp
 
 
+def _cell_disaster_line(cell) -> str:
+    """方格資訊 line for a SQL disaster scar. Empty when the cell is unmarked."""
+    mark = str(getattr(cell, "mark", "") or "")
+    if not mark:
+        return ""
+    from .simdb import disaster_visual
+
+    visual = disaster_visual(mark)
+    name = str(visual["label"]) if visual is not None else mark
+    return f"\n災害：{name}"
+
+
 class HakoniwaIslandDialog(QDialog):
     """Playable 箱庭島 v1 (optional NAS sync + local JSON fallback).
 
@@ -2923,7 +2935,7 @@ class HakoniwaIslandDialog(QDialog):
             tree_line = f"\n林木：{trees} 本"
         extra = ("\n" + " · ".join(hints)) if hints else ""
         self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{mline}{extra}"
+            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{mline}{_cell_disaster_line(c)}{extra}"
         )
 
     def _on_cell_clicked(self, i: int, j: int) -> None:
@@ -3378,5 +3390,7 @@ class TourismIslandDialog(QDialog):
         terrain_key, building_key = self.state.tourist_appearance(i, j)
         t = TERRAIN[terrain_key]["label"]
         b = BUILDINGS[building_key]["label"] if building_key else "（無）"
-        self.sel_label.setText(f"格子 ({i},{j})\n地形：{t}\n建築：{b}\n（觀光唯讀）")
+        self.sel_label.setText(
+            f"格子 ({i},{j})\n地形：{t}\n建築：{b}{_cell_disaster_line(self.state.cell(i, j))}\n（觀光唯讀）"
+        )
         self.map.select(i, j)

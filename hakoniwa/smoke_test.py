@@ -5131,6 +5131,92 @@ def test_sql_disaster_marks_map():
     print("sql disaster marks the map OK")
 
 
+def test_disaster_mark_names_the_cell():
+    """方格資訊 names the scar, and a reopened island still names it."""
+    import os
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.autonomy import stamp_sql_disaster
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.session import drop_session
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    def _open(cfg):
+        dlg = HakoniwaIslandDialog(cfg, None)
+        dlg.show()
+        app.processEvents()
+        dlg.hud.set_tile_info_visible(True)
+        assert dlg.sel_label.isVisible()
+        return dlg
+
+    def _marked(state):
+        for i in range(state.size):
+            for j in range(state.size):
+                if state.cell(i, j).mark:
+                    return i, j
+        return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        cfg = _Cfg(cfg_path)
+        first = _open(cfg)
+        assert stamp_sql_disaster(first.state, "blight") == "蟲害"
+        spot = _marked(first.state)
+        assert spot is not None
+        plain = None
+        for i in range(first.state.size):
+            for j in range(first.state.size):
+                if (i, j) != spot and first.state.is_land(i, j):
+                    plain = (i, j)
+                    break
+            if plain is not None:
+                break
+        assert plain is not None
+        first._on_cell_clicked(*plain)
+        assert "災害" not in first.sel_label.text()
+        first._on_cell_clicked(*spot)
+        assert "災害：蟲害" in first.sel_label.text()
+        first.session._save()
+        drop_session(first.session.save_path)
+        first.close()
+
+        again = _open(cfg)
+        assert again.state.cell(*spot).mark == "blight"
+        again._on_cell_clicked(*spot)
+        assert "災害：蟲害" in again.sel_label.text()
+        drop_session(again.session.save_path)
+        again.close()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        other = _open(_Cfg(cfg_path))
+        assert stamp_sql_disaster(other.state, "unrest") == "騷動"
+        where = _marked(other.state)
+        assert where is not None
+        other._on_cell_clicked(*where)
+        assert "災害：騷動" in other.sel_label.text()
+        assert "蟲害" not in other.sel_label.text()
+        drop_session(other.session.save_path)
+        other.close()
+    app.processEvents()
+    print("disaster mark names the cell OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5481,6 +5567,7 @@ def main():
     test_status_reel_rolls_each_hour()
     test_reopen_keeps_island_on_map()
     test_sql_disaster_marks_map()
+    test_disaster_mark_names_the_cell()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
