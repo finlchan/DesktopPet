@@ -232,6 +232,28 @@ def building_upkeep(building_id: str) -> int:
     return int(row["upkeep_per_turn"]) if row is not None else 0
 
 
+def building_build_cost(building_id: str, land_count: int = 0) -> int:
+    """Funds the idle sim pays to place one building (0 when it is free).
+
+    The price also grows with the island: a big island's works cost more, so
+    the late game keeps spending instead of piling up at the liquid cap.
+    """
+    if not building_id:
+        return 0
+    row = connect().execute(
+        "SELECT build_cost FROM buildings WHERE id = ?",
+        (building_id,),
+    ).fetchone()
+    if row is None:
+        return 0
+    base = int(row["build_cost"])
+    if base <= 0:
+        return 0
+    per_land = constant_int("building_cost_land_bp", 0)
+    extra = max(0, int(land_count) - BASELINE_LAND)
+    return base + (base * per_land * extra) // 10000
+
+
 def disaster_severity(disaster_id: str, land_count: int) -> int:
     """Percent multiplier for a disaster's effects on an island of this size.
 

@@ -4751,7 +4751,8 @@ def _assert_settle_window(dlg) -> None:
     log = dlg.log_view.toPlainText()
     assert "方向：" in log
     assert "自由港市" in log and "全面海防" in log
-    assert any(name in log for name in ("強風", "蟲害", "小潮汛", "騷動", "地震謠言"))
+    # Disasters are now events, not every hour, so two settled hours need not
+    # contain one. The dedicated disaster tests cover the strike path.
     alerts = dlg.hud.alert_marquee.alerts()
     assert any("【結算】" in line and "方向" in line for line in alerts)
     assert dlg.state.codex
@@ -5198,18 +5199,30 @@ def test_sql_disaster_marks_map():
     origin = _parse_utc_iso(lived.last_settled_at)
     assert origin is not None
     lived.last_settled_at = _utc_from_epoch(origin - SETTLE_INTERVAL_SEC)
-    notes = lived.settle_due()
-    direction = next(note for note in notes if note.startswith("方向"))
-    # Whichever SQL disaster that hour rolled, the hour must leave its mark.
-    marks = [
-        cell.mark
-        for row in lived.cells
-        for cell in row
-        if cell.mark
-    ]
-    assert marks, direction
-    visual = disaster_visual(marks[0])
-    assert str(visual["label"]) in direction
+    # Disasters are events now, so settle hours until one lands; every strike
+    # must leave a mark that matches its own label.
+    direction = ""
+    strikes = 0
+    previous_marks = set()
+    for hour in range(1, 200):
+        notes = lived.settle_due(origin + (hour - 1) * SETTLE_INTERVAL_SEC)
+        direction = next(note for note in notes if note.startswith("方向"))
+        current = {
+            (i, j, cell.mark)
+            for i, row in enumerate(lived.cells)
+            for j, cell in enumerate(row)
+            if cell.mark
+        }
+        fresh = current - previous_marks
+        if fresh:
+            strikes += 1
+            mark = fresh.pop()[2]
+            visual = disaster_visual(mark)
+            assert str(visual["label"]) in direction, (direction, mark)
+            if strikes >= 2:
+                break
+        previous_marks = current
+    assert strikes >= 2, strikes
     app.processEvents()
     print("sql disaster marks the map OK")
 
@@ -5456,8 +5469,8 @@ def test_policy_park_survives_monster():
     print("policy park survives a monster OK")
 
 
-def test_history_keeps_hour_two_strike():
-    """通知 → 歷史記錄框 still shows the hour-2 disaster after hour 9."""
+def test_history_keeps_an_early_strike():
+    """通知 → 歷史記錄框 still shows an early disaster line, many hours later."""
     import os
     import random
     import tempfile
@@ -5467,8 +5480,13 @@ def test_history_keeps_hour_two_strike():
     from PySide6.QtWidgets import QApplication
 
     from hakoniwa.dialog import HakoniwaIslandDialog
-    from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+    from hakoniwa.model import (
+        SETTLE_INTERVAL_SEC,
+        _parse_utc_iso,
+        _utc_from_epoch,
+    )
     from hakoniwa.session import drop_session
+    from hakoniwa.simdb import disasters
 
     class _Cfg:
         def __init__(self, path: Path) -> None:
@@ -5480,11 +5498,15 @@ def test_history_keeps_hour_two_strike():
         def set(self, *_args, **_kwargs):
             return None
 
-    def _hour2(text: str) -> str:
+    labels = [str(row["label"]) for row in disasters()]
+
+    def _strike_line(text: str) -> str:
         found = [
-            line for line in text.splitlines() if line.startswith("回合 2→3：方向：")
+            line
+            for line in text.splitlines()
+            if "方向：" in line and any(label in line for label in labels)
         ]
-        assert len(found) == 1
+        assert found, "no disaster line in the history"
         return found[0]
 
     app = QApplication.instance() or QApplication([])
@@ -5499,25 +5521,37 @@ def test_history_keeps_hour_two_strike():
         assert dlg.state.set_direction("cul_01", "wel_04") == "ok"
         origin = 1_700_000_000
         dlg.state.last_settled_at = _utc_from_epoch(origin)
-        dlg.state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
-        assert dlg.state.turn >= 10
+        # Disasters are events now: settle until one lands, then far past it.
+        first_strike = ""
+        for _hour in range(1, 200):
+            stamp = _parse_utc_iso(dlg.state.last_settled_at)
+            assert stamp is not None
+            notes = dlg.state.settle_due(stamp + SETTLE_INTERVAL_SEC)
+            strike = [
+                note
+                for note in notes
+                if note.startswith("方向") and any(l in note for l in labels)
+            ]
+            if strike:
+                first_strike = strike[0]
+                break
+        assert first_strike, "no disaster in 200 hours"
+        first_mark = first_strike.split("；")[-1]
+        # Push many more quiet hours so the short log drops that line.
+        stamp = _parse_utc_iso(dlg.state.last_settled_at)
+        assert stamp is not None
+        dlg.state.settle_due(stamp + 12 * SETTLE_INTERVAL_SEC)
         dlg.state.last_settled_at = _utc_from_epoch(int(time.time()))
         dlg.hud.set_log_visible(True)
         dlg._refresh_ui()
         assert dlg.hud._log_visible
         assert not dlg.log_view.isHidden()
         text = dlg.log_view.toPlainText()
-        hour2 = _hour2(text)
-        # The hour-2 direction line is one of the SQL disaster names.
-        from hakoniwa.simdb import disasters
-
-        labels = [str(row["label"]) for row in disasters()]
-        assert any(label in hour2 for label in labels), hour2
-        assert "回合 2→3：秘書維護" in text
-        assert "回合 2→3：勞動" not in text
-        assert any(line.startswith("回合 9→10：方向：") for line in text.splitlines())
-        assert "受創仍在" in text
+        kept_line = _strike_line(text)
+        assert first_mark in kept_line, (first_mark, kept_line)
+        assert "秘書維護" in text
         dlg.session._save()
+        stamp_saved = dlg.state.last_settled_at
         drop_session(dlg.session.save_path)
         dlg.close()
 
@@ -5526,18 +5560,17 @@ def test_history_keeps_hour_two_strike():
         app.processEvents()
         again.hud.set_log_visible(True)
         again._refresh_ui()
-        kept = _hour2(again.log_view.toPlainText())
-        assert kept == hour2
-        assert "受創仍在" in again.log_view.toPlainText()
+        assert again.state.last_settled_at == stamp_saved
+        assert first_mark in _strike_line(again.log_view.toPlainText())
         again.hud.set_log_visible(False)
         assert again.log_view.isHidden()
         again.hud.set_log_visible(True)
         assert not again.log_view.isHidden()
-        assert _hour2(again.log_view.toPlainText()) == hour2
+        assert first_mark in _strike_line(again.log_view.toPlainText())
         drop_session(again.session.save_path)
         again.close()
     app.processEvents()
-    print("history keeps the hour-2 strike OK")
+    print("history keeps an early strike OK")
 
 
 def test_different_disaster_marks_stay():
@@ -5549,7 +5582,12 @@ def test_different_disaster_marks_stay():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
-    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.model import (
+        SETTLE_INTERVAL_SEC,
+        IslandState,
+        _parse_utc_iso,
+        _utc_from_epoch,
+    )
     from hakoniwa.save import load_island, save_island
     from hakoniwa.simdb import disaster_visual
     from hakoniwa.view import HakoniwaMapWidget
@@ -5561,7 +5599,20 @@ def test_different_disaster_marks_stay():
     assert state.set_direction("cul_01", "wel_04") == "ok"
     origin = 1_700_000_000
     state.last_settled_at = _utc_from_epoch(origin)
-    state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
+    # Disasters are events now, so settle until two different ones have marked
+    # the island; the point of the test is that the marks stay distinct.
+    stamp = origin
+    for _hour in range(1, 200):
+        state.settle_due(stamp + SETTLE_INTERVAL_SEC)
+        stamp = _parse_utc_iso(state.last_settled_at) or stamp
+        marks = {
+            cell.mark
+            for row in state.cells
+            for cell in row
+            if cell.mark
+        }
+        if len(marks) >= 2:
+            break
 
     def _scars(island):
         found = {}
@@ -5762,6 +5813,10 @@ def test_blight_cannot_drive_food_negative():
     app = QApplication.instance() or QApplication([])
     con = connect()
     con.execute("UPDATE disasters SET chance_bp = 0")
+    # This hour is guaranteed to bring the chosen disaster: the base
+    # hourly chance is low by design, so the fixture raises it explicitly.
+    con.execute("UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_bp'")
+    con.execute("UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_cap_bp'")
     con.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
     con.execute("DELETE FROM disaster_mods")
     try:
@@ -5831,6 +5886,10 @@ def test_direction_line_matches_reel():
     app = QApplication.instance() or QApplication([])
     con = connect()
     con.execute("UPDATE disasters SET chance_bp = 0")
+    # This hour is guaranteed to bring the chosen disaster: the base
+    # hourly chance is low by design, so the fixture raises it explicitly.
+    con.execute("UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_bp'")
+    con.execute("UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_cap_bp'")
     con.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
     con.execute("DELETE FROM disaster_mods")
     try:
@@ -5928,6 +5987,10 @@ def test_history_explains_food_drop():
     app = QApplication.instance() or QApplication([])
     con = connect()
     con.execute("UPDATE disasters SET chance_bp = 0")
+    # This hour is guaranteed to bring the chosen disaster: the base
+    # hourly chance is low by design, so the fixture raises it explicitly.
+    con.execute("UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_bp'")
+    con.execute("UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_cap_bp'")
     con.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
     con.execute("DELETE FROM disaster_mods")
     try:
@@ -6686,6 +6749,91 @@ def test_disasters_grow_with_the_island():
     print("disasters grow with the island OK")
 
 
+def test_disasters_are_events_not_every_hour():
+    """A quiet hour is normal; strikes are occasional and get likelier as the
+    island grows, all from SQL constants."""
+    import random
+
+    from hakoniwa.autonomy import _disaster_strike_chance_bp
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.simdb import constant_int, disasters
+
+    labels = [str(row["label"]) for row in disasters()]
+    base = constant_int("disaster_chance_bp", 0)
+    cap = constant_int("disaster_chance_cap_bp", 10000)
+    assert 0 < base < 3000, base
+    assert cap <= 5000, cap
+
+    # The hourly chance is the starting value at seven cells and rises.
+    small = IslandState.new_game()
+    assert small.land_count() == 7
+    assert _disaster_strike_chance_bp(small) == base
+    # A fully built-up island reaches the cap, which is still well under 100%.
+    big = IslandState.new_game()
+    for row in big.cells:
+        for cell in row:
+            cell.terrain = "grass"
+    assert _disaster_strike_chance_bp(big) == cap
+    assert cap > base
+
+    # Over a week most hours are quiet, and strikes still happen.
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 11
+    assert state.set_direction("econ_01", "saf_01") == "ok"
+    state.last_settled_at = _utc_from_epoch(1_700_000_000)
+    strikes = 0
+    hours = 168
+    for hour in range(1, hours + 1):
+        notes = state.settle_due(1_700_000_000 + hour * SETTLE_INTERVAL_SEC)
+        line = next(note for note in notes if note.startswith("方向"))
+        if any(label in line for label in labels):
+            strikes += 1
+    assert strikes > 0, "no strike in a week"
+    # An event, not the default state: well under half the hours.
+    assert strikes < hours // 2, strikes
+    print("disasters are events, not every hour OK")
+
+
+def test_building_costs_keep_the_late_game_spending():
+    """Policy builds cost funds, scaled by island size, so 資金 keeps moving."""
+    import random
+
+    from hakoniwa.model import (
+        FUNDS_SOFT_CAP,
+        SETTLE_INTERVAL_SEC,
+        IslandState,
+        _utc_from_epoch,
+    )
+    from hakoniwa.simdb import building_build_cost
+
+    # A build costs more on a bigger island, from one SQL constant.
+    small = building_build_cost("park", 7)
+    big = building_build_cost("park", 60)
+    assert 0 < small < big, (small, big)
+    # Free buildings stay free.
+    assert building_build_cost("village", 60) == 0
+    assert building_build_cost("", 60) == 0
+
+    # Over a week the funds digits are not stuck at the cap for most hours.
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 11
+    assert state.set_direction("cul_01", "wel_04") == "ok"
+    state.last_settled_at = _utc_from_epoch(1_700_000_000)
+    frozen = 0
+    previous = None
+    for hour in range(1, 169):
+        state.settle_due(1_700_000_000 + hour * SETTLE_INTERVAL_SEC)
+        if previous is not None and state.funds == previous:
+            frozen += 1
+        previous = state.funds
+    # Before build costs this pair sat still for ~108 of 168 hours.
+    assert frozen < 96, frozen
+    assert state.funds <= FUNDS_SOFT_CAP + 100, state.funds
+    print("building costs keep the late game spending OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -7039,7 +7187,7 @@ def main():
     test_disaster_mark_names_the_cell()
     test_policy_park_survives_later_disasters()
     test_policy_park_survives_monster()
-    test_history_keeps_hour_two_strike()
+    test_history_keeps_an_early_strike()
     test_different_disaster_marks_stay()
     test_monster_covers_scar_until_she_leaves()
     test_blight_cannot_drive_food_negative()
@@ -7059,6 +7207,8 @@ def main():
     test_late_buildings_do_something()
     test_all_policies_survive_a_long_run()
     test_disasters_grow_with_the_island()
+    test_disasters_are_events_not_every_hour()
+    test_building_costs_keep_the_late_game_spending()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

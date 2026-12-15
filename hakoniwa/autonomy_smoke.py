@@ -507,6 +507,14 @@ def _test_autonomous_turn() -> None:
         assert both["food"] == int(primary_food) + int(secondary_food) + int(axis_food) + int(pair_food)
 
         live.execute("UPDATE disasters SET chance_bp = 0")
+        # This hour is guaranteed to bring the chosen disaster: the base hourly
+        # chance is low by design, so the fixture raises it explicitly.
+        live.execute(
+            "UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_bp'"
+        )
+        live.execute(
+            "UPDATE sim_constants SET value = '10000' WHERE key = 'disaster_chance_cap_bp'"
+        )
         live.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
         live.execute("DELETE FROM disaster_mods")
         hit = IslandState.new_game()

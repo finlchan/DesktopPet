@@ -12,6 +12,7 @@ import random
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .simdb import (
+    BASELINE_LAND,
     axis_bonus,
     building_axis_effects,
     constant_int,
@@ -182,7 +183,11 @@ def _cross_axis_bonus(state, target_axis: str, kind: str) -> int:
     return total
 
 
-def _eligible_rules(state, axes: Set[str], require_space: bool = True) -> List:
+def _eligible_rules(
+    state, axes: Set[str], require_space: bool = True, affordable: bool = True
+) -> List:
+    from .simdb import building_build_cost
+
     found = []
     for rule in spawn_rules():
         if str(rule["axis_id"]) not in axes:
@@ -202,6 +207,10 @@ def _eligible_rules(state, axes: Set[str], require_space: bool = True) -> List:
         if requires and state.building_count(requires) <= 0:
             continue
         if int(rule["weight"]) <= 0:
+            continue
+        if affordable and building_build_cost(kind, state.land_count()) > int(state.funds):
+            # Too expensive this hour. Skip it so a cheaper building can go
+            # up instead of the hour being wasted.
             continue
         if require_space and _first_cell(state, kind) is None:
             continue
@@ -334,7 +343,16 @@ def _try_spawn(state) -> Tuple[str, str]:
     cell = _first_cell(state, kind)
     if cell is None:
         return "", reclaimed
+    # Building costs funds. This is the late game's real sink: it scales with
+    # what is being built, so a grown island keeps spending instead of piling
+    # up at the liquid-funds cap. Too expensive this hour → it waits.
+    from .simdb import building_build_cost
+
+    cost = building_build_cost(kind, state.land_count())
+    if cost > int(state.funds):
+        return "", reclaimed
     i, j = cell
+    state.funds = int(state.funds) - cost
     placed = state.cell(i, j)
     placed.building = kind
     placed.policy_spawn = True
@@ -342,7 +360,12 @@ def _try_spawn(state) -> Tuple[str, str]:
     state.remember_building(kind)
     from .model import BUILDINGS
 
-    return str(BUILDINGS.get(kind, {}).get("label") or kind), reclaimed
+    label = str(BUILDINGS.get(kind, {}).get("label") or kind)
+    if cost:
+        # Keep the sign before the number so the funds lines parse like the
+        # rest of the history ("資金 -270").
+        label += f"（資金 -{cost}）"
+    return label, reclaimed
 
 
 def _adjusted_chance(state, row, axes: Set[str]) -> int:
@@ -455,16 +478,37 @@ def stamp_sql_disaster(state, disaster_id: str) -> str:
     return label
 
 
+def _disaster_strike_chance_bp(state) -> int:
+    """Chance (in basis points) that this hour brings a disaster.
+
+    One number from SQL: a low base at the starting size, rising with land so
+    a bigger island has more to lose, capped so it never becomes constant.
+    """
+    base = constant_int("disaster_chance_bp", 0)
+    per_land = constant_int("disaster_chance_land_bp", 0)
+    cap = constant_int("disaster_chance_cap_bp", 10000)
+    extra = max(0, int(state.land_count()) - BASELINE_LAND)
+    return min(cap, base + per_land * extra)
+
+
 def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
-    """Apply one SQL disaster. Return its label and the food delta."""
+    """Maybe apply one SQL disaster. Return its label and the food delta.
+
+    Whether a disaster happens is one SQL chance that grows with the island;
+    the disaster tables only decide *which* one. A quiet hour is the normal
+    case at the start, and a strike stays an event even on a large island.
+    """
     axes = _selected_axes(state)
     rows = list(disasters())
     weights = [_adjusted_chance(state, row, axes) for row in rows]
-    total_weight = sum(weights)
-    if total_weight <= 0:
+    strike = sum(weights)
+    if strike <= 0:
         return "", 0
     rng = turn_rng(int(state.sim_seed), int(state.turn), "disaster")
-    roll = rng.randrange(total_weight)
+    chance_bp = _disaster_strike_chance_bp(state)
+    if chance_bp <= 0 or rng.randrange(10000) >= chance_bp:
+        return "", 0
+    roll = rng.randrange(strike)
     acc = 0
     chosen = rows[-1]
     for row, weight in zip(rows, weights):

@@ -64,7 +64,10 @@ CREATE TABLE buildings (
   food_per_turn INTEGER NOT NULL DEFAULT 0,
   score INTEGER NOT NULL DEFAULT 0,
   -- 每回合的維持費（資金）。晚期設施每回合吃掉一部分收入。
-  upkeep_per_turn INTEGER NOT NULL DEFAULT 0
+  upkeep_per_turn INTEGER NOT NULL DEFAULT 0,
+  -- 方針自動蓋這座時要付的工程費。這是後期真正的資金出口：
+  -- 越晚期的設施越貴，資金不會一直停在流動上限。
+  build_cost INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE spawn_rules (
@@ -607,6 +610,55 @@ UPDATE buildings SET upkeep_per_turn = 4 WHERE id = 'nursery';
 UPDATE buildings SET upkeep_per_turn = 3 WHERE id = 'bell_tower';
 UPDATE buildings SET upkeep_per_turn = 2 WHERE id = 'tide_gate';
 
+-- 方針自動建設的工程費（規模越大越貴）。早期便宜，後期是主要支出。
+UPDATE buildings SET build_cost = 22 WHERE id = 'farm';
+UPDATE buildings SET build_cost = 66 WHERE id = 'factory';
+UPDATE buildings SET build_cost = 176 WHERE id = 'quarry';
+UPDATE buildings SET build_cost = 88 WHERE id = 'aquafarm';
+UPDATE buildings SET build_cost = 121 WHERE id = 'power_plant';
+UPDATE buildings SET build_cost = 451 WHERE id = 'harbor';
+UPDATE buildings SET build_cost = 297 WHERE id = 'shipyard';
+UPDATE buildings SET build_cost = 132 WHERE id = 'breakwater';
+UPDATE buildings SET build_cost = 286 WHERE id = 'bank';
+UPDATE buildings SET build_cost = 176 WHERE id = 'supermarket';
+UPDATE buildings SET build_cost = 148 WHERE id = 'park';
+UPDATE buildings SET build_cost = 451 WHERE id = 'shrine';
+UPDATE buildings SET build_cost = 341 WHERE id = 'hotel';
+UPDATE buildings SET build_cost = 616 WHERE id = 'casino';
+UPDATE buildings SET build_cost = 836 WHERE id = 'airport';
+UPDATE buildings SET build_cost = 1265 WHERE id = 'amusement_park';
+UPDATE buildings SET build_cost = 561 WHERE id = 'defense';
+UPDATE buildings SET build_cost = 649 WHERE id = 'missile_base';
+UPDATE buildings SET build_cost = 1760 WHERE id = 'undersea_base';
+UPDATE buildings SET build_cost = 11 WHERE id = 'decoy';
+UPDATE buildings SET build_cost = 396 WHERE id = 'university';
+UPDATE buildings SET build_cost = 539 WHERE id = 'research_lab';
+UPDATE buildings SET build_cost = 1128 WHERE id = 'rocket_base';
+UPDATE buildings SET build_cost = 1650 WHERE id = 'monument';
+-- 晚期設施：工程費隨層級上升，成為後期最大的資金出口。
+UPDATE buildings SET build_cost = 990 WHERE id = 'botanical_garden';
+UPDATE buildings SET build_cost = 1100 WHERE id = 'market';
+UPDATE buildings SET build_cost = 1320 WHERE id = 'seawall';
+UPDATE buildings SET build_cost = 1430 WHERE id = 'barracks';
+UPDATE buildings SET build_cost = 1760 WHERE id = 'observatory';
+UPDATE buildings SET build_cost = 1980 WHERE id = 'grand_temple';
+UPDATE buildings SET build_cost = 2310 WHERE id = 'academy';
+UPDATE buildings SET build_cost = 2420 WHERE id = 'dockyard';
+UPDATE buildings SET build_cost = 1540 WHERE id = 'zoo';
+UPDATE buildings SET build_cost = 2200 WHERE id = 'opera_house';
+UPDATE buildings SET build_cost = 2090 WHERE id = 'radio_tower';
+UPDATE buildings SET build_cost = 1870 WHERE id = 'customs_house';
+UPDATE buildings SET build_cost = 2145 WHERE id = 'arsenal';
+UPDATE buildings SET build_cost = 1650 WHERE id = 'floodgate';
+UPDATE buildings SET build_cost = 2860 WHERE id = 'industrial_park';
+UPDATE buildings SET build_cost = 1650 WHERE id = 'watchtower';
+UPDATE buildings SET build_cost = 1815 WHERE id = 'pilgrim_hall';
+UPDATE buildings SET build_cost = 1210 WHERE id = 'clinic';
+UPDATE buildings SET build_cost = 1045 WHERE id = 'bathhouse';
+UPDATE buildings SET build_cost = 2530 WHERE id = 'nursery';
+UPDATE buildings SET build_cost = 2365 WHERE id = 'bell_tower';
+UPDATE buildings SET build_cost = 1925 WHERE id = 'tide_gate';
+
 INSERT INTO spawn_rules (
   id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
   requires_building, max_count
@@ -889,6 +941,14 @@ INSERT INTO sim_constants (key, value) VALUES
   ('land_reclaim_funds', '120'),
   -- 填海時保留的淺灘格數下限：海岸線不會被吃掉。
   ('keep_shallow_min', '6'),
+  -- 工程費隨島變大而增加：每多一格陸地，工程費 +building_cost_land_bp（萬分比）。
+  -- 這是後期真正的資金出口，規模越大花得越多。
+  ('building_cost_land_bp', '200'),
+  -- 災害頻率：每小時抽一次的機率（萬分比）。開局低（安靜的一小時是常態），
+  -- 每多一格陸地加一點，上限保證不會變成每小時都有。
+  ('disaster_chance_bp', '900'),
+  ('disaster_chance_land_bp', '45'),
+  ('disaster_chance_cap_bp', '4000'),
   -- 基本稅收：每格陸地每回合的資金。沒有工場的組合也撐得住維護費。
   ('funds_per_land', '6'),
   -- 人口成長只在這一回合有糧食盈餘時發生，成長量上限＝盈餘。
