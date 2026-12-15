@@ -58,9 +58,14 @@ from PySide6.QtWidgets import (
 
 from .alert_marquee import AlertMarquee
 from .build_tree import (
-    codex_tree_categories,
+    build_tree_categories,
+    cost_for_kind,
     display_label,
+    effect_lines,
+    placement_blurb,
+    settlement_keys_for_tree,
     unlock_met,
+    unlock_prereq,
 )
 from .hud_icons import HakoniwaIconBar
 from .list_row_fill import HakoniwaListRowFillItem
@@ -117,6 +122,10 @@ from .model import (
     ACHIEVEMENT_INCOME_EACH,
     ACHIEVEMENTS,
     HARD_LOCKED_BUILDINGS,
+    POLICY_GROUPS,
+    POLICY_LEAD_TURNS,
+    POLICY_SPECS,
+    POLICY_SWAP_COST,
     RESEARCH_DRONE,
     RESEARCH_GREENHOUSE,
     RESEARCH_LURE,
@@ -125,6 +134,9 @@ from .model import (
     SECRETARY_INTERVIEW_COST,
     SECRETARY_SWITCH_COST,
     SECRETARY_TEN_COST,
+    TOWN_TO_CITY_POP,
+    VILLAGE_TO_TOWN_POP,
+    policy_effect_text,
     MOUNTAIN_FAMILY,
     MOUNTAIN_ONLY_BUILDINGS,
     PLACEABLE_BUILDINGS,
@@ -768,7 +780,7 @@ class HakoniwaMapHud(QWidget):
         detail_lay = QVBoxLayout(detail)
         detail_lay.setContentsMargins(8, 4, 4, 4)
         detail_lay.setSpacing(4)
-        self.build_detail_title = QLabel("建築圖鑑")
+        self.build_detail_title = QLabel("選擇建築／指令")
         self.build_detail_title.setObjectName("hakoniwaBuildDetailTitle")
         self.build_detail_title.setWordWrap(True)
         detail_lay.addWidget(self.build_detail_title)
@@ -794,9 +806,6 @@ class HakoniwaMapHud(QWidget):
         self.build_place_btn = QPushButton("放置")
         self.build_place_btn.setObjectName("hakoniwaBuildPlace")
         self.build_place_btn.setEnabled(False)
-        # Codex drawer does not place buildings. The button stays for older
-        # call sites and is kept out of the encyclopedia.
-        self.build_place_btn.hide()
         detail_lay.addWidget(self.build_place_btn)
         browse_row.addWidget(detail, stretch=3)
         drawer_outer.addLayout(browse_row, stretch=1)
@@ -886,30 +895,18 @@ class HakoniwaMapHud(QWidget):
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
         policy_col.addWidget(self._policy_header)
-        self._direction_notice = ""
         self._policy_group_labels: List[QLabel] = []
         self._policy_buttons: Dict[str, QPushButton] = {}
-        from .simdb import axes as sim_axes
-        from .simdb import policies as sim_policies
-
-        grouped: Dict[str, List] = {}
-        axis_labels: List[Tuple[str, str]] = []
-        for axis in sim_axes():
-            grouped[str(axis["id"])] = []
-            axis_labels.append((str(axis["id"]), str(axis["label"])))
-        for row in sim_policies():
-            grouped.setdefault(str(row["axis_id"]), []).append(row)
-        for index, (axis_id, axis_label) in enumerate(axis_labels, start=1):
-            group = QLabel(f"{index}　{axis_label}")
+        for title, ids in POLICY_GROUPS:
+            group = QLabel(title)
             group.setObjectName("hakoniwaProfileSectionTitle")
             group.setAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )
             self._policy_group_labels.append(group)
             policy_col.addWidget(group)
-            for row in grouped.get(axis_id, []):
-                pid = str(row["id"])
-                choice = QPushButton(str(row["label"]))
+            for pid in ids:
+                choice = QPushButton(POLICY_SPECS[pid]["label"])
                 choice.setObjectName("hakoniwaIslandProfileTab")
                 choice.setProperty("policyChoice", "true")
                 choice.setCheckable(True)
@@ -917,7 +914,7 @@ class HakoniwaMapHud(QWidget):
                     QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
                 )
                 choice.clicked.connect(
-                    lambda _checked=False, policy=pid: self._choose_direction(policy)
+                    lambda _checked=False, policy=pid: self._choose_policy(policy)
                 )
                 self._policy_buttons[pid] = choice
                 policy_col.addWidget(choice)
@@ -1129,43 +1126,32 @@ class HakoniwaMapHud(QWidget):
         self.show_island_profile_page(self._profile_page)
 
     def _sync_policy_panel(self, state: IslandState) -> None:
-        from .simdb import effect_summary, exclusion_reason, policy_row
-
-        primary = policy_row(state.direction_primary)
-        secondary = policy_row(state.direction_secondary)
-        primary_label = str(primary["label"]) if primary else "未選"
-        secondary_label = str(secondary["label"]) if secondary else "未選"
-        lines = [
-            "發展方向（每回合只套用主方針與副方針）",
-            f"主方針：{primary_label}　副方針：{secondary_label}",
-            "再點已選的可取消；取消主方針時，副方針升上。互斥組合不能同時選。",
-        ]
-        if self._direction_notice:
-            lines.append(self._direction_notice)
-        from .autonomy import cross_axis_summary
-
-        lines.extend(cross_axis_summary(state))
-        self._policy_header.setText("\n".join(lines))
+        used = state.policy_slots_used()
+        slots = state.policy_slot_count()
+        self._policy_header.setText(
+            f"方針欄位 {used}／{slots}　"
+            f"更換費用 {POLICY_SWAP_COST} 資金，緩衝 {POLICY_LEAD_TURNS} 回合\n"
+            f"人口未滿{VILLAGE_TO_TOWN_POP}為1欄，"
+            f"滿{VILLAGE_TO_TOWN_POP}為3欄，滿{TOWN_TO_CITY_POP}為4欄"
+        )
+        full = used >= slots
         for pid, btn in self._policy_buttons.items():
-            row = policy_row(pid)
-            label = str(row["label"]) if row else pid
-            if pid == state.direction_primary:
-                label += "　主"
-            elif pid == state.direction_secondary:
-                label += "　副"
-            summary = effect_summary(pid)
-            btn.setText(f"{label}\n{summary}" if summary else label)
-            blocked = ""
-            if (
-                state.direction_primary
-                and pid not in (state.direction_primary, state.direction_secondary)
-            ):
-                blocked = exclusion_reason(state.direction_primary, pid)
+            turns = state.policy_turns(pid)
+            label = str(POLICY_SPECS[pid]["label"])
+            locked = not state.policy_unlocked(pid)
+            if turns is None and locked:
+                title = f"{label}　未解鎖"
+            elif turns is None:
+                title = label
+            elif turns > 0:
+                title = f"{label}　實施中　剩餘 {turns} 回合"
+            else:
+                title = f"{label}　生效中"
+            btn.setText(f"{title}\n{policy_effect_text(pid)}")
             btn.blockSignals(True)
-            btn.setChecked(pid in (state.direction_primary, state.direction_secondary))
-            btn.setEnabled(not blocked)
+            btn.setChecked(turns is not None)
+            btn.setEnabled(turns is not None or (not full and not locked))
             btn.blockSignals(False)
-            btn.setToolTip(blocked or summary)
 
     def policy_page_text(self) -> str:
         lines = [self._policy_header.text()]
@@ -1485,10 +1471,9 @@ class HakoniwaMapHud(QWidget):
         self._sec_notice = "已忽略。"
         self._after_secretary(state)
 
-    def _choose_direction(self, key: str) -> None:
+    def _choose_policy(self, key: str) -> None:
         state = self.map.state
-        result = state.cycle_direction(key)
-        self._direction_notice = "" if result == "ok" else result
+        state.toggle_policy(key)
         refresh = getattr(self, "_refresh_profile", None)
         if refresh is not None:
             refresh()
@@ -1993,47 +1978,6 @@ def _dp():
     return dp
 
 
-def _cell_struck_line(cell) -> str:
-    """方格資訊 line when an old map disaster hit a building that stayed."""
-    struck = str(getattr(cell, "struck", "") or "")
-    if not struck or not getattr(cell, "building", None):
-        return ""
-    return f"\n{struck}襲擊，建築仍在"
-
-
-def _cell_level_line(cell) -> str:
-    """方格資訊 line for a facility level raised by 自動升級."""
-    level = int(getattr(cell, "level", 0) or 0)
-    if not level or not getattr(cell, "building", None):
-        return ""
-    return f"\n設施等級：Lv{level}"
-
-
-def _cell_axis_line(cell) -> str:
-    """方格資訊 line naming the axis whose policy grew this building."""
-    axis = str(getattr(cell, "spawn_axis", "") or "")
-    if not axis or not getattr(cell, "building", None):
-        return ""
-    from .simdb import axes
-
-    for row in axes():
-        if str(row["id"]) == axis:
-            return f"\n方針：{row['label']}（自動長出）"
-    return ""
-
-
-def _cell_disaster_line(cell) -> str:
-    """方格資訊 line for a SQL disaster scar. Empty when the cell is unmarked."""
-    mark = str(getattr(cell, "mark", "") or "")
-    if not mark:
-        return ""
-    from .simdb import disaster_visual
-
-    visual = disaster_visual(mark)
-    name = str(visual["label"]) if visual is not None else mark
-    return f"\n災害：{name}"
-
-
 class HakoniwaIslandDialog(QDialog):
     """Playable 箱庭島 v1 (optional NAS sync + local JSON fallback).
 
@@ -2069,23 +2013,19 @@ class HakoniwaIslandDialog(QDialog):
         # Optional user PNGs: Data/hakoniwa/user/ (beside save) then assets/user/.
         configure_user_art(self._save_path.parent.parent)
         ATLAS.invalidate_user_cache()
-        from .session import island_session
-
-        # Probe a saved server before the local clock plays an hour.
-        server_url = ""
-        api_key = ""
-        if self.cfg is not None:
-            server_url = str(self.cfg.get("hakoniwa", "server_url") or "")
-            api_key = str(self.cfg.get("hakoniwa", "api_key") or "")
-        self.session = island_session(self._save_path, server_url, api_key)
-        self.state = self.session.state
-        self._settle_timer = self.session.timer
+        loaded = load_island(self._save_path)
+        self.state = loaded if loaded is not None else IslandState.new_game()
         self.selected = None
-        # Open-island odometer roll is armed after the offline catch-up,
-        # so the reel targets the settled turn rather than the stale save.
+        # Open-island odometer roll: only when persisted turn snapshot advanced.
         self._pending_open_roll: Optional[Tuple[Dict[str, int], Dict[str, int]]] = None
         self._open_roll_armed = False
-        self._status_seen_ready = False
+        seen = load_status_seen(self._status_seen_path)
+        current = snapshot_from_state(self.state)
+        if seen is not None and int(seen.get("turn", -1)) != int(current["turn"]):
+            self._pending_open_roll = (seen, current)
+        else:
+            # Same turn (or first visit): show current; do not replay the roll.
+            save_status_seen(self._status_seen_path, current)
 
         root = dp.install_ornate_calc_frame(self)
         root.setSpacing(4)
@@ -2096,7 +2036,7 @@ class HakoniwaIslandDialog(QDialog):
         self.map = HakoniwaMapWidget(self.state)
         self.map.cell_clicked.connect(self._on_cell_clicked)
         self.hud = HakoniwaMapHud(self.map)
-        self.hud._persist_profile = self._persist_profile
+        self.hud._persist_profile = self._cache_local
         self.hud._refresh_profile = self._refresh_ui
         self.stats = self.hud.stats
         self.sel_label = self.hud.sel_label
@@ -2203,18 +2143,9 @@ class HakoniwaIslandDialog(QDialog):
             self._set_offline("本機模式（JSON 存檔）")
         self._refresh_ui()
         self.hud._layout_overlays()
-        self.session.changed.connect(self._on_session_changed)
-        # Notes from the catch-up that ran before this window existed.
-        self._announce_settle(self.session.consume_notes())
-        self._arm_open_roll()
-        self._server_poll = QTimer(self)
-        self._server_poll.setInterval(self.session.timer.interval())
-        self._server_poll.timeout.connect(self._settle_tick)
-        if self._online and not self._server_poll.isActive():
-            self._server_poll.start()
 
     def _install_shortcuts(self) -> None:
-        """Optional keyboard shortcuts for local play (tools / view).
+        """Optional keyboard shortcuts for local play (tools / turn / view).
 
         Ignored while typing in guestbook / server URL fields.
         """
@@ -2225,7 +2156,9 @@ class HakoniwaIslandDialog(QDialog):
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
             sc.activated.connect(lambda k=key: self._shortcut_tool(k))
 
-        # Turns are not a keypress. The hourly settle loop advances the sim.
+        sc_turn = QShortcut(QKeySequence(Qt.Key.Key_T), self)
+        sc_turn.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_turn.activated.connect(self._shortcut_next_turn)
 
         sc_save = QShortcut(QKeySequence(Qt.Key.Key_S), self)
         sc_save.setContext(Qt.ShortcutContext.WindowShortcut)
@@ -2261,6 +2194,11 @@ class HakoniwaIslandDialog(QDialog):
         if btn is None or not btn.isEnabled():
             return
         self._do_action(kind)
+
+    def _shortcut_next_turn(self) -> None:
+        if self._typing_in_field():
+            return
+        self._next_turn()
 
     def _shortcut_save(self) -> None:
         if self._typing_in_field():
@@ -2301,15 +2239,24 @@ class HakoniwaIslandDialog(QDialog):
         self._category_names: List[str] = []
         self._key_to_category: Dict[str, str] = {}
 
-        self.state.scan_codex()
-        seen = set(self.state.codex)
         cat_index = 0
-        for cat_name, keys in codex_tree_categories():
+        for cat_name, keys in build_tree_categories():
             child_specs: List[Tuple[str, str, str, str]] = []
             for key in keys:
-                label = display_label(key)
-                mark = "已見" if key in seen else "未見"
-                child_specs.append((key, f"{label}　{mark}", "", mark))
+                if key in settlement_keys_for_tree():
+                    label = display_label(key)
+                    digit = ""
+                    cost = None
+                elif key in self._tool_spec_by_key:
+                    name, cost, digit = self._tool_spec_by_key[key]
+                    label = display_label(key, name)
+                else:
+                    continue
+                if cost is None:
+                    detail = f"⌨{digit}" if digit else ""
+                else:
+                    detail = str(cost)
+                child_specs.append((key, label, digit, detail))
             if not child_specs:
                 continue
             cat_index += 1
@@ -2367,8 +2314,13 @@ class HakoniwaIslandDialog(QDialog):
         self._select_build_child(key)
 
     def _on_build_child_activate(self, key: str) -> None:
-        """Codex rows open the entry. They do not place a building."""
         self._select_build_child(key)
+        met, _ = unlock_met(self.state, key)
+        if not met:
+            return
+        btn = self.tool_buttons.get(key)
+        if btn is not None and btn.isEnabled():
+            self._do_action(key)
 
     def _on_build_place_clicked(self) -> None:
         key = self.hud._build_tree_key
@@ -2382,22 +2334,22 @@ class HakoniwaIslandDialog(QDialog):
             self._do_action(key)
 
     def _refresh_build_tree_locks(self) -> None:
-        """Mark codex rows 已見／未見. The drawer does not lock a build button."""
-        self.state.scan_codex()
-        seen = set(self.state.codex)
+        """Hard-lock child rows whose island unlock prerequisites are unmet."""
+        lock = " 🔒"
         for key, node in getattr(self, "_tree_items", {}).items():
-            base = display_label(key)
-            mark = "已見" if key in seen else "未見"
-            title = f"{base}　{mark}"
+            met, reason = unlock_met(self.state, key)
+            base = self._child_base_labels.get(key, display_label(key))
+            title = base if met else base + lock
             node.title = title
-            node.detail = mark
-            node.locked = False
-            self._child_base_labels[key] = base
-            self._child_details[key] = mark
+            node.locked = not met
             cat = self._key_to_category.get(key)
             panel = self._category_panels.get(cat) if cat else None
             if panel is not None:
-                panel.set_node_locked(key, False, title)
+                panel.set_node_locked(key, not met, title)
+                tip = base if met else (
+                    f"{base}\n鎖定：{reason}" if reason else f"{base}\n鎖定"
+                )
+                panel.setToolTip(tip if key == (self.hud._build_tree_key or "") else panel.toolTip())
 
     def _refresh_build_detail(self) -> None:
         key = self.hud._build_tree_key
@@ -2407,50 +2359,67 @@ class HakoniwaIslandDialog(QDialog):
         place_lab = self.hud.build_detail_place
         effects_lab = self.hud.build_detail_effects
         place_btn = self.hud.build_place_btn
-        place_btn.hide()
-        place_btn.setEnabled(False)
         if not key:
-            title.setText("建築圖鑑")
-            self.state.scan_codex()
-            seen_names = [display_label(kind) for kind in self.state.codex]
-            cost_lab.setText("記錄島上出現過的建築。")
-            if seen_names:
-                status_lab.setText("已見：" + "、".join(seen_names))
-            else:
-                status_lab.setText("已見會留下。未見要等方針自動建設，或等村子自己長出來。")
-            place_lab.setText("平常遊玩不用在這裡點建造。")
+            title.setText("選擇建築／指令")
+            cost_lab.setText("")
+            status_lab.setText("")
+            place_lab.setText("")
             effects_lab.setText("")
+            place_btn.setEnabled(False)
+            place_btn.setText("放置")
             return
 
-        from .build_tree import placement_blurb, unlock_met
-        from .simdb import building_blurb
-
-        self.state.scan_codex()
-        label = display_label(key)
-        seen = key in set(self.state.codex)
-        title.setText(label)
-        cost_lab.setText(
-            "分類：" + str(getattr(self, "_key_to_category", {}).get(key, ""))
+        tool_name = (
+            self._tool_spec_by_key[key][0] if key in self._tool_spec_by_key else None
         )
-        status_lab.setText("已見" if seen else "未見")
-        if seen:
-            place_lab.setText("這座已經在島上出現過。")
+        tool_cost = (
+            self._tool_spec_by_key[key][1] if key in self._tool_spec_by_key else None
+        )
+        label = display_label(key, tool_name)
+        title.setText(label)
+
+        shown_cost = cost_for_kind(self.state, key, tool_cost)
+        if shown_cost is None:
+            cost_lab.setText("費用: 免費／依指令")
+        elif shown_cost == 0 and (
+            key in settlement_keys_for_tree()
+            or self.state.placement_hard_locked(key)
+        ):
+            cost_lab.setText("費用: 0（非點選建造）")
         else:
-            # Say where it would come from, so 未見 rows are not a dead end.
-            met, reason = unlock_met(self.state, key)
-            if reason:
-                place_lab.setText(reason)
-            else:
-                where = placement_blurb(key)
-                place_lab.setText(
-                    f"尚未在本島出現（{where}）。"
-                    if where and where != "—"
-                    else "尚未在本島出現。"
+            cost_lab.setText(f"資金: {shown_cost}")
+
+        met, lock_reason = unlock_met(self.state, key)
+        prereq = unlock_prereq(key)
+        if self.state.placement_hard_locked(key):
+            status_lab.setText(f"狀態: 鎖定 🔒\n前提: {lock_reason}")
+        elif key in settlement_keys_for_tree():
+            status_lab.setText("狀態: 瀏覽用（人口演進）\n前提: 不可點選建造")
+        elif met:
+            prereq_txt = "無" if prereq is None else display_label(prereq[0].split("|")[0])
+            if prereq and "|" in prereq[0]:
+                prereq_txt = " 或 ".join(
+                    display_label(p) for p in prereq[0].split("|")
                 )
-        blurb = building_blurb(key)
-        if not seen:
-            blurb = "出現之後，這裡會寫它做什麼。" + (f"（{blurb}）" if blurb else "")
-        effects_lab.setText(blurb)
+            status_lab.setText(f"已解鎖\n前提: {prereq_txt}")
+        else:
+            status_lab.setText(f"未解鎖 🔒\n前提: {lock_reason}")
+
+        place_lab.setText(f"配置條件: {placement_blurb(key)}")
+        lines = effect_lines(key)
+        effects_lab.setText("\n".join(f"· {ln}" for ln in lines) if lines else "")
+
+        # Action label: 放置 for buildings, otherwise keep tool verb.
+        if key in PLACEABLE_BUILDINGS or self.state.achievement_unlocks(key):
+            place_btn.setText("放置")
+        elif key in settlement_keys_for_tree() or key in HARD_LOCKED_BUILDINGS:
+            place_btn.setText("不可建造")
+        else:
+            place_btn.setText("執行")
+
+        btn = self.tool_buttons.get(key)
+        can_run = bool(met and btn is not None and btn.isEnabled())
+        place_btn.setEnabled(can_run)
 
     def _clear_selection(self) -> None:
         self.selected = None
@@ -2482,29 +2451,10 @@ class HakoniwaIslandDialog(QDialog):
         self.remote = None
         self._online = False
         self.conn_status.setText(reason)
-        if getattr(self, "session", None) is not None:
-            self.session.use_offline()
-        poll = getattr(self, "_server_poll", None)
-        if poll is not None:
-            poll.stop()
 
     def _apply_island(self, state: IslandState) -> None:
-        self.session.adopt(state)
-        self.state = self.session.state
+        self.state = state
         self.map.set_state(self.state)
-
-    def _on_session_changed(self) -> None:
-        """The clock settled while this window was open or closed."""
-        self.state = self.session.state
-        if getattr(self, "map", None) is not None and self.map.state is not self.state:
-            self.map.set_state(self.state)
-        elif getattr(self, "map", None) is not None:
-            self.map.update()
-        notes = self.session.consume_notes()
-        if getattr(self, "hud", None) is None:
-            return
-        self._refresh_ui()
-        self._announce_settle(notes)
 
     def _cache_local(self) -> None:
         """Always keep a local JSON mirror so disconnect falls back cleanly."""
@@ -2512,71 +2462,6 @@ class HakoniwaIslandDialog(QDialog):
             save_island(self.state, self._save_path)
         except OSError:
             pass
-
-    def _persist_profile(self) -> None:
-        """Save the direction locally, and onto the live server when connected."""
-        self._cache_local()
-        if not (self._online and self.remote is not None):
-            return
-        try:
-            out = self.remote.set_direction(
-                self.state.direction_primary,
-                self.state.direction_secondary,
-            )
-        except HakoniwaRemoteError as e:
-            self._drop_to_local_on_error(e)
-            return
-        if not out.ok:
-            return
-        self._apply_island(out.island)
-        self._cache_local()
-        self._refresh_ui()
-
-    def _announce_settle(self, notes: List[str]) -> None:
-        """Show the hour on the existing 警報 marquee. No new panel, no modal."""
-        settles: List[str] = []
-        alarms: List[str] = []
-        for note in notes:
-            text = str(note).strip()
-            if not text:
-                continue
-            if text.startswith("警報："):
-                alarms.append("【警報】" + text[len("警報：") :])
-            elif text.startswith("方向") or "方向：" in text:
-                settles.append(f"【結算】{text}")
-        if not settles and not alarms:
-            return
-        # Catch-up can cover many hours. Show the latest settles, not the oldest.
-        self.hud.set_alerts(settles[-3:] + alarms)
-
-    def _settle_local(self) -> None:
-        """Step the shared clock. It keeps running after this window hides."""
-        self.session.resume()
-        self.session.tick()
-
-    def _settle_tick(self) -> None:
-        """Notice an hourly settle. Online reads the server; offline runs it."""
-        if self._online and self.remote is not None:
-            try:
-                island = self.remote.get_island()
-            except HakoniwaRemoteError as e:
-                self._drop_to_local_on_error(e)
-                self._settle_local()
-                return
-            advanced = (
-                int(island.turn) != int(self.state.turn)
-                or str(island.last_settled_at) != str(self.state.last_settled_at)
-            )
-            if not advanced:
-                return
-            previous = list(self.state.log)
-            self._apply_island(island)
-            self._cache_local()
-            self._refresh_ui()
-            fresh = [line for line in island.log if line not in previous]
-            self._announce_settle(fresh)
-            return
-        self._settle_local()
 
     def _connect_server(self, silent_ok: bool = False) -> None:
         url = self.server_url.text().strip()
@@ -2595,22 +2480,9 @@ class HakoniwaIslandDialog(QDialog):
             return
         self.remote = client
         self._online = True
-        mode = self.session.use_server_snapshot(island)
-        if mode == "local-ahead":
-            try:
-                pushed = self.remote.put_island(self.session.state)
-            except HakoniwaRemoteError as e:
-                self._drop_to_local_on_error(e)
-                return
-            self.session.use_server_snapshot(pushed)
-        self.state = self.session.state
-        if getattr(self, "map", None) is not None:
-            self.map.set_state(self.state)
-        poll = getattr(self, "_server_poll", None)
-        if poll is not None and not poll.isActive():
-            poll.start()
+        self._apply_island(island)
         self._cache_local()
-        self.conn_status.setText(f"已連線：{client.base_url}（伺服器每小時結算）")
+        self.conn_status.setText(f"已連線：{client.base_url}")
         if not silent_ok:
             QMessageBox.information(self, "箱庭島", f"已同步島狀態\n{client.base_url}")
         self._refresh_ui()
@@ -2673,47 +2545,24 @@ class HakoniwaIslandDialog(QDialog):
         self.guest_text.clear()
         self._refresh_ui()
 
-    def _arm_open_roll(self) -> None:
-        """Point the open reel at the island after any catch-up settle."""
-        seen = load_status_seen(self._status_seen_path)
-        current = snapshot_from_state(self.state)
-        if seen is not None and int(seen.get("turn", -1)) != int(current["turn"]):
-            self._pending_open_roll = (seen, current)
-            self._open_roll_armed = False
-        else:
-            self._pending_open_roll = None
-            save_status_seen(self._status_seen_path, current)
-        self._status_seen_ready = True
-
-    def hideEvent(self, event) -> None:  # noqa: N802
-        """Closing the window does not stop the hourly clock."""
-        super().hideEvent(event)
-        if not self._online and getattr(self, "session", None) is not None:
-            self.session.resume()
-
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
-        if getattr(self, "map", None) is not None:
-            self.map.update()
         # Arm open-island odometer roll once the window is on screen.
         if self._pending_open_roll is not None and not self._open_roll_armed:
             self._open_roll_armed = True
-            frm, _to = self._pending_open_roll
+            frm, to = self._pending_open_roll
             self._pending_open_roll = None
             monster_bit = self._monster_status_suffix()
             self.stats.set_values(frm, animate=False, suffix=monster_bit)
-            # Roll to whatever the island is when the reel starts, not a
-            # snapshot taken before a later hour settled.
-            save_status_seen(self._status_seen_path, snapshot_from_state(self.state))
-
-            def _roll_open() -> None:
-                self.stats.set_values(
-                    snapshot_from_state(self.state),
-                    animate=True,
-                    suffix=self._monster_status_suffix(),
-                )
-
-            QTimer.singleShot(40, _roll_open)
+            # Persist *current* snapshot immediately so a same-turn re-open
+            # does not replay the roll even if the animation is still running.
+            save_status_seen(self._status_seen_path, to)
+            QTimer.singleShot(
+                40,
+                lambda: self.stats.set_values(
+                    to, animate=True, suffix=self._monster_status_suffix()
+                ),
+            )
             if hasattr(self, "hud"):
                 self.hud._layout_overlays()
 
@@ -2730,19 +2579,17 @@ class HakoniwaIslandDialog(QDialog):
         # Order locked: 狀態 | 資金[odo] | 糧食 | 人口 | 回合 | 格數 | 分數.
         monster_bit = self._monster_status_suffix()
         current = snapshot_from_state(s)
-        # A visible window always rolls to the live hour. A hidden window
-        # keeps the old digits only until it is shown.
-        if self._pending_open_roll is not None and not self.isVisible():
+        # While a pending open-roll is waiting for showEvent, park digits on the
+        # previous snapshot so the roll is visible; otherwise update live.
+        if self._pending_open_roll is not None:
             frm, _to = self._pending_open_roll
             self.stats.set_values(frm, animate=False, suffix=monster_bit)
         else:
-            if self.isVisible():
-                self._pending_open_roll = None
+            # Mid-session: short reel when visible; snap while hidden (tests).
             animate = self.isVisible()
             self.stats.set_values(current, animate=animate, suffix=monster_bit)
-            if getattr(self, "_status_seen_ready", True):
-                save_status_seen(self._status_seen_path, current)
-        self.log_view.setPlainText(s.history_panel_text())
+            save_status_seen(self._status_seen_path, current)
+        self.log_view.setPlainText("\n".join(s.log[-30:]))
         bar = self.log_view.verticalScrollBar()
         bar.setValue(bar.maximum())
         self.map.update()
@@ -2986,16 +2833,13 @@ class HakoniwaIslandDialog(QDialog):
             tree_line = f"\n林木：{trees} 本"
         extra = ("\n" + " · ".join(hints)) if hints else ""
         self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{_cell_level_line(c)}{mline}{_cell_axis_line(c)}{_cell_disaster_line(c)}{_cell_struck_line(c)}{extra}"
+            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{mline}{extra}"
         )
 
     def _on_cell_clicked(self, i: int, j: int) -> None:
         self.selected = (i, j)
         self._refresh_selection_label()
         self._refresh_toolbar()
-        # The tile grows with the text, so a monster and a scar both fit.
-        if hasattr(self, "hud"):
-            self.hud._layout_overlays()
 
     def _require_selection(self):
         if self.selected is None:
@@ -3018,7 +2862,7 @@ class HakoniwaIslandDialog(QDialog):
             QMessageBox.information(
                 self,
                 "箱庭島",
-                f"{label}不可直接建設（方針長期執行時才會自己出現）",
+                f"{label}不可直接建設（溫泉山旁的平地才會自然出現）",
             )
             return
 
@@ -3123,6 +2967,24 @@ class HakoniwaIslandDialog(QDialog):
             QMessageBox.information(self, "箱庭島", msg)
         self._refresh_ui()
 
+    def _next_turn(self) -> None:
+        if self._online and self.remote is not None:
+            try:
+                out = self.remote.next_turn()
+                self._apply_island(out.island)
+                self._cache_local()
+                self._refresh_ui()
+                QMessageBox.information(
+                    self, "回合結果", "\n".join(out.notes or ["（無）"])
+                )
+                return
+            except HakoniwaRemoteError as e:
+                self._drop_to_local_on_error(e)
+
+        notes = self.state.next_turn()
+        self._refresh_ui()
+        QMessageBox.information(self, "回合結果", "\n".join(notes))
+
     def _save(self) -> None:
         path = save_island(self.state, self._save_path)
         if self._online and self.remote is not None:
@@ -3157,12 +3019,9 @@ class HakoniwaIslandDialog(QDialog):
                 return
             except HakoniwaRemoteError as e:
                 self._drop_to_local_on_error(e)
-        fresh = IslandState.new_game()
-        self.session.adopt(fresh)
-        self.state = self.session.state
+        self.state = IslandState.new_game()
         self.map.set_state(self.state)
         self.selected = None
-        self._cache_local()
         self._refresh_ui()
 
     def _tourism_catalog(self) -> List[Dict[str, Any]]:
@@ -3444,11 +3303,5 @@ class TourismIslandDialog(QDialog):
         terrain_key, building_key = self.state.tourist_appearance(i, j)
         t = TERRAIN[terrain_key]["label"]
         b = BUILDINGS[building_key]["label"] if building_key else "（無）"
-        cell = self.state.cell(i, j)
-        monster = self.state.monster_at(i, j)
-        mline = f"\n怪獸：{monster.label()}" if monster is not None else ""
-        self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}\n建築：{b}{_cell_level_line(cell)}{mline}{_cell_axis_line(cell)}{_cell_disaster_line(cell)}\n（觀光唯讀）"
-        )
+        self.sel_label.setText(f"格子 ({i},{j})\n地形：{t}\n建築：{b}\n（觀光唯讀）")
         self.map.select(i, j)
-        self.hud._layout_overlays()

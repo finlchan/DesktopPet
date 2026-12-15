@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from hakoniwa.demos import island_summary, make_demo_coral, make_demo_pine
-from hakoniwa.model import IslandState, _parse_utc_iso
+from hakoniwa.model import IslandState
 
 
 HOME_ID = "home"
@@ -116,53 +116,12 @@ class IslandStore:
         with self._lock:
             return self._state
 
-    def _incoming_is_older(self, state: IslandState) -> bool:
-        """A save from before the last hourly settle must not rewind the sim."""
-        if int(state.turn) < int(self._state.turn):
-            return True
-        incoming = _parse_utc_iso(state.last_settled_at)
-        live = _parse_utc_iso(self._state.last_settled_at)
-        if incoming is not None and live is not None and incoming < live:
-            return True
-        return False
-
     def replace(self, state: IslandState) -> dict:
         with self._lock:
             state.island_id = HOME_ID
-            if self._incoming_is_older(state):
-                # Keep the settled island. Still take the player's direction.
-                self._state.direction_primary = state.direction_primary
-                self._state.direction_secondary = state.direction_secondary
-                if str(state.name or "").strip():
-                    self._state.name = state.name
-                if str(state.player_name or "").strip():
-                    self._state.player_name = state.player_name
-                self._persist_home_unlocked()
-                return self._state.to_dict()
             self._state = state
             self._persist_home_unlocked()
             return self._state.to_dict()
-
-    def set_direction(self, primary: str, secondary: str) -> tuple[str, dict]:
-        """Apply the two policies on the live island, without touching the clock."""
-        with self._lock:
-            msg = self._state.set_direction(primary, secondary)
-            if msg == "ok":
-                self._persist_home_unlocked()
-            return msg, self._state.to_dict()
-
-    def settle_due(self, now: Optional[float] = None) -> tuple[list[str], dict]:
-        """One sim turn per elapsed hour. Persists only when the clock moves."""
-        with self._lock:
-            before = self._state.last_settled_at
-            notes = self._state.settle_due(now)
-            if notes or self._state.last_settled_at != before:
-                self._persist_home_unlocked()
-            return notes, self._state.to_dict()
-
-    def seconds_until_settle(self, now: Optional[float] = None) -> int:
-        with self._lock:
-            return self._state.seconds_until_settle(now)
 
     def reset(self) -> dict:
         with self._lock:

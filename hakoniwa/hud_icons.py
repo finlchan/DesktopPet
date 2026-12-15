@@ -47,7 +47,7 @@ ICON_ANIM_MS = 720
 ICON_KEYS = ("notify", "build", "info", "guestbook", "settings")
 ICON_TIPS = {
     "notify": "通知：歷史記錄框／警報／方格資訊",
-    "build": "建築圖鑑",
+    "build": "建築／工具",
     "info": "本島基本資料",
     "guestbook": "訪客留言板",
     "settings": "設定",

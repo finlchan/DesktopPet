@@ -32,10 +32,6 @@ try:
     from .model import HARD_LOCKED_BUILDINGS  # type: ignore
 except ImportError:  # pragma: no cover
     HARD_LOCKED_BUILDINGS = frozenset()  # type: ignore
-try:
-    from .model import SPAWN_ONLY_BUILDINGS  # type: ignore
-except ImportError:  # pragma: no cover
-    SPAWN_ONLY_BUILDINGS = frozenset()  # type: ignore
 
 # Action keys hard-locked until a facility exists (already in game rules).
 ACTION_UNLOCK_PREREQS: Dict[str, Tuple[str, str]] = {
@@ -177,34 +173,6 @@ _BASE_CATEGORIES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         "教育",
         ("university", "research_lab", "rocket_base", "rocket_launch"),
     ),
-    (
-        # 後期建築：只由方針在長期執行中長出來，不進建造抽屜。
-        "晚期",
-        (
-            "botanical_garden",
-            "market",
-            "seawall",
-            "barracks",
-            "observatory",
-            "grand_temple",
-            "academy",
-            "dockyard",
-            "zoo",
-            "customs_house",
-            "floodgate",
-            "arsenal",
-            "radio_tower",
-            "opera_house",
-            "industrial_park",
-            "watchtower",
-            "pilgrim_hall",
-            "clinic",
-            "bathhouse",
-            "nursery",
-            "bell_tower",
-            "tide_gate",
-        ),
-    ),
 )
 
 
@@ -221,42 +189,6 @@ def settlement_keys_for_tree() -> Tuple[str, ...]:
             # Present as building meta but not placeable.
             keys.append(k)
     return tuple(keys)
-
-
-# Commands stay on hidden shortcut buttons. The drawer itself is a codex.
-_CODEX_COMMANDS = frozenset(
-    {
-        "landfill",
-        "level",
-        "raise",
-        "excavate",
-        "afforest",
-        "harvest",
-        "remove",
-        "attract",
-        "export",
-        "deposit",
-        "withdraw",
-        "buy_food",
-        "missile",
-        "wait",
-        "rocket_launch",
-    }
-)
-
-
-def codex_tree_categories() -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
-    """Building encyclopedia rows: seen / not seen, no manual commands."""
-    cats: List[Tuple[str, Tuple[str, ...]]] = []
-    for name, keys in build_tree_categories():
-        kept = tuple(
-            key
-            for key in keys
-            if key and key in BUILDINGS and key not in _CODEX_COMMANDS
-        )
-        if kept:
-            cats.append((name, kept))
-    return tuple(cats)
 
 
 def build_tree_categories() -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
@@ -289,34 +221,6 @@ def unlock_prereq(kind: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def spawn_origin_text(kind: str) -> str:
-    """Plain-language origin for a building that only spawn_rules grows.
-
-    Built from the SQL rows so the 圖鑑 never invents conditions.
-    """
-    from .simdb import spawn_rules
-
-    rows = [row for row in spawn_rules() if str(row["building_id"]) == kind]
-    if not rows:
-        return ""
-    row = min(rows, key=lambda r: int(r["min_turn"]))
-    needs: List[str] = []
-    requires = str(row["requires_building"] or "")
-    if requires:
-        needs.append(f"先有{BUILDINGS.get(requires, {}).get('label', requires)}")
-    if int(row["min_turn"]) > 1:
-        needs.append(f"回合 {int(row['min_turn'])}")
-    if int(row["min_pop"]) > 0:
-        needs.append(f"人口 {int(row['min_pop'])}")
-    if int(row["min_funds"]) > 0:
-        needs.append(f"資金 {int(row['min_funds'])}")
-    if int(row["min_land"]) > 0:
-        needs.append(f"陸地 {int(row['min_land'])} 格")
-    if not needs:
-        return "長期執行方針時才會自然出現（不可點選建造）"
-    return "長期執行方針、且 " + "、".join(needs) + " 之後才會自然出現（不可點選建造）"
-
-
 def unlock_met(state: IslandState, kind: str) -> Tuple[bool, str]:
     """Whether island unlock prerequisites for ``kind`` are satisfied.
 
@@ -331,8 +235,6 @@ def unlock_met(state: IslandState, kind: str) -> Tuple[bool, str]:
     # Non-placeable settlements: always "browse only", never activatable.
     if kind in settlement_keys_for_tree():
         return False, "住居由人口演進生成（不可點選建造）"
-    if kind in SPAWN_ONLY_BUILDINGS:
-        return False, spawn_origin_text(kind)
     prereq = unlock_prereq(kind)
     if prereq is None:
         return True, ""
@@ -355,8 +257,6 @@ def placement_blurb(kind: str) -> str:
         return "臨海平地"
     if kind in PLACEABLE_BUILDINGS:
         return "平地"
-    if kind in SPAWN_ONLY_BUILDINGS:
-        return "平地（後期自然出現）"
     if kind in settlement_keys_for_tree():
         return "平地（演進生成）"
     return "—"

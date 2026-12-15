@@ -195,14 +195,7 @@ class HakoniwaRemote:
         return self._action("/api/v1/island/rocket-launch", {})
 
     def next_turn(self) -> ActionOutcome:
-        """Manual one-turn call. Desktop Pet play does not use this."""
         return self._action("/api/v1/island/turn", {})
-
-    def set_direction(self, primary: str, secondary: str) -> ActionOutcome:
-        return self._action(
-            "/api/v1/island/direction",
-            {"primary": primary or "", "secondary": secondary or ""},
-        )
 
     def list_comments(self) -> List[GuestbookEntry]:
         data = self._request("GET", "/api/v1/island/comments")
