@@ -4795,6 +4795,43 @@ def test_server_snapshot_is_the_only_hour():
     print("server is the only settler OK")
 
 
+def test_policy_variety_map_colors():
+    """Three policy pairs paint three different building colors."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.autonomy_smoke import variety_islands
+    from hakoniwa.view import HakoniwaMapWidget
+
+    app = QApplication.instance() or QApplication([])
+    runs = variety_islands()
+    kinds = []
+    for item in runs:
+        placed = _placed_sql_building(item["state"], item["allowed"])
+        assert placed is not None
+        i, j, kind = placed
+        kinds.append(kind)
+        widget = HakoniwaMapWidget(item["state"])
+        widget.resize(900, 700)
+        widget.repaint()
+        app.processEvents()
+        assert _center_matches_building(widget, i, j, kind)
+    assert len(set(kinds)) == len(runs)
+    app.processEvents()
+    print("policy variety on the map OK")
+
+
+def _placed_sql_building(state, allowed):
+    for i in range(state.size):
+        for j in range(state.size):
+            kind = state.cell(i, j).building
+            if kind in allowed:
+                return i, j, kind
+    return None
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5141,6 +5178,7 @@ def main():
     test_dialog_import_offscreen()
     test_settle_visible_in_window()
     test_server_snapshot_is_the_only_hour()
+    test_policy_variety_map_colors()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

@@ -176,23 +176,36 @@ def _try_spawn(state) -> str:
     return str(BUILDINGS.get(kind, {}).get("label") or kind)
 
 
+def _adjusted_chance(row, axes: Set[str]) -> int:
+    """Base chance plus every SQL mod for an axis the island is following."""
+    chance = int(row["chance_bp"])
+    for axis, delta in disaster_mods(str(row["id"])):
+        if axis in axes:
+            chance += int(delta)
+    return max(0, chance)
+
+
 def _try_disaster(state, total: Dict[str, int]) -> str:
-    """Maybe apply one disaster onto ``total``. Return its label, or ''."""
+    """Apply one SQL disaster, weighted by the selected axes. Return its label."""
     axes = _selected_axes(state)
+    rows = list(disasters())
+    weights = [_adjusted_chance(row, axes) for row in rows]
+    total_weight = sum(weights)
+    if total_weight <= 0:
+        return ""
     rng = turn_rng(int(state.sim_seed), int(state.turn), "disaster")
-    for row in disasters():
-        chance = int(row["chance_bp"])
-        for axis, delta in disaster_mods(str(row["id"])):
-            if axis in axes:
-                chance += int(delta)
-        chance = max(0, min(10000, chance))
-        if rng.randrange(10000) >= chance:
-            continue
-        for stat, amount in disaster_effects(str(row["id"])):
-            if stat in total:
-                total[stat] += int(amount)
-        return str(row["label"])
-    return ""
+    roll = rng.randrange(total_weight)
+    acc = 0
+    chosen = rows[-1]
+    for row, weight in zip(rows, weights):
+        acc += weight
+        if roll < acc:
+            chosen = row
+            break
+    for stat, amount in disaster_effects(str(chosen["id"])):
+        if stat in total:
+            total[stat] += int(amount)
+    return str(chosen["label"])
 
 
 def _apply_totals(state, total: Dict[str, int]) -> None:

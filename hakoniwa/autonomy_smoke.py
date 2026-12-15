@@ -112,6 +112,77 @@ def _test_one_settler_per_hour() -> None:
     assert kept.turn == caught.turn
 
 
+def variety_islands(hours: int = 6, seed: int = 11):
+    """Several hours for three policy pairs. Buildings come from spawn_rules."""
+    from hakoniwa.simdb import policy_row, spawn_rules
+
+    pairs = (("econ_01", "saf_01"), ("mil_04", "fai_03"), ("cul_01", "wel_04"))
+    origin = 1_700_000_000
+    found = []
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = seed
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        notes = state.settle_due(origin + hours * SETTLE_INTERVAL_SEC)
+        axes = {policy_row(pid)["axis_id"] for pid in pair}
+        allowed = {
+            str(row["building_id"])
+            for row in spawn_rules()
+            if str(row["axis_id"]) in axes
+        }
+        buildings = {
+            cell.building
+            for row in state.cells
+            for cell in row
+            if cell.building in allowed
+        }
+        disasters = [
+            note.split("；")[-1]
+            for note in notes
+            if note.startswith("方向")
+        ]
+        found.append(
+            {
+                "pair": pair,
+                "state": state,
+                "allowed": allowed,
+                "buildings": buildings,
+                "disasters": disasters,
+                "notes": notes,
+            }
+        )
+    return found
+
+
+def _test_policy_variety() -> None:
+    """Different SQL policies leave different map buildings and log disasters."""
+    from collections import Counter
+
+    from hakoniwa.simdb import policy_row
+
+    runs = variety_islands()
+    building_sets = []
+    dominant = []
+    for item in runs:
+        assert item["buildings"], item["pair"]
+        assert item["buildings"] <= item["allowed"]
+        assert len(set(item["disasters"])) >= 1
+        building_sets.append(frozenset(item["buildings"]))
+        dominant.append(Counter(item["disasters"]).most_common(1)[0][0])
+        loaded = IslandState.from_dict(item["state"].to_dict())
+        assert (loaded.direction_primary, loaded.direction_secondary) == item["pair"]
+        stamp = _parse_utc_iso(loaded.last_settled_at)
+        assert stamp is not None
+        extra = loaded.settle_due(stamp + SETTLE_INTERVAL_SEC)
+        direction = next(note for note in extra if note.startswith("方向"))
+        for pid in item["pair"]:
+            assert str(policy_row(pid)["label"]) in direction
+    assert len(set(building_sets)) == len(runs)
+    assert len(set(dominant)) == len(runs)
+
+
 def _test_hourly_settle() -> None:
     """The unattended clock runs the same sim. A key is not involved."""
     assert SETTLE_INTERVAL_SEC == 3600
@@ -246,6 +317,7 @@ def _test_autonomous_turn() -> None:
     ).fetchone()[0] >= 1
 
     _test_one_settler_per_hour()
+    _test_policy_variety()
     _test_hourly_settle()
 
     bare = IslandState.new_game()

@@ -509,22 +509,22 @@ INSERT INTO spawn_rules (
   requires_building, max_count
 ) VALUES
   (1, 'farm', 'econ', 30, 10000, 1, 0, '', 4),
-  (2, 'farm', 'pop', 20, 8000, 1, 0, '', 4),
+  (2, 'farm', 'pop', 20, 10000, 1, 0, '', 4),
   (3, 'factory', 'econ', 22, 7000, 2, 80, '', 3),
-  (4, 'power_plant', 'sci', 16, 4500, 3, 100, '', 2),
+  (4, 'power_plant', 'sci', 16, 10000, 1, 0, '', 2),
   (5, 'power_plant', 'econ', 10, 3500, 3, 100, '', 2),
   (6, 'aquafarm', 'pop', 18, 5500, 2, 0, '', 2),
   (7, 'aquafarm', 'econ', 8, 4000, 2, 0, '', 2),
   (8, 'quarry', 'exp', 14, 6000, 3, 0, '', 2),
-  (9, 'harbor', 'trd', 24, 7000, 2, 0, '', 1),
+  (9, 'harbor', 'trd', 24, 10000, 1, 0, '', 1),
   (10, 'shipyard', 'trd', 16, 5000, 3, 0, 'harbor', 1),
-  (11, 'breakwater', 'saf', 26, 8000, 1, 0, '', 3),
-  (12, 'defense', 'mil', 24, 7000, 2, 0, '', 2),
+  (11, 'breakwater', 'saf', 26, 10000, 1, 0, '', 3),
+  (12, 'defense', 'mil', 24, 10000, 1, 0, '', 2),
   (13, 'decoy', 'mil', 12, 5000, 1, 0, '', 2),
   (14, 'missile_base', 'mil', 10, 4000, 4, 150, 'defense', 1),
-  (15, 'shrine', 'fai', 22, 7500, 1, 0, '', 2),
-  (16, 'park', 'wel', 20, 7000, 1, 0, '', 3),
-  (17, 'park', 'cul', 16, 6000, 1, 0, '', 3),
+  (15, 'shrine', 'fai', 22, 10000, 1, 0, '', 2),
+  (16, 'park', 'wel', 20, 10000, 1, 0, '', 3),
+  (17, 'park', 'cul', 16, 10000, 1, 0, '', 3),
   (18, 'supermarket', 'wel', 16, 5500, 2, 80, '', 2),
   (19, 'bank', 'econ', 12, 4500, 3, 120, '', 1),
   (20, 'hotel', 'cul', 12, 4000, 3, 100, '', 2),
@@ -539,7 +539,7 @@ INSERT INTO spawn_rules (
   (29, 'amusement_park', 'wel', 6, 2200, 4, 180, '', 1),
   (30, 'rocket_base', 'sci', 6, 2200, 6, 250, '', 1),
   (31, 'undersea_base', 'mil', 4, 800, 8, 400, '', 1),
-  (32, 'factory', 'exp', 10, 4000, 2, 80, '', 3);
+  (32, 'factory', 'exp', 10, 10000, 1, 0, '', 3);
 
 INSERT INTO disasters (id, label, chance_bp) VALUES
   ('blight', '蟲害', 1800),
@@ -566,7 +566,15 @@ INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('tide', 'saf', -1400),
   ('tide', 'exp', 200),
   ('unrest', 'wel', -700),
-  ('unrest', 'mil', -400);
+  ('unrest', 'mil', 20000),
+  ('blight', 'econ', 6000),
+  ('blight', 'pop', 4000),
+  ('gale', 'cul', 6000),
+  ('gale', 'wel', 3000),
+  ('rumor', 'fai', 6000),
+  ('rumor', 'sci', 4000),
+  ('tide', 'trd', 6000),
+  ('tide', 'exp', 4000);
 
 INSERT INTO sim_constants (key, value) VALUES
   ('secondary_percent', '50'),
