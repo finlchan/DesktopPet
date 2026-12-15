@@ -1987,8 +1987,13 @@ def tool_enabled(
 
 
 def _dp():
-    """Late import so desktop_pet can finish loading before we pull chrome helpers."""
-    import desktop_pet as dp
+    """Shared frameless-dialog chrome.
+
+    These were Desktop Pet helpers. They live in ``pet_chrome`` now so the
+    standalone 箱庭島 EXE gets the same chrome without pulling in Desktop Pet,
+    its config, or its save data.
+    """
+    import pet_chrome as dp
 
     return dp
 
@@ -2037,16 +2042,19 @@ def _cell_disaster_line(cell) -> str:
 class HakoniwaIslandDialog(QDialog):
     """Playable 箱庭島 v1 (optional NAS sync + local JSON fallback).
 
-    Uses the same frameless / ornate-frame chrome as other mini-programs by
-    calling desktop_pet helpers after the host module is fully initialized.
+    Uses the shared frameless / ornate-frame chrome from ``pet_chrome`` so the
+    window looks the same inside Desktop Pet and in the standalone EXE.
     """
 
-    def __init__(self, config_manager=None, parent=None):
+    DEFAULT_TITLE = "箱庭島（未完成）／Hakoniwa (WIP)"
+
+    def __init__(self, config_manager=None, parent=None, title: Optional[str] = None):
         dp = _dp()
         super().__init__(parent)
         self.cfg = config_manager
         self.remote: HakoniwaRemote | None = None
         self._online = False
+        self._title_text = title or self.DEFAULT_TITLE
 
         # Match FramelessCalcDialog shell.
         self.setWindowFlags(
@@ -2059,7 +2067,7 @@ class HakoniwaIslandDialog(QDialog):
         self.setAutoFillBackground(False)
         self._drag_grips = []
 
-        self.setWindowTitle("箱庭島（未完成）／Hakoniwa (WIP)")
+        self.setWindowTitle(self._title_text)
         self.setMinimumSize(720, 720)
         self.resize(900, 780)
         self.setStyleSheet(dp.CALC_DIALOG_STYLE + getattr(dp, "MINI_PROGRAM_STYLE", ""))
@@ -2089,7 +2097,7 @@ class HakoniwaIslandDialog(QDialog):
 
         root = dp.install_ornate_calc_frame(self)
         root.setSpacing(4)
-        root.addWidget(dp.make_draggable_title(self, "箱庭島（未完成）／Hakoniwa (WIP)"))
+        root.addWidget(dp.make_draggable_title(self, self._title_text))
 
         # Map fills the body; all numeric/function UI is in-viewport HUD.
         # (No top instruction banner — controls live in the bottom icon bar.)
