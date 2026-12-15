@@ -2865,6 +2865,11 @@ class IslandState:
             )
             return notes
 
+        held = self._policy_hold_note(c, i, j, "怪獸")
+        if held:
+            notes.append(held)
+            return notes
+
         if c.building is not None:
             blabel = BUILDINGS[c.building]["label"]
             c.building = None

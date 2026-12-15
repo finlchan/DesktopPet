@@ -5324,6 +5324,48 @@ def test_policy_park_survives_later_disasters():
     print("policy park survives later disasters OK")
 
 
+def test_policy_park_survives_monster():
+    """A monster may step on a SQL park. The log says so, and the park stays."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.model import IslandState, Monster
+    from hakoniwa.view import HakoniwaMapWidget
+
+    app = QApplication.instance() or QApplication([])
+    state = IslandState.new_game()
+    grass = [
+        (i, j)
+        for i in range(state.size)
+        for j in range(state.size)
+        if state.can_place_building(i, j, "park")
+    ]
+    assert len(grass) >= 2
+    pi, pj = grass[0]
+    fi, fj = grass[1]
+    state.cell(pi, pj).building = "park"
+    state.cell(pi, pj).policy_spawn = True
+    state.cell(fi, fj).building = "farm"
+    monster = Monster(i=pi, j=pj)
+    notes = state._stomp_cell(pi, pj, monster)
+    assert state.cell(pi, pj).building == "park"
+    assert state.cell(pi, pj).terrain == "grass"
+    assert state.cell(pi, pj).struck == "怪獸"
+    assert any("怪獸！公園受創仍在" in note for note in notes)
+    notes = state._stomp_cell(fi, fj, Monster(i=fi, j=fj))
+    assert state.cell(fi, fj).building is None
+    assert any("踩毀" in note for note in notes)
+
+    widget = HakoniwaMapWidget(state)
+    widget.resize(900, 700)
+    widget.repaint()
+    assert _center_matches_building(widget, pi, pj, "park")
+    app.processEvents()
+    print("policy park survives a monster OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5676,6 +5718,7 @@ def main():
     test_sql_disaster_marks_map()
     test_disaster_mark_names_the_cell()
     test_policy_park_survives_later_disasters()
+    test_policy_park_survives_monster()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
