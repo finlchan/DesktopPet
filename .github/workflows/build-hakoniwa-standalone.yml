@@ -1,0 +1,151 @@
+name: Build Hakoniwa Standalone EXE
+
+# 箱庭島 (Hakoniwa Island) ships as its own program, not as part of Desktop Pet.
+# This workflow builds and releases that standalone EXE only.
+#
+# Tag prefix is "hakoniwa-v", NOT "v": the Desktop Pet workflow
+# (build-windows.yml) triggers on "v*", so an island tag must not match it and
+# must never upload onto a Desktop Pet release.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Separate 箱庭島 release tag (e.g. hakoniwa-v261215.01). Leave empty to only produce the workflow artifact."
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "hakoniwa-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "PySide6>=6.6" pyinstaller
+
+      - name: Verify standalone sources and sim SQL are present
+        shell: cmd
+        run: |
+          if not exist "hakoniwa\standalone.py" (
+            echo ERROR: hakoniwa\standalone.py missing. That is the standalone entry point.
+            exit /b 1
+          )
+          if not exist "hakoniwa\sql\hakoniwa_sim.sql" (
+            echo ERROR: hakoniwa\sql\hakoniwa_sim.sql missing. The idle sim cannot ship without it.
+            exit /b 1
+          )
+          if not exist "hakoniwa\assets\ocean-background.png" (
+            echo ERROR: hakoniwa\assets missing.
+            exit /b 1
+          )
+
+      - name: Build HakoniwaIsland.exe with PyInstaller
+        shell: cmd
+        run: |
+          REM hakoniwa\sql must ship: simdb.py reads <module dir>/sql/hakoniwa_sim.sql,
+          REM so a onefile EXE without --add-data "hakoniwa\sql;hakoniwa/sql" fails
+          REM the first idle turn with FileNotFoundError.
+          REM Only PySide6 is required: no openpyxl/xlrd and no Desktop Pet modules.
+          set "ISLAND_ICON=logo.ico"
+          if exist "hakoniwa_island.ico" set "ISLAND_ICON=hakoniwa_island.ico"
+          python -m PyInstaller --noconfirm --onefile --windowed --icon "%ISLAND_ICON%" --add-data "hakoniwa\assets;hakoniwa/assets" --add-data "hakoniwa\sql;hakoniwa/sql" --hidden-import hakoniwa --hidden-import hakoniwa.dialog --hidden-import hakoniwa.view --hidden-import hakoniwa.model --hidden-import hakoniwa.grid --hidden-import hakoniwa.tiles --hidden-import hakoniwa.user_art --hidden-import hakoniwa.save --hidden-import hakoniwa.remote --hidden-import hakoniwa.session --hidden-import hakoniwa.simdb --hidden-import hakoniwa.autonomy --hidden-import hakoniwa.build_tree --collect-submodules hakoniwa --hidden-import pet_chrome --name "HakoniwaIsland" hakoniwa\standalone.py
+
+      - name: Verify the EXE carries the sim SQL and no Desktop Pet config
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import sys
+          from PyInstaller.archive.readers import CArchiveReader
+
+          names = [n.replace("\\", "/") for n in CArchiveReader("dist/HakoniwaIsland.exe").toc]
+          wanted = [
+              "hakoniwa/sql/hakoniwa_sim.sql",
+              "hakoniwa/assets/ocean-background.png",
+          ]
+          missing = [p for p in wanted if p not in names]
+          if missing:
+              print("Missing bundled standalone data:", missing, file=sys.stderr)
+              sys.exit(1)
+
+          # The island must not ship Desktop Pet's blank config template or its
+          # modules: this EXE is a separate product.
+          forbidden = [n for n in names if n == "config.json" or n == "README.txt"
+                       or n.startswith("desktop_pet") or n.startswith("status_marquee")
+                       or n.startswith("map_bubbles/")]
+          if forbidden:
+              print("Desktop Pet files leaked into the standalone EXE:", forbidden, file=sys.stderr)
+              sys.exit(1)
+
+          print("Standalone bundle OK:", wanted)
+          PY
+
+      - name: Upload HakoniwaIsland.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HakoniwaIsland-windows
+          path: dist/HakoniwaIsland.exe
+          if-no-files-found: error
+
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        run: |
+          TAG=""
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if [[ -n "${TAG}" ]]; then
+            echo "Publishing standalone 箱庭島 EXE to tag: ${TAG}"
+          else
+            echo "No release tag set; skipping release upload."
+          fi
+
+      - name: Publish EXE to the standalone 箱庭島 release
+        if: steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never attach to a Desktop Pet release (those are plain vYYMMDD.NN).
+          case "$RELEASE_TAG" in
+            hakoniwa-v*) ;;
+            *)
+              echo "Refusing to publish: '$RELEASE_TAG' is not a hakoniwa-v* tag."
+              echo "箱庭島 ships as a separate product; use e.g. hakoniwa-v261215.01."
+              exit 1
+              ;;
+          esac
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "dist/HakoniwaIsland.exe" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            echo "Replaced HakoniwaIsland.exe on release $RELEASE_TAG"
+          else
+            gh release create "$RELEASE_TAG" "dist/HakoniwaIsland.exe" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "箱庭島 Hakoniwa Island $RELEASE_TAG" \
+              --notes-file "hakoniwa/RELEASE_NOTES.md" \
+              --latest=false
+            echo "Created standalone release $RELEASE_TAG with HakoniwaIsland.exe"
+          fi
