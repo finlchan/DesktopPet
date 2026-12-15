@@ -5504,6 +5504,85 @@ def test_different_disaster_marks_stay():
     print("different disaster marks stay OK")
 
 
+def test_monster_covers_scar_until_she_leaves():
+    """伊諾拉 hides 地震謠言 while she stands there. The cell names both.
+
+    After she steps off, the scar is painted again.
+    """
+    import os
+    import random
+    import tempfile
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import MONSTERS, SETTLE_INTERVAL_SEC, _utc_from_epoch
+    from hakoniwa.session import drop_session
+    from hakoniwa.simdb import disaster_visual
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        random.seed(0)
+        dlg.state.sim_seed = 11
+        assert dlg.state.set_direction("cul_01", "wel_04") == "ok"
+        origin = 1_700_000_000
+        dlg.state.last_settled_at = _utc_from_epoch(origin)
+        dlg.state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
+        dlg.state.last_settled_at = _utc_from_epoch(int(time.time()))
+        assert any(m.label() == "伊諾拉" and (m.i, m.j) == (8, 9) for m in dlg.state.monsters)
+        assert dlg.state.cell(8, 9).mark == "rumor"
+        dlg.hud.set_tile_info_visible(True)
+        dlg._on_cell_clicked(8, 9)
+        app.processEvents()
+        text = dlg.sel_label.text()
+        assert "伊諾拉" in text
+        assert "災害：地震謠言" in text
+        assert dlg.sel_label.isVisible()
+        assert dlg.sel_label.height() + 1 >= dlg.sel_label.sizeHint().height()
+        rumor = disaster_visual("rumor")
+        rumor_rgb = (int(rumor["mark_r"]), int(rumor["mark_g"]), int(rumor["mark_b"]))
+        monster_rgb = tuple(MONSTERS["inora"]["color"])
+        _show_map(dlg)
+        assert _center_matches_rgb(dlg.map, 8, 9, monster_rgb)
+        assert not _center_matches_rgb(dlg.map, 8, 9, rumor_rgb)
+
+        original_random = random.random
+        random.random = lambda: 0.0  # type: ignore[assignment]
+        try:
+            dlg.state._advance_monsters()
+        finally:
+            random.random = original_random  # type: ignore[assignment]
+        assert not any((m.i, m.j) == (8, 9) for m in dlg.state.monsters)
+        assert dlg.state.cell(8, 9).mark == "rumor"
+        dlg.map.update()
+        assert _center_matches_rgb(dlg.map, 8, 9, rumor_rgb)
+        dlg._on_cell_clicked(8, 9)
+        after = dlg.sel_label.text()
+        assert "災害：地震謠言" in after
+        assert "伊諾拉" not in after
+        drop_session(dlg.session.save_path)
+        dlg.close()
+    app.processEvents()
+    print("monster uncovers the rumor scar OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5859,6 +5938,7 @@ def main():
     test_policy_park_survives_monster()
     test_history_keeps_hour_two_strike()
     test_different_disaster_marks_stay()
+    test_monster_covers_scar_until_she_leaves()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

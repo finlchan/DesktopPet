@@ -2950,6 +2950,9 @@ class HakoniwaIslandDialog(QDialog):
         self.selected = (i, j)
         self._refresh_selection_label()
         self._refresh_toolbar()
+        # The tile grows with the text, so a monster and a scar both fit.
+        if hasattr(self, "hud"):
+            self.hud._layout_overlays()
 
     def _require_selection(self):
         if self.selected is None:
@@ -3398,7 +3401,11 @@ class TourismIslandDialog(QDialog):
         terrain_key, building_key = self.state.tourist_appearance(i, j)
         t = TERRAIN[terrain_key]["label"]
         b = BUILDINGS[building_key]["label"] if building_key else "（無）"
+        cell = self.state.cell(i, j)
+        monster = self.state.monster_at(i, j)
+        mline = f"\n怪獸：{monster.label()}" if monster is not None else ""
         self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}\n建築：{b}{_cell_disaster_line(self.state.cell(i, j))}\n（觀光唯讀）"
+            f"格子 ({i},{j})\n地形：{t}\n建築：{b}{mline}{_cell_disaster_line(cell)}\n（觀光唯讀）"
         )
         self.map.select(i, j)
+        self.hud._layout_overlays()
