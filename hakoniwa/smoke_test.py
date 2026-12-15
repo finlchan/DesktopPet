@@ -4614,8 +4614,56 @@ def test_settle_visible_in_window():
         cfg_path.write_text("{}", encoding="utf-8")
         dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
         _assert_settle_window(dlg)
+        from hakoniwa.session import drop_session
+
+        drop_session(dlg.session.save_path)
     app.processEvents()
     print("settle visible in window OK")
+
+
+def _placed_building(state):
+    for i in range(state.size):
+        for j in range(state.size):
+            kind = state.cell(i, j).building
+            if kind:
+                return i, j, kind
+    return None
+
+
+def _show_map(dlg) -> None:
+    dlg.resize(960, 780)
+    dlg.show()
+    app = __import__("PySide6.QtWidgets", fromlist=["QApplication"]).QApplication.instance()
+    app.processEvents()
+    dlg.map.resize(900, 700)
+    dlg.map.repaint()
+
+
+def _center_matches_building(map_widget, i: int, j: int, kind: str) -> bool:
+    """The cell center is the building color, not only a codex label."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QImage, QPainter
+
+    from hakoniwa.grid import cell_center
+    from hakoniwa.model import BUILDINGS
+
+    cx, cy = cell_center(i, j, map_widget.cell)
+    ox, oy = map_widget._origin_offset()
+    sx, sy = cx + ox, cy + oy
+    map_widget.pan_by(map_widget.width() / 2.0 - sx, map_widget.height() / 2.0 - sy)
+    image = QImage(map_widget.size(), QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    try:
+        map_widget.render(painter, QPoint(0, 0))
+    finally:
+        painter.end()
+    x = max(0, min(image.width() - 1, int(map_widget.width() / 2)))
+    y = max(0, min(image.height() - 1, int(map_widget.height() / 2)))
+    got = image.pixelColor(x, y)
+    want = BUILDINGS[kind]["color"]
+    dist = abs(got.red() - want[0]) + abs(got.green() - want[1]) + abs(got.blue() - want[2])
+    return dist < 48
 
 
 def _assert_settle_window(dlg) -> None:
@@ -4634,6 +4682,10 @@ def _assert_settle_window(dlg) -> None:
     dlg._settle_local()
     dlg._arm_open_roll()
     assert dlg.state.turn == seen["turn"] + 2
+    assert dlg._pending_open_roll is not None
+    _frm, to = dlg._pending_open_roll
+    assert to["turn"] == dlg.state.turn
+    assert to["funds"] == dlg.state.funds
     log = dlg.log_view.toPlainText()
     assert "方向：" in log
     assert "自由港市" in log and "全面海防" in log
@@ -4650,10 +4702,28 @@ def _assert_settle_window(dlg) -> None:
     assert summary.startswith("已見：")
     for kind in dlg.state.codex:
         assert display_label(kind) in summary
-    assert dlg._pending_open_roll is not None
-    _frm, to = dlg._pending_open_roll
-    assert to["turn"] == dlg.state.turn
-    assert to["funds"] == dlg.state.funds
+    placed = _placed_building(dlg.state)
+    assert placed is not None
+    _show_map(dlg)
+    assert _center_matches_building(dlg.map, placed[0], placed[1], placed[2])
+    # Window closed: the clock still places buildings on the same map state.
+    dlg.hide()
+    assert not dlg.isVisible()
+    assert dlg.session.timer.isActive()
+    assert dlg.session.parent() is not dlg
+    hidden_turn = dlg.state.turn
+    stamp = _parse_utc_iso(dlg.state.last_settled_at)
+    assert stamp is not None
+    dlg.state.last_settled_at = _utc_from_epoch(stamp - SETTLE_INTERVAL_SEC)
+    dlg.session.tick()
+    assert dlg.session.timer.isActive()
+    assert dlg.state.turn == hidden_turn + 1
+    still = _placed_building(dlg.state)
+    assert still is not None
+    dlg.show()
+    app = __import__("PySide6.QtWidgets", fromlist=["QApplication"]).QApplication.instance()
+    app.processEvents()
+    assert _center_matches_building(dlg.map, still[0], still[1], still[2])
     dlg._pending_open_roll = None
     dlg._status_seen_ready = True
     dlg._refresh_ui()

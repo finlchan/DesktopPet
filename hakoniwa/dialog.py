@@ -2025,8 +2025,12 @@ class HakoniwaIslandDialog(QDialog):
         # Optional user PNGs: Data/hakoniwa/user/ (beside save) then assets/user/.
         configure_user_art(self._save_path.parent.parent)
         ATLAS.invalidate_user_cache()
-        loaded = load_island(self._save_path)
-        self.state = loaded if loaded is not None else IslandState.new_game()
+        from .session import island_session
+
+        # The clock outlives this window. First use also catches up missed hours.
+        self.session = island_session(self._save_path)
+        self.state = self.session.state
+        self._settle_timer = self.session.timer
         self.selected = None
         # Open-island odometer roll is armed after the offline catch-up,
         # so the reel targets the settled turn rather than the stale save.
@@ -2150,15 +2154,15 @@ class HakoniwaIslandDialog(QDialog):
             self._set_offline("本機模式（JSON 存檔）")
         self._refresh_ui()
         self.hud._layout_overlays()
-        from .model import SETTLE_POLL_MS
-
-        self._settle_timer = QTimer(self)
-        self._settle_timer.setInterval(SETTLE_POLL_MS)
-        self._settle_timer.timeout.connect(self._settle_tick)
-        self._settle_timer.start()
-        # Hours that passed while the window was closed settle immediately.
-        self._settle_tick()
+        self.session.changed.connect(self._on_session_changed)
+        # Notes from the catch-up that ran before this window existed.
+        self._announce_settle(self.session.consume_notes())
         self._arm_open_roll()
+        self._server_poll = QTimer(self)
+        self._server_poll.setInterval(self.session.timer.interval())
+        self._server_poll.timeout.connect(self._settle_tick)
+        if self._online and not self._server_poll.isActive():
+            self._server_poll.start()
 
     def _install_shortcuts(self) -> None:
         """Optional keyboard shortcuts for local play (tools / view).
@@ -2415,10 +2419,29 @@ class HakoniwaIslandDialog(QDialog):
         self.remote = None
         self._online = False
         self.conn_status.setText(reason)
+        if getattr(self, "session", None) is not None:
+            self.session.resume()
+        poll = getattr(self, "_server_poll", None)
+        if poll is not None:
+            poll.stop()
 
     def _apply_island(self, state: IslandState) -> None:
-        self.state = state
+        self.session.adopt(state)
+        self.state = self.session.state
         self.map.set_state(self.state)
+
+    def _on_session_changed(self) -> None:
+        """The clock settled while this window was open or closed."""
+        self.state = self.session.state
+        if getattr(self, "map", None) is not None and self.map.state is not self.state:
+            self.map.set_state(self.state)
+        elif getattr(self, "map", None) is not None:
+            self.map.update()
+        notes = self.session.consume_notes()
+        if getattr(self, "hud", None) is None:
+            return
+        self._refresh_ui()
+        self._announce_settle(notes)
 
     def _cache_local(self) -> None:
         """Always keep a local JSON mirror so disconnect falls back cleanly."""
@@ -2459,13 +2482,9 @@ class HakoniwaIslandDialog(QDialog):
         self.hud.set_alerts([f"【結算】{line}" for line in lines[-3:]])
 
     def _settle_local(self) -> None:
-        before = self.state.turn
-        notes = self.state.settle_due()
-        if self.state.turn == before and not notes:
-            return
-        self._cache_local()
-        self._refresh_ui()
-        self._announce_settle(notes)
+        """Step the shared clock. It keeps running after this window hides."""
+        self.session.resume()
+        self.session.tick()
 
     def _settle_tick(self) -> None:
         """Notice an hourly settle. Online reads the server; offline runs it."""
@@ -2508,6 +2527,10 @@ class HakoniwaIslandDialog(QDialog):
             return
         self.remote = client
         self._online = True
+        self.session.pause()
+        poll = getattr(self, "_server_poll", None)
+        if poll is not None and not poll.isActive():
+            poll.start()
         self._apply_island(island)
         self._cache_local()
         self.conn_status.setText(f"已連線：{client.base_url}")
@@ -2585,8 +2608,16 @@ class HakoniwaIslandDialog(QDialog):
             save_status_seen(self._status_seen_path, current)
         self._status_seen_ready = True
 
+    def hideEvent(self, event) -> None:  # noqa: N802
+        """Closing the window does not stop the hourly clock."""
+        super().hideEvent(event)
+        if not self._online and getattr(self, "session", None) is not None:
+            self.session.resume()
+
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
+        if getattr(self, "map", None) is not None:
+            self.map.update()
         # Arm open-island odometer roll once the window is on screen.
         if self._pending_open_roll is not None and not self._open_roll_armed:
             self._open_roll_armed = True
@@ -3042,9 +3073,12 @@ class HakoniwaIslandDialog(QDialog):
                 return
             except HakoniwaRemoteError as e:
                 self._drop_to_local_on_error(e)
-        self.state = IslandState.new_game()
+        fresh = IslandState.new_game()
+        self.session.adopt(fresh)
+        self.state = self.session.state
         self.map.set_state(self.state)
         self.selected = None
+        self._cache_local()
         self._refresh_ui()
 
     def _tourism_catalog(self) -> List[Dict[str, Any]]:
