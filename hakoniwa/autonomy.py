@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .simdb import (
     axis_bonus,
+    building_axis_effects,
     constant_int,
     disaster_effects,
     disaster_mods,
@@ -117,7 +118,7 @@ def _first_cell(state, kind: str) -> Optional[Tuple[int, int]]:
         for j in range(state.size):
             if state.cell(i, j).mark:
                 continue
-            if state.can_place_building(i, j, kind):
+            if state.can_place_building(i, j, kind, for_spawn=True):
                 return i, j
     return None
 
@@ -150,7 +151,88 @@ def _reclaim_land(state) -> str:
     return ""
 
 
+def _cross_axis_bonus(state, target_axis: str, kind: str) -> int:
+    """Bonus the *other* selected axis's buildings push onto ``target_axis``.
+
+    Only buildings the primary axis placed count, and only when the target is
+    the secondary axis. Everything comes from ``building_axis_effects``.
+    """
+    primary, secondary = _active_pair(state)
+    if not primary or not secondary:
+        return 0
+    if str(policy_row(secondary)["axis_id"]) != target_axis:
+        return 0
+    primary_axis = str(policy_row(primary)["axis_id"])
+    total = 0
+    for row in state.cells:
+        for cell in row:
+            if not cell.building or cell.spawn_axis != primary_axis:
+                continue
+            for effect in building_axis_effects(cell.building):
+                if str(effect["kind"]) != kind:
+                    continue
+                if str(effect["target_axis"]) != target_axis:
+                    continue
+                total += int(effect["amount_bp"])
+    return total
+
+
 def _eligible_rules(state, axes: Set[str], require_space: bool = True) -> List:
+    found = []
+    for rule in spawn_rules():
+        if str(rule["axis_id"]) not in axes:
+            continue
+        if int(state.turn) < int(rule["min_turn"]):
+            continue
+        if int(state.population) < int(rule["min_pop"]):
+            continue
+        if int(state.funds) < int(rule["min_funds"]):
+            continue
+        if state.land_count() < int(rule["min_land"]):
+            continue
+        kind = str(rule["building_id"])
+        if state.building_count(kind) >= int(rule["max_count"]):
+            continue
+        requires = str(rule["requires_building"] or "")
+        if requires and state.building_count(requires) <= 0:
+            continue
+        if int(rule["weight"]) <= 0:
+            continue
+        if require_space and _first_cell(state, kind) is None:
+            continue
+        found.append(rule)
+    return found
+
+
+def _rule_weight(state, rule) -> int:
+    """SQL weight plus whatever the primary axis's buildings add for this axis."""
+    base = int(rule["weight"])
+    axis = str(rule["axis_id"])
+    bonus_bp = _cross_axis_bonus(state, axis, "spawn")
+    if not bonus_bp:
+        return max(0, base)
+    return max(0, base + base * bonus_bp // 10000)
+
+
+def _weighted_pick(rng: random.Random, rules: Sequence, weights: Sequence[int]):
+    total = sum(weights)
+    if total <= 0:
+        return None
+    roll = rng.randrange(total)
+    acc = 0
+    for rule, weight in zip(rules, weights):
+        acc += weight
+        if roll < acc:
+            return rule
+    return rules[-1]
+
+
+def _future_rules(state, axes: Set[str]) -> List:
+    """Rules still out of reach only because no plot is free yet.
+
+    They are close: turn, population, prerequisite, and count all pass, but
+    the island has no room. Seeing one is the signal to grow the island.
+    """
     found = []
     for rule in spawn_rules():
         if str(rule["axis_id"]) not in axes:
@@ -167,23 +249,8 @@ def _eligible_rules(state, axes: Set[str], require_space: bool = True) -> List:
             continue
         if int(rule["weight"]) <= 0:
             continue
-        if require_space and _first_cell(state, kind) is None:
-            continue
         found.append(rule)
     return found
-
-
-def _weighted_pick(rng: random.Random, rules: Sequence):
-    total = sum(int(rule["weight"]) for rule in rules)
-    if total <= 0:
-        return None
-    roll = rng.randrange(total)
-    acc = 0
-    for rule in rules:
-        acc += int(rule["weight"])
-        if roll < acc:
-            return rule
-    return rules[-1]
 
 
 def _try_spawn(state) -> Tuple[str, str]:
@@ -192,9 +259,11 @@ def _try_spawn(state) -> Tuple[str, str]:
     rules = _eligible_rules(state, axes)
     reclaimed = ""
     if not rules:
-        # The pool still has candidates but the island is out of plots.
-        # Buy one coastal plot so the codex keeps filling instead of stalling.
-        if not _eligible_rules(state, axes, require_space=False):
+        # Nothing can go down right now. Two reasons worth acting on:
+        # (a) the pool still has candidates but every plot is taken, or
+        # (b) the only candidates left need more land than the island has.
+        # Either way the island buys a plot so the codex keeps filling.
+        if not _future_rules(state, axes):
             return "", ""
         reclaimed = _reclaim_land(state)
         if not reclaimed:
@@ -203,7 +272,8 @@ def _try_spawn(state) -> Tuple[str, str]:
         if not rules:
             return "", reclaimed
     rng = turn_rng(int(state.sim_seed), int(state.turn), "spawn")
-    rule = _weighted_pick(rng, rules)
+    weights = [_rule_weight(state, rule) for rule in rules]
+    rule = _weighted_pick(rng, rules, weights)
     if rule is None:
         return "", reclaimed
     if rng.randrange(10000) >= int(rule["chance_bp"]):
@@ -216,18 +286,33 @@ def _try_spawn(state) -> Tuple[str, str]:
     placed = state.cell(i, j)
     placed.building = kind
     placed.policy_spawn = True
+    placed.spawn_axis = str(rule["axis_id"])
     state.remember_building(kind)
     from .model import BUILDINGS
 
     return str(BUILDINGS.get(kind, {}).get("label") or kind), reclaimed
 
 
-def _adjusted_chance(row, axes: Set[str]) -> int:
-    """Base chance plus every SQL mod for an axis the island is following."""
+def _adjusted_chance(state, row, axes: Set[str]) -> int:
+    """Base chance plus every SQL mod for an axis the island is following.
+
+    When this disaster already has a mod for the secondary axis, buildings
+    the primary axis placed can push it further (or damp it), again from
+    ``building_axis_effects``.
+    """
     chance = int(row["chance_bp"])
+    secondary_axis = ""
+    primary, secondary = _active_pair(state)
+    if primary and secondary:
+        secondary_axis = str(policy_row(secondary)["axis_id"])
+    mentions_secondary = False
     for axis, delta in disaster_mods(str(row["id"])):
         if axis in axes:
             chance += int(delta)
+        if secondary_axis and axis == secondary_axis:
+            mentions_secondary = True
+    if mentions_secondary:
+        chance += _cross_axis_bonus(state, secondary_axis, "disaster")
     return max(0, chance)
 
 
@@ -320,7 +405,7 @@ def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
     """Apply one SQL disaster. Return its label and the food delta."""
     axes = _selected_axes(state)
     rows = list(disasters())
-    weights = [_adjusted_chance(row, axes) for row in rows]
+    weights = [_adjusted_chance(state, row, axes) for row in rows]
     total_weight = sum(weights)
     if total_weight <= 0:
         return "", 0

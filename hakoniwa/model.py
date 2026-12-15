@@ -162,6 +162,33 @@ MOUNTAIN_ONLY_BUILDINGS = frozenset({"quarry"})
 MOUNTAIN_FAMILY = frozenset({"mountain", "onsen_mountain"})
 # 建築目錄可見，但永遠不可點選建造.
 HARD_LOCKED_BUILDINGS = frozenset({"onsen_village"})
+# 後期建築：只由方針在長期執行中長出來，不進建造抽屜，也不可手動放置.
+SPAWN_ONLY_BUILDINGS = frozenset(
+    {
+        "botanical_garden",
+        "observatory",
+        "grand_temple",
+        "market",
+        "academy",
+        "seawall",
+        "dockyard",
+        "barracks",
+        "zoo",
+        "opera_house",
+        "radio_tower",
+        "customs_house",
+        "arsenal",
+        "floodgate",
+        "industrial_park",
+        "watchtower",
+        "pilgrim_hall",
+        "clinic",
+        "bathhouse",
+        "nursery",
+        "bell_tower",
+        "tide_gate",
+    }
+)
 # Catalog（變體）: 養殖場只能建在淺灘.
 SHALLOW_ONLY_BUILDINGS = frozenset({"aquafarm"})
 # Catalog: 海底基地只能建在深海（非淺灘／油田）.
@@ -446,6 +473,126 @@ BUILDINGS = {
         "color": (186, 140, 108),
         "cost": 0,
         "tall": True,
+    },
+    # 後期建築：只能由方針在長期執行中長出來，不進建造抽屜（見
+    # SPAWN_ONLY_BUILDINGS）。門檻是人口、回合、資金或陸地格數。
+    "botanical_garden": {
+        "label": "植物園",
+        "color": (58, 138, 92),
+        "cost": 0,
+    },
+    "observatory": {
+        "label": "天文台",
+        "color": (78, 84, 128),
+        "cost": 0,
+        "tall": True,
+    },
+    "grand_temple": {
+        "label": "大神殿",
+        "color": (168, 62, 58),
+        "cost": 0,
+        "tall": True,
+    },
+    "market": {
+        "label": "中央市場",
+        "color": (206, 150, 62),
+        "cost": 0,
+    },
+    "academy": {
+        "label": "研究院",
+        "color": (62, 112, 168),
+        "cost": 0,
+        "tall": True,
+    },
+    "seawall": {
+        "label": "海堤",
+        "color": (104, 126, 136),
+        "cost": 0,
+    },
+    "dockyard": {
+        "label": "大船塢",
+        "color": (48, 92, 128),
+        "cost": 0,
+    },
+    "barracks": {
+        "label": "駐屯地",
+        "color": (110, 106, 62),
+        "cost": 0,
+    },
+    # 第二層後期建築：要等上面那些先出現，所以發現時間再往後推。
+    "zoo": {
+        "label": "動物園",
+        "color": (150, 118, 66),
+        "cost": 0,
+    },
+    "opera_house": {
+        "label": "歌劇院",
+        "color": (140, 78, 120),
+        "cost": 0,
+        "tall": True,
+    },
+    "radio_tower": {
+        "label": "電波塔",
+        "color": (86, 140, 132),
+        "cost": 0,
+        "tall": True,
+    },
+    "customs_house": {
+        "label": "稅關",
+        "color": (118, 104, 84),
+        "cost": 0,
+    },
+    "arsenal": {
+        "label": "兵工廠",
+        "color": (96, 84, 72),
+        "cost": 0,
+    },
+    "floodgate": {
+        "label": "水門",
+        "color": (74, 118, 150),
+        "cost": 0,
+    },
+    "industrial_park": {
+        "label": "工業團地",
+        "color": (128, 116, 96),
+        "cost": 0,
+    },
+    "watchtower": {
+        "label": "望樓",
+        "color": (122, 108, 88),
+        "cost": 0,
+        "tall": True,
+    },
+    "pilgrim_hall": {
+        "label": "參拜會館",
+        "color": (176, 108, 84),
+        "cost": 0,
+    },
+    "clinic": {
+        "label": "診療所",
+        "color": (206, 214, 218),
+        "cost": 0,
+    },
+    "bathhouse": {
+        "label": "澡堂",
+        "color": (168, 148, 128),
+        "cost": 0,
+    },
+    "nursery": {
+        "label": "育兒所",
+        "color": (214, 176, 168),
+        "cost": 0,
+    },
+    "bell_tower": {
+        "label": "鐘樓",
+        "color": (156, 132, 96),
+        "cost": 0,
+        "tall": True,
+    },
+    "tide_gate": {
+        "label": "潮門",
+        "color": (84, 132, 142),
+        "cost": 0,
     },
 }
 
@@ -1014,6 +1161,8 @@ class Cell:
     # Set when the idle SQL sim placed this building. Old map disasters
     # may strike the cell, but they do not remove it.
     policy_spawn: bool = False
+    # Axis whose spawn rule placed it ('' for anything placed by hand).
+    spawn_axis: str = ""
     struck: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1030,6 +1179,8 @@ class Cell:
                 data["mark_color"] = [int(c) for c in self.mark_color]
         if self.policy_spawn:
             data["policy_spawn"] = True
+        if self.spawn_axis:
+            data["spawn_axis"] = self.spawn_axis
         if self.struck:
             data["struck"] = self.struck
         return data
@@ -1077,6 +1228,7 @@ class Cell:
             mark_color=color,
             mark_shape=shape,
             policy_spawn=bool(data.get("policy_spawn")),
+            spawn_axis=str(data.get("spawn_axis") or ""),
             struck=str(data.get("struck") or ""),
         )
 
@@ -2360,6 +2512,8 @@ class IslandState:
         return kind == "onsen_village" and "onsen_village" in self.achievements
 
     def placement_hard_locked(self, kind: str) -> bool:
+        if kind in SPAWN_ONLY_BUILDINGS:
+            return True
         return kind in HARD_LOCKED_BUILDINGS and not self.achievement_unlocks(kind)
 
     def collect_achievements(self) -> List[str]:
@@ -2384,11 +2538,20 @@ class IslandState:
             notes.append(f"成就「{label}」分數 +{points}")
         return notes
 
-    def can_place_building(self, i: int, j: int, kind: str) -> bool:
-        """Whether ``kind`` can be placed at (i,j) ignoring funds."""
-        if self.placement_hard_locked(kind):
+    def can_place_building(self, i: int, j: int, kind: str, for_spawn: bool = False) -> bool:
+        """Whether ``kind`` can be placed at (i,j) ignoring funds.
+
+        ``for_spawn`` lets the idle sim place 後期建築 (SPAWN_ONLY_BUILDINGS)
+        that the build drawer must never offer.
+        """
+        spawn_only = for_spawn and kind in SPAWN_ONLY_BUILDINGS
+        if self.placement_hard_locked(kind) and not spawn_only:
             return False
-        if kind not in PLACEABLE_BUILDINGS and not self.achievement_unlocks(kind):
+        if (
+            kind not in PLACEABLE_BUILDINGS
+            and not spawn_only
+            and not self.achievement_unlocks(kind)
+        ):
             return False
         ok, _ = self.building_unlock_met(kind)
         if not ok:

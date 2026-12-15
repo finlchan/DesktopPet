@@ -186,10 +186,25 @@ def spawn_rules() -> List[sqlite3.Row]:
     return _rows(
         """
         SELECT id, building_id, axis_id, weight, chance_bp, min_turn,
-               min_pop, requires_building, max_count
+               min_pop, requires_building, max_count, min_funds, min_land
         FROM spawn_rules
         ORDER BY id
         """
+    )
+
+
+def building_axis_effects(building_id: str) -> List[sqlite3.Row]:
+    """How one placed building pushes the other axis (spawn weight or disaster)."""
+    if not building_id:
+        return []
+    return _rows(
+        """
+        SELECT building_id, target_axis, kind, amount_bp
+        FROM building_axis_effects
+        WHERE building_id = ?
+        ORDER BY id
+        """,
+        (building_id,),
     )
 
 

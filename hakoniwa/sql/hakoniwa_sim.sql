@@ -69,7 +69,21 @@ CREATE TABLE spawn_rules (
   min_turn INTEGER NOT NULL,
   min_pop INTEGER NOT NULL,
   requires_building TEXT NOT NULL,
-  max_count INTEGER NOT NULL
+  max_count INTEGER NOT NULL,
+  -- 後期解鎖：資金與陸地格數到門檻之後這條規則才成立。
+  min_funds INTEGER NOT NULL DEFAULT 0,
+  min_land INTEGER NOT NULL DEFAULT 0
+);
+
+-- 主軸蓋出來的建築會推動副軸：改副軸建築的生成權重，或改副軸的災害機率。
+-- kind: 'spawn'（生成權重 +amount_bp）或 'disaster'（災害機率 +amount_bp）。
+-- 只在「該建築屬於主方針的軸」且「target_axis 是副方針的軸」時生效。
+CREATE TABLE building_axis_effects (
+  id INTEGER PRIMARY KEY,
+  building_id TEXT NOT NULL REFERENCES buildings(id),
+  target_axis TEXT NOT NULL REFERENCES axes(id),
+  kind TEXT NOT NULL,
+  amount_bp INTEGER NOT NULL
 );
 
 CREATE TABLE disasters (
@@ -509,7 +523,29 @@ INSERT INTO buildings (id, label, category, blurb, auto_pool) VALUES
   ('decoy', '紙糊假設施', '軍事', '看起來像防衛，實際上擋不住。', 1),
   ('university', '大學', '教育', '島分數，發射觀測衛星會打折。', 1),
   ('research_lab', '研究所', '教育', '要先有大學。輕微壓低天災。', 1),
-  ('rocket_base', 'ロケット基地', '教育', '解鎖觀測衛星。人口與回合都夠才會出現。', 1);
+  ('rocket_base', 'ロケット基地', '教育', '解鎖觀測衛星。人口與回合都夠才會出現。', 1),
+  ('botanical_garden', '植物園', '民生', '長期投資綠地之後才長得出來，旁邊更容易出現村落。', 1),
+  ('market', '中央市場', '民生', '超市連鎖起來之後的中央批發市場，糧食補給更穩。', 1),
+  ('seawall', '海堤', '港湾', '比防波堤更晚、更長的海岸防線。', 1),
+  ('barracks', '駐屯地', '軍事', '防衛設施連起來之後才有的常駐部隊。', 1),
+  ('observatory', '天文台', '教育', '大學之後的天文台，長期研究帶來減災。', 1),
+  ('grand_temple', '大神殿', '観光', '神社累積之後的大神殿，國威與安穩都高。', 1),
+  ('academy', '研究院', '教育', '研究所再往上一級，需要長時間的資金與人口。', 1),
+  ('dockyard', '大船塢', '港湾', '造船所之後的大型船塢，貿易更旺。', 1),
+  ('zoo', '動物園', '観光', '植物園之後的動物園，觀光收入再上一層。', 1),
+  ('opera_house', '歌劇院', '観光', '大神殿與公園都在之後，島上的文化名所。', 1),
+  ('radio_tower', '電波塔', '教育', '天文台之後的通訊塔，減災範圍更廣。', 1),
+  ('customs_house', '稅關', '民生', '中央市場之後的稅關，貿易與稅收都更穩。', 1),
+  ('arsenal', '兵工廠', '軍事', '駐屯地之後的兵工廠，軍備產能更高。', 1),
+  ('floodgate', '水門', '港湾', '海堤之後的水門，臨海設施更耐海嘯。', 1),
+  ('industrial_park', '工業團地', '生産', '中央市場與大船塢都在之後的工業團地。', 1),
+  ('watchtower', '望樓', '軍事', '駐屯地之後的瞭望塔，覆蓋更遠。', 1),
+  ('pilgrim_hall', '參拜會館', '観光', '大神殿之後的參拜會館，信仰旅次更旺。', 1),
+  ('clinic', '診療所', '民生', '中央市場之後的診療所，人口更穩。', 1),
+  ('bathhouse', '澡堂', '民生', '植物園之後的澡堂，安穩更高。', 1),
+  ('nursery', '育兒所', '民生', '診療所之後的育兒所，人口再上一層。', 1),
+  ('bell_tower', '鐘樓', '観光', '參拜會館之後的鐘樓，信仰與文化都更旺。', 1),
+  ('tide_gate', '潮門', '港湾', '水門之後的潮門，臨海防線拉長。', 1);
 
 INSERT INTO spawn_rules (
   id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
@@ -570,6 +606,104 @@ INSERT INTO spawn_rules (
   (51, 'hotel', 'sci', 8, 2600, 4, 150, '', 1),
   (52, 'monument', 'econ', 6, 1800, 6, 250, '', 1),
   (53, 'airport', 'econ', 6, 2000, 6, 220, '', 1);
+
+-- 後期解鎖：回合、人口之外再加上資金或陸地格數門檻，讓一組方針在長期
+-- 執行時還會陸續出現新建築，而不是第 50 小時就停在同一個池子。
+INSERT INTO spawn_rules (
+  id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
+  requires_building, max_count, min_funds, min_land
+) VALUES
+  -- 福利／文化／人口：綠地與糧食的長期投資
+  (54, 'botanical_garden', 'wel', 14, 5000, 20, 400, 'park', 1, 3000, 18),
+  (55, 'botanical_garden', 'cul', 10, 4000, 24, 500, 'park', 1, 3000, 18),
+  (56, 'market', 'trd', 14, 5000, 18, 350, 'supermarket', 1, 2500, 16),
+  (57, 'market', 'econ', 12, 4500, 22, 400, 'supermarket', 1, 2500, 16),
+  -- 信仰／文化：大神殿
+  (58, 'grand_temple', 'fai', 12, 4500, 26, 600, 'shrine', 1, 4000, 20),
+  (59, 'grand_temple', 'cul', 8, 3200, 30, 700, 'shrine', 1, 4000, 20),
+  -- 科技／教育：天文台與研究院
+  (60, 'observatory', 'sci', 12, 4500, 24, 600, 'university', 1, 4500, 22),
+  (61, 'academy', 'sci', 8, 3000, 34, 900, 'research_lab', 1, 6000, 26),
+  (62, 'academy', 'cul', 6, 2600, 36, 900, 'university', 1, 6000, 26),
+  -- 防災：海堤（比防波堤更晚、更大）
+  (63, 'seawall', 'saf', 16, 5500, 20, 300, 'breakwater', 2, 2500, 18),
+  -- 貿易：大船塢
+  (64, 'dockyard', 'trd', 10, 3600, 28, 700, 'shipyard', 1, 5000, 24),
+  -- 軍事：駐屯地
+  (65, 'barracks', 'mil', 14, 5000, 22, 450, 'defense', 1, 3500, 20),
+  (66, 'barracks', 'exp', 10, 4000, 24, 500, 'defense', 1, 3500, 20),
+  -- 擴張：內陸也要有後期的東西可長
+  (67, 'market', 'exp', 8, 3000, 26, 500, 'supermarket', 1, 3000, 18),
+  (68, 'seawall', 'exp', 8, 3400, 24, 400, 'breakwater', 1, 2800, 18),
+  (69, 'botanical_garden', 'pop', 10, 3800, 22, 450, 'park', 1, 3000, 18);
+
+-- 主軸建築推動副軸：kind='spawn' 加副軸建築的生成權重，
+-- kind='disaster' 加副軸的災害機率。只作用在副方針所在的那個軸。
+INSERT INTO building_axis_effects (id, building_id, target_axis, kind, amount_bp) VALUES
+  (1, 'harbor', 'trd', 'spawn', 4000),
+  (2, 'harbor', 'exp', 'spawn', 2500),
+  (3, 'shipyard', 'trd', 'disaster', 1500),
+  (4, 'dockyard', 'saf', 'spawn', 2000),
+  (5, 'breakwater', 'saf', 'spawn', 3500),
+  (6, 'seawall', 'saf', 'disaster', -2500),
+  (7, 'defense', 'sci', 'spawn', 1500),
+  (8, 'missile_base', 'trd', 'disaster', 2000),
+  (9, 'shrine', 'cul', 'spawn', 2500),
+  (10, 'grand_temple', 'fai', 'disaster', -2000),
+  (11, 'park', 'saf', 'spawn', 1500),
+  (12, 'botanical_garden', 'pop', 'spawn', 3000),
+  (13, 'university', 'sci', 'spawn', 3000),
+  (14, 'academy', 'cul', 'spawn', 2500),
+  (15, 'supermarket', 'pop', 'spawn', 2000),
+  (16, 'market', 'econ', 'spawn', 2500),
+  (17, 'bank', 'trd', 'spawn', 2500),
+  (18, 'airport', 'trd', 'spawn', 3000),
+  (19, 'hotel', 'trd', 'spawn', 2000),
+  (20, 'casino', 'cul', 'spawn', 2000),
+  (21, 'factory', 'econ', 'disaster', 1200),
+  (22, 'barracks', 'mil', 'disaster', -1800),
+  (23, 'monument', 'fai', 'spawn', 2000),
+  (24, 'farm', 'pop', 'spawn', 1500),
+  (25, 'aquafarm', 'wel', 'spawn', 2000),
+  -- 災害側的聯動：主軸設施讓副軸本來就會招來的災更重或更輕。
+  (26, 'airport', 'trd', 'disaster', 1200),
+  (27, 'factory', 'mil', 'disaster', 1000),
+  (28, 'university', 'saf', 'disaster', -1500),
+  (29, 'park', 'sci', 'disaster', -800),
+  (30, 'shrine', 'pop', 'disaster', -1000),
+  (31, 'defense', 'econ', 'disaster', 900),
+  (32, 'barracks', 'exp', 'disaster', -900),
+  (33, 'observatory', 'saf', 'disaster', -2000),
+  (34, 'seawall', 'trd', 'spawn', 2000),
+  (35, 'dockyard', 'exp', 'spawn', 2500),
+  (36, 'academy', 'sci', 'spawn', 3000),
+  (37, 'grand_temple', 'cul', 'spawn', 3000),
+  (38, 'harbor', 'exp', 'disaster', 900),
+  (39, 'dockyard', 'mil', 'spawn', 2000);
+
+-- 第二層後期建築：要求第一層後期建築先在島上，所以發現時間更晚。
+INSERT INTO spawn_rules (
+  id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
+  requires_building, max_count, min_funds, min_land
+) VALUES
+  (70, 'zoo', 'wel', 12, 4200, 40, 900, 'botanical_garden', 1, 6000, 26),
+  (71, 'zoo', 'cul', 10, 3800, 44, 1000, 'botanical_garden', 1, 6000, 26),
+  (72, 'opera_house', 'cul', 10, 3600, 48, 1200, 'grand_temple', 1, 7000, 28),
+  (73, 'opera_house', 'fai', 8, 3000, 52, 1300, 'grand_temple', 1, 7000, 28),
+  (74, 'radio_tower', 'sci', 10, 3600, 46, 1100, 'observatory', 1, 6500, 27),
+  (75, 'radio_tower', 'saf', 8, 3200, 50, 1000, 'seawall', 1, 6500, 27),
+  (76, 'customs_house', 'trd', 12, 4200, 42, 1000, 'market', 1, 6000, 26),
+  (77, 'arsenal', 'mil', 10, 3600, 46, 1000, 'barracks', 1, 6500, 27),
+  (78, 'floodgate', 'saf', 12, 4200, 44, 900, 'seawall', 1, 6000, 26),
+  (79, 'industrial_park', 'econ', 10, 3600, 48, 1200, 'market', 1, 7000, 28),
+  (80, 'industrial_park', 'exp', 10, 3800, 46, 1100, 'dockyard', 1, 7000, 28),
+  (81, 'watchtower', 'mil', 10, 3600, 40, 800, 'barracks', 1, 5000, 24),
+  (82, 'pilgrim_hall', 'fai', 10, 3600, 44, 900, 'grand_temple', 1, 6000, 26),
+  (83, 'clinic', 'pop', 12, 4200, 38, 800, 'supermarket', 1, 5000, 24),
+  (84, 'bathhouse', 'wel', 10, 3800, 42, 900, 'botanical_garden', 1, 5500, 25),
+  (85, 'nursery', 'pop', 10, 3600, 56, 1300, 'clinic', 1, 8000, 30),
+  (86, 'bell_tower', 'fai', 10, 3400, 58, 1300, 'pilgrim_hall', 1, 8000, 30),
+  (87, 'tide_gate', 'saf', 10, 3400, 56, 1200, 'floodgate', 1, 8000, 30);
 
 INSERT INTO disasters (id, label, chance_bp, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
   ('blight', '蟲害', 1800, 'blight', 120, 90, 30, 'circle'),

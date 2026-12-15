@@ -6247,6 +6247,140 @@ def test_every_policy_is_visible_to_the_player():
     print("every policy is visible OK")
 
 
+def test_late_buildings_deepen_the_codex():
+    """A pair keeps discovering buildings well past hour 72, all from SQL."""
+    import random
+
+    from hakoniwa.build_tree import codex_tree_categories
+    from hakoniwa.model import (
+        SPAWN_ONLY_BUILDINGS,
+        SETTLE_INTERVAL_SEC,
+        IslandState,
+        _utc_from_epoch,
+    )
+
+    origin = 1_700_000_000
+    for pair in (("cul_01", "wel_04"), ("mil_04", "fai_03")):
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        early = {}
+        for hour in range(1, 401):
+            state.settle_due(origin + hour * SETTLE_INTERVAL_SEC)
+            if hour in (24, 72, 400):
+                early[hour] = len(state.codex)
+        # Still discovering long after the first day: hour 72 beats hour 24,
+        # and hour 400 beats hour 72. That is the late unlock doing its job.
+        assert early[72] > early[24], (pair, early)
+        assert early[400] > early[72], (pair, early)
+        late = set(state.codex) & SPAWN_ONLY_BUILDINGS
+        assert len(late) >= 2, (pair, sorted(state.codex))
+        # The 圖鑑 shows them, and they are never hand-placeable.
+        listed = {key for _name, keys in codex_tree_categories() for key in keys}
+        assert late <= listed, late - listed
+        free = next(
+            (i, j)
+            for i in range(state.size)
+            for j in range(state.size)
+            if state.cell(i, j).terrain == "grass" and not state.cell(i, j).building
+        )
+        for kind in SPAWN_ONLY_BUILDINGS:
+            assert not state.can_place_building(free[0], free[1], kind), kind
+            assert state.can_place_building(free[0], free[1], kind, for_spawn=True), kind
+
+    # A fresh island cannot reach them: the SQL thresholds hold them back.
+    from hakoniwa.simdb import spawn_rules
+
+    gated = [
+        row
+        for row in spawn_rules()
+        if str(row["building_id"]) in SPAWN_ONLY_BUILDINGS
+    ]
+    assert gated
+    for row in gated:
+        assert int(row["min_funds"]) > 0 or int(row["min_land"]) > 0, row["id"]
+        assert str(row["requires_building"]), row["id"]
+    print("late buildings deepen the codex OK")
+
+
+def test_cross_axis_buildings_shift_the_other_axis():
+    """A primary-axis building changes the secondary axis, from tables only."""
+    from hakoniwa.autonomy import (
+        _adjusted_chance,
+        _cross_axis_bonus,
+        _rule_weight,
+        _selected_axes,
+    )
+    from hakoniwa.model import IslandState
+    from hakoniwa.simdb import building_axis_effects, disasters, spawn_rules
+
+    def first_land(state):
+        return next(
+            (i, j)
+            for i in range(state.size)
+            for j in range(state.size)
+            if state.is_land(i, j)
+        )
+
+    # 貿易 (primary) → 擴張 (secondary): a harbor pushes 擴張 spawn weights.
+    state = IslandState.new_game()
+    assert state.set_direction("trd_03", "exp_05") == "ok"
+    assert _cross_axis_bonus(state, "exp", "spawn") == 0
+    spot = first_land(state)
+    cell = state.cell(*spot)
+    cell.building = "harbor"
+    cell.policy_spawn = True
+    cell.spawn_axis = "trd"
+    bonus = _cross_axis_bonus(state, "exp", "spawn")
+    assert bonus == sum(
+        int(row["amount_bp"])
+        for row in building_axis_effects("harbor")
+        if str(row["kind"]) == "spawn" and str(row["target_axis"]) == "exp"
+    )
+    assert bonus > 0
+    exp_rules = [row for row in spawn_rules() if str(row["axis_id"]) == "exp"]
+    assert exp_rules
+    for row in exp_rules:
+        assert _rule_weight(state, row) >= int(row["weight"])
+
+    # The same harbor raises the disasters 擴張 already leans toward.
+    axes = _selected_axes(state)
+    rows = list(disasters())
+    before = {
+        str(row["id"]): _adjusted_chance(IslandState.new_game(), row, axes)
+        for row in rows
+    }
+    after = {str(row["id"]): _adjusted_chance(state, row, axes) for row in rows}
+    raised = [key for key in after if after[key] > before[key]]
+    assert raised, (before, after)
+
+    # A building placed by hand (or by the other axis) never counts.
+    manual = IslandState.new_game()
+    assert manual.set_direction("trd_03", "exp_05") == "ok"
+    hand = manual.cell(*first_land(manual))
+    hand.building = "harbor"
+    assert _cross_axis_bonus(manual, "exp", "spawn") == 0
+
+    # 科技 (primary) → 防災 (secondary): a university damps 防災 disasters.
+    damp = IslandState.new_game()
+    assert damp.set_direction("sci_01", "saf_01") == "ok"
+    damp_axes = _selected_axes(damp)
+    base = {
+        str(row["id"]): _adjusted_chance(damp, row, damp_axes) for row in rows
+    }
+    uni = damp.cell(*first_land(damp))
+    uni.building = "university"
+    uni.policy_spawn = True
+    uni.spawn_axis = "sci"
+    quiet = {
+        str(row["id"]): _adjusted_chance(damp, row, damp_axes) for row in rows
+    }
+    assert any(quiet[key] < base[key] for key in base), (base, quiet)
+    print("cross-axis buildings shift the other axis OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -6611,6 +6745,8 @@ def main():
     test_week_history_reconciles_with_reel()
     test_sql_content_coverage()
     test_every_policy_is_visible_to_the_player()
+    test_late_buildings_deepen_the_codex()
+    test_cross_axis_buildings_shift_the_other_axis()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

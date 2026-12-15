@@ -32,6 +32,10 @@ try:
     from .model import HARD_LOCKED_BUILDINGS  # type: ignore
 except ImportError:  # pragma: no cover
     HARD_LOCKED_BUILDINGS = frozenset()  # type: ignore
+try:
+    from .model import SPAWN_ONLY_BUILDINGS  # type: ignore
+except ImportError:  # pragma: no cover
+    SPAWN_ONLY_BUILDINGS = frozenset()  # type: ignore
 
 # Action keys hard-locked until a facility exists (already in game rules).
 ACTION_UNLOCK_PREREQS: Dict[str, Tuple[str, str]] = {
@@ -173,6 +177,34 @@ _BASE_CATEGORIES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         "教育",
         ("university", "research_lab", "rocket_base", "rocket_launch"),
     ),
+    (
+        # 後期建築：只由方針在長期執行中長出來，不進建造抽屜。
+        "晚期",
+        (
+            "botanical_garden",
+            "market",
+            "seawall",
+            "barracks",
+            "observatory",
+            "grand_temple",
+            "academy",
+            "dockyard",
+            "zoo",
+            "customs_house",
+            "floodgate",
+            "arsenal",
+            "radio_tower",
+            "opera_house",
+            "industrial_park",
+            "watchtower",
+            "pilgrim_hall",
+            "clinic",
+            "bathhouse",
+            "nursery",
+            "bell_tower",
+            "tide_gate",
+        ),
+    ),
 )
 
 
@@ -271,6 +303,8 @@ def unlock_met(state: IslandState, kind: str) -> Tuple[bool, str]:
     # Non-placeable settlements: always "browse only", never activatable.
     if kind in settlement_keys_for_tree():
         return False, "住居由人口演進生成（不可點選建造）"
+    if kind in SPAWN_ONLY_BUILDINGS:
+        return False, "長期執行方針時才會自然出現（不可點選建造）"
     prereq = unlock_prereq(kind)
     if prereq is None:
         return True, ""
@@ -293,6 +327,8 @@ def placement_blurb(kind: str) -> str:
         return "臨海平地"
     if kind in PLACEABLE_BUILDINGS:
         return "平地"
+    if kind in SPAWN_ONLY_BUILDINGS:
+        return "平地（後期自然出現）"
     if kind in settlement_keys_for_tree():
         return "平地（演進生成）"
     return "—"

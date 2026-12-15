@@ -2980,7 +2980,7 @@ class HakoniwaIslandDialog(QDialog):
             QMessageBox.information(
                 self,
                 "箱庭島",
-                f"{label}不可直接建設（溫泉山旁的平地才會自然出現）",
+                f"{label}不可直接建設（方針長期執行時才會自己出現）",
             )
             return
 
