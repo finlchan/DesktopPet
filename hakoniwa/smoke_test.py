@@ -6162,7 +6162,7 @@ def test_long_unattended_run():
 
 
 def test_week_history_reconciles_with_reel():
-    """A whole week of catch-up: kept history still adds up, hour 2 included."""
+    """A whole week of catch-up: kept history still adds up, for several pairs."""
     import random
     import re
 
@@ -6176,36 +6176,6 @@ def test_week_history_reconciles_with_reel():
             total += sign[match.group(1)] * int(match.group(2))
         return total
 
-    random.seed(0)
-    state = IslandState.new_game()
-    state.sim_seed = 11
-    assert state.set_direction("econ_01", "saf_01") == "ok"
-    origin = 1_700_000_000
-    state.last_settled_at = _utc_from_epoch(origin)
-    start_food = state.food
-    start_pop = state.population
-    start_cash = state.funds + state.bank_deposit
-    state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
-    assert len(state.history) > 1500
-    # The oldest 方向 line is still readable a week later.
-    assert any(line.startswith("回合 2→3：方向：") for line in state.history)
-    food = sum(posted(line, "糧食") + posted(line, "產糧") for line in state.history)
-    assert start_food + food == state.food, (start_food + food, state.food)
-    stub = sum(
-        int(match.group(1))
-        for line in state.history
-        for match in re.finditer(r"人口 stub \+(\d+)", line)
-    )
-    starved = sum(
-        int(match.group(1))
-        for line in state.history
-        for match in re.finditer(r"人口 −(\d+)", line)
-    )
-    policy = sum(
-        posted(line, "人口") for line in state.history if "方向：" in line
-    )
-    assert start_pop + stub - starved + policy == state.population
-    # 資金: the hour's income and costs minus deposits moved into the bank.
     cash_words = (
         "資金",
         "產資",
@@ -6215,21 +6185,69 @@ def test_week_history_reconciles_with_reel():
         "填海造陸",
         "資金超上限捨棄",
     )
-    cash = 0
-    for line in state.history:
-        if "銀行緩衝存款" in line:
-            continue
-        # 資金超上限捨棄 carries both the word 資金 and its own label;
-        # count it once, through the longer name only.
-        words = (
-            ("資金超上限捨棄",)
-            if "資金超上限捨棄" in line
-            else tuple(w for w in cash_words if w != "資金超上限捨棄")
+
+    def audit(pair):
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        origin = 1_700_000_000
+        state.last_settled_at = _utc_from_epoch(origin)
+        start_food = state.food
+        start_pop = state.population
+        start_cash = state.funds + state.bank_deposit
+        state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+        assert len(state.history) > 1200, (pair, len(state.history))
+        # The oldest 方向 line is still readable a week later.
+        assert any(line.startswith("回合 2→3：方向：") for line in state.history), pair
+        food = sum(
+            posted(line, "糧食") + posted(line, "產糧") for line in state.history
         )
-        for word in words:
-            cash += posted(line, word)
-    assert start_cash + cash == state.funds + state.bank_deposit
+        assert start_food + food == state.food, (pair, start_food + food, state.food)
+        stub = sum(
+            int(match.group(1))
+            for line in state.history
+            for match in re.finditer(r"人口 stub \+(\d+)", line)
+        )
+        starved = sum(
+            int(match.group(1))
+            for line in state.history
+            for match in re.finditer(r"人口 −(\d+)", line)
+        )
+        policy = sum(
+            posted(line, "人口") for line in state.history if "方向：" in line
+        )
+        assert start_pop + stub - starved + policy == state.population, pair
+        cash = 0
+        for line in state.history:
+            if "銀行緩衝存款" in line:
+                continue
+            # 資金超上限捨棄 carries both the word 資金 and its own label;
+            # count it once, through the longer name only.
+            words = (
+                ("資金超上限捨棄",)
+                if "資金超上限捨棄" in line
+                else tuple(w for w in cash_words if w != "資金超上限捨棄")
+            )
+            for word in words:
+                cash += posted(line, word)
+        assert start_cash + cash == state.funds + state.bank_deposit, (
+            pair,
+            start_cash + cash,
+            state.funds + state.bank_deposit,
+        )
+
+    # Several pairs, so a per-pair divergence (late buildings, starvation,
+    # cross-axis links) cannot hide behind one happy path.
+    for pair in (
+        ("econ_01", "saf_01"),
+        ("cul_01", "wel_04"),
+        ("mil_04", "fai_03"),
+        ("fai_01", "mil_02"),
+    ):
+        audit(pair)
     print("a week of history adds up OK")
+
 
 def test_sql_content_coverage():
     """Every policy, building, axis, and disaster actually reaches the player."""

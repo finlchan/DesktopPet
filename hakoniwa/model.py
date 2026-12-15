@@ -3716,10 +3716,6 @@ class IslandState:
                     )
                 else:
                     notes.append(f"人口 stub +{landed} → {self.population}")
-            elif room <= 0 and self.population >= MONSTER_MIN_POP:
-                notes.append(
-                    f"糧食供給只夠 人口 {ceiling}，人口停在 {self.population}"
-                )
         else:
             starved = self.food
             self.food = 0
@@ -3728,7 +3724,7 @@ class IslandState:
             self.population = max(0, self.population - loss)
             landed = before_pop - self.population
             notes.append(
-                f"糧食不足（僅 {starved}）！人口 −{landed} → {self.population}"
+                f"糧食不足（僅 {starved}）！糧食 −{starved}、人口 −{landed} → {self.population}"
             )
             if attract_bonus:
                 notes.append("誘致活動因糧食不足未能增人")
