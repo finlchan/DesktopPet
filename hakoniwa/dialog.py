@@ -2027,8 +2027,13 @@ class HakoniwaIslandDialog(QDialog):
         ATLAS.invalidate_user_cache()
         from .session import island_session
 
-        # The clock outlives this window. First use also catches up missed hours.
-        self.session = island_session(self._save_path)
+        # Probe a saved server before the local clock plays an hour.
+        server_url = ""
+        api_key = ""
+        if self.cfg is not None:
+            server_url = str(self.cfg.get("hakoniwa", "server_url") or "")
+            api_key = str(self.cfg.get("hakoniwa", "api_key") or "")
+        self.session = island_session(self._save_path, server_url, api_key)
         self.state = self.session.state
         self._settle_timer = self.session.timer
         self.selected = None
@@ -2420,7 +2425,7 @@ class HakoniwaIslandDialog(QDialog):
         self._online = False
         self.conn_status.setText(reason)
         if getattr(self, "session", None) is not None:
-            self.session.resume()
+            self.session.use_offline()
         poll = getattr(self, "_server_poll", None)
         if poll is not None:
             poll.stop()
@@ -2527,13 +2532,22 @@ class HakoniwaIslandDialog(QDialog):
             return
         self.remote = client
         self._online = True
-        self.session.pause()
+        mode = self.session.use_server_snapshot(island)
+        if mode == "local-ahead":
+            try:
+                pushed = self.remote.put_island(self.session.state)
+            except HakoniwaRemoteError as e:
+                self._drop_to_local_on_error(e)
+                return
+            self.session.use_server_snapshot(pushed)
+        self.state = self.session.state
+        if getattr(self, "map", None) is not None:
+            self.map.set_state(self.state)
         poll = getattr(self, "_server_poll", None)
         if poll is not None and not poll.isActive():
             poll.start()
-        self._apply_island(island)
         self._cache_local()
-        self.conn_status.setText(f"已連線：{client.base_url}")
+        self.conn_status.setText(f"已連線：{client.base_url}（伺服器每小時結算）")
         if not silent_ok:
             QMessageBox.information(self, "箱庭島", f"已同步島狀態\n{client.base_url}")
         self._refresh_ui()

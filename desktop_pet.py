@@ -9440,7 +9440,9 @@ class PetWindow(QWidget):
             from hakoniwa.save import default_save_path
             from hakoniwa.session import island_session
 
-            island_session(default_save_path(self.cfg.config_path.parent))
+            url = str(self.cfg.get("hakoniwa", "server_url") or "")
+            key = str(self.cfg.get("hakoniwa", "api_key") or "")
+            island_session(default_save_path(self.cfg.config_path.parent), url, key)
         except Exception:
             return
 

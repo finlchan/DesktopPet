@@ -62,6 +62,56 @@ def _play(seed: int, turns: int = 6):
     return frames
 
 
+def _test_one_settler_per_hour() -> None:
+    """Server owns the hour while it is up. Local catch-up does not replay it."""
+    from hakoniwa.session import reconcile_hour
+
+    origin = 1_700_000_000
+    base = IslandState.new_game()
+    base.sim_seed = 4242
+    base.set_direction("econ_01", "saf_01")
+    base.last_settled_at = _utc_from_epoch(origin)
+    start_turn = base.turn
+
+    server = IslandState.from_dict(base.to_dict())
+    server.settle_due(origin + SETTLE_INTERVAL_SEC)
+    assert server.turn == start_turn + 1
+
+    local = IslandState.from_dict(base.to_dict())
+    shown, mode, notes = reconcile_hour(local, server, origin + SETTLE_INTERVAL_SEC)
+    assert mode == "server"
+    assert notes == []
+    assert shown.turn == server.turn
+    assert local.turn == start_turn
+    assert shown.last_settled_at == server.last_settled_at
+
+    # Same stamp, server down: the hour already played is not played again.
+    displayed = IslandState.from_dict(shown.to_dict())
+    again, mode, notes = reconcile_hour(displayed, None, origin + SETTLE_INTERVAL_SEC)
+    assert mode == "offline"
+    assert notes == []
+    assert again.turn == server.turn
+
+    # The next hour, while the server stays down, is exactly one local turn.
+    caught, mode, notes = reconcile_hour(again, None, origin + 2 * SETTLE_INTERVAL_SEC)
+    assert mode == "offline"
+    assert caught.turn == server.turn + 1
+    assert any(note.startswith("方向：") for note in notes)
+    assert caught.building_count("breakwater") >= 1 or caught.codex
+    repeat, mode, notes = reconcile_hour(caught, None, origin + 2 * SETTLE_INTERVAL_SEC)
+    assert mode == "offline"
+    assert notes == []
+    assert repeat.turn == caught.turn
+
+    # Client caught up while the server was down. Coming back must not replay.
+    behind = IslandState.from_dict(server.to_dict())
+    kept, mode, notes = reconcile_hour(caught, behind, origin + 2 * SETTLE_INTERVAL_SEC)
+    assert mode == "local-ahead"
+    assert notes == []
+    assert kept is caught
+    assert kept.turn == caught.turn
+
+
 def _test_hourly_settle() -> None:
     """The unattended clock runs the same sim. A key is not involved."""
     assert SETTLE_INTERVAL_SEC == 3600
@@ -195,6 +245,7 @@ def _test_autonomous_turn() -> None:
         "SELECT COUNT(*) FROM disaster_mods WHERE axis_id = 'saf'"
     ).fetchone()[0] >= 1
 
+    _test_one_settler_per_hour()
     _test_hourly_settle()
 
     bare = IslandState.new_game()

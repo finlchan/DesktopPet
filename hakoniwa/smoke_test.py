@@ -3443,11 +3443,13 @@ def test_server_api_if_available():
         assert turned["island"]["turn"] == 2
         assert turned["notes"]
 
-        removed = client.post(
-            "/api/v1/island/remove", json={"i": i, "j": j}
-        ).json()
-        assert removed["ok"] is True
-        assert removed["island"]["cells"][i][j]["building"] is None
+        # A disaster during the turn may already have cleared the farm.
+        if turned["island"]["cells"][i][j]["building"] is not None:
+            removed = client.post(
+                "/api/v1/island/remove", json={"i": i, "j": j}
+            ).json()
+            assert removed["ok"] is True
+            assert removed["island"]["cells"][i][j]["building"] is None
 
         # Monster missile / wait endpoints (seed via PUT).
         snap = client.get("/api/v1/island").json()
@@ -4730,6 +4732,69 @@ def _assert_settle_window(dlg) -> None:
     assert str(dlg.state.turn) in dlg.stats.text()
 
 
+def test_server_snapshot_is_the_only_hour():
+    """A reachable server paints its building. The pet does not play that hour too."""
+    import os
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_pet  # noqa: F401
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _parse_utc_iso, _utc_from_epoch
+    from hakoniwa.session import drop_session
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        server = IslandState.from_dict(dlg.state.to_dict())
+        grass = next(
+            (i, j)
+            for i in range(server.size)
+            for j in range(server.size)
+            if server.cell(i, j).terrain == "grass" and server.cell(i, j).building is None
+        )
+        assert server.place_building(*grass, "farm") == "ok"
+        stamp = _parse_utc_iso(server.last_settled_at)
+        assert stamp is not None
+        server.last_settled_at = _utc_from_epoch(stamp + SETTLE_INTERVAL_SEC)
+        server.turn += 1
+        local_turn = dlg.state.turn
+        assert dlg.session.use_server_snapshot(server) == "server"
+        dlg.state = dlg.session.state
+        dlg.map.set_state(dlg.state)
+        assert dlg.state.turn == local_turn + 1
+        assert dlg.session.tick() == []
+        assert dlg.state.turn == local_turn + 1
+        assert dlg.state.cell(*grass).building == "farm"
+        _show_map(dlg)
+        assert _center_matches_building(dlg.map, grass[0], grass[1], "farm")
+        # Server down: the stamped hour is not repeated; the next hour is one turn.
+        held = dlg.state.turn
+        assert dlg.session.use_offline(stamp + SETTLE_INTERVAL_SEC) == []
+        assert dlg.state.turn == held
+        dlg.session.use_offline(stamp + 2 * SETTLE_INTERVAL_SEC)
+        assert dlg.state.turn == held + 1
+        assert dlg.session.use_offline(stamp + 2 * SETTLE_INTERVAL_SEC) == []
+        assert dlg.state.turn == held + 1
+        drop_session(dlg.session.save_path)
+    app.processEvents()
+    print("server is the only settler OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5075,6 +5140,7 @@ def main():
     test_odometer_status_seen_skip()
     test_dialog_import_offscreen()
     test_settle_visible_in_window()
+    test_server_snapshot_is_the_only_hour()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
