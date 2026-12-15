@@ -6567,7 +6567,7 @@ def test_cell_info_names_the_axis():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from hakoniwa.model import IslandState
 
-    from hakoniwa.dialog import _cell_axis_line
+    from hakoniwa.dialog import _cell_axis_line, _cell_level_line
 
     state = IslandState.new_game()
     spot = next(
@@ -6588,6 +6588,10 @@ def test_cell_info_names_the_axis():
     hand.building = "farm"
     hand.policy_spawn = False
     assert _cell_axis_line(hand) == ""
+    # A facility level is visible in the tile panel too.
+    assert _cell_level_line(hand) == ""
+    hand.level = 2
+    assert _cell_level_line(hand) == "\n設施等級：Lv2"
     print("cell info names the axis OK")
 
 
