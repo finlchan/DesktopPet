@@ -5653,6 +5653,98 @@ def test_blight_cannot_drive_food_negative():
     print("blight stops at zero food OK")
 
 
+def _signed_stat(line: str, label: str) -> int:
+    import re
+
+    match = re.search(rf"{label} ([+-]?\d+)", line)
+    assert match, line
+    return int(match.group(1))
+
+
+def test_direction_line_matches_reel():
+    """歷史記錄 prints the landed meter change, and the reel shows that result."""
+    import os
+    import tempfile
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.autonomy import run_autonomous_turn
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+    from hakoniwa.session import drop_session
+    from hakoniwa.simdb import connect, reset_cache
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    con = connect()
+    con.execute("UPDATE disasters SET chance_bp = 0")
+    con.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
+    con.execute("DELETE FROM disaster_mods")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text("{}", encoding="utf-8")
+            dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+            dlg.show()
+            app.processEvents()
+            assert dlg.state.set_direction("econ_01", "") == "ok"
+            now = int(time.time())
+            dlg.state.food = 20
+            dlg.state.last_settled_at = _utc_from_epoch(now - SETTLE_INTERVAL_SEC)
+            dlg.session.tick(now)
+            assert dlg.stats._odometers["food"].value() == dlg.state.food == 0
+            history = dlg.log_view.toPlainText()
+            hour_line = next(
+                line for line in history.splitlines() if "方向：自由港市" in line
+            )
+            assert "糧食 -12" not in hour_line
+            assert _signed_stat(hour_line, "糧食") == -2
+
+            dlg.state.funds = 1
+            dlg.state.food = 8
+            dlg.state.population = 1
+            assert dlg.state.set_direction("econ_05", "") == "ok"
+            before = (
+                dlg.state.funds,
+                dlg.state.food,
+                dlg.state.population,
+            )
+            notes = run_autonomous_turn(dlg.state)
+            for note in notes:
+                dlg.state._log(note)
+            dlg._refresh_ui()
+            assert dlg.stats._odometers["funds"].value() == dlg.state.funds
+            assert dlg.stats._odometers["food"].value() == dlg.state.food == 0
+            assert dlg.stats._odometers["population"].value() == dlg.state.population == 0
+            shown = dlg.log_view.toPlainText()
+            line = next(row for row in shown.splitlines() if "方向：緊縮財政" in row)
+            assert "糧食 -12" not in line
+            assert "人口 -2" not in line
+            assert _signed_stat(line, "資金") == dlg.state.funds - before[0]
+            assert _signed_stat(line, "糧食") == dlg.state.food - before[1]
+            assert _signed_stat(line, "人口") == dlg.state.population - before[2]
+            assert _signed_stat(line, "資金") == 6
+            assert _signed_stat(line, "糧食") == -8
+            assert _signed_stat(line, "人口") == -1
+            drop_session(dlg.session.save_path)
+            dlg.close()
+    finally:
+        reset_cache()
+    app.processEvents()
+    print("direction line matches the reel OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -6010,6 +6102,7 @@ def main():
     test_different_disaster_marks_stay()
     test_monster_covers_scar_until_she_leaves()
     test_blight_cannot_drive_food_negative()
+    test_direction_line_matches_reel()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

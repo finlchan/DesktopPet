@@ -318,12 +318,38 @@ def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
     return label, food_hit
 
 
+def _clip_delta(current: int, delta: int, lo: int = 0, hi: Optional[int] = None) -> int:
+    """The part of ``delta`` that actually moves a meter already inside its range."""
+    current = int(current)
+    delta = int(delta)
+    if delta < 0:
+        if current <= lo:
+            return 0
+        return -min(-delta, current - lo)
+    if delta > 0 and hi is not None:
+        if current >= hi:
+            return 0
+        return min(delta, hi - current)
+    return delta
+
+
+def _landed_totals(state, total: Dict[str, int]) -> Dict[str, int]:
+    """Deltas the 方向 line should print: what the meters actually accept."""
+    return {
+        "funds": _clip_delta(state.funds, total["funds"]),
+        "food": _clip_delta(state.food, total["food"]),
+        "people": _clip_delta(state.population, total["people"], hi=20000),
+        "military": _clip_delta(state.military, total["military"], hi=9999),
+    }
+
+
 def _apply_totals(state, total: Dict[str, int]) -> None:
     """Apply policy and disaster deltas. Food, funds, and population stay at 0 or above."""
-    state.funds = max(0, int(state.funds) + int(total["funds"]))
-    state.food = max(0, int(state.food) + int(total["food"]))
-    state.population = max(0, min(20000, int(state.population) + int(total["people"])))
-    state.military = max(0, min(9999, int(state.military) + int(total["military"])))
+    landed = _landed_totals(state, total)
+    state.funds = max(0, int(state.funds) + landed["funds"])
+    state.food = max(0, int(state.food) + landed["food"])
+    state.population = max(0, min(20000, int(state.population) + landed["people"]))
+    state.military = max(0, min(9999, int(state.military) + landed["military"]))
 
 
 def _format_line(
@@ -365,9 +391,10 @@ def run_autonomous_turn(state) -> List[str]:
         return []
     total = direction_deltas(state)
     disaster, food_hit = _try_disaster(state, total)
+    landed = _landed_totals(state, total)
     _apply_totals(state, total)
     spawned = _try_spawn(state)
-    lines = [_format_line(primary, secondary, total, spawned, disaster)]
+    lines = [_format_line(primary, secondary, landed, spawned, disaster)]
     # A disaster that spends the last of the food stays at 0 and is announced.
     if food_hit < 0 and int(state.food) == 0 and disaster:
         name = disaster.split("（", 1)[0]
