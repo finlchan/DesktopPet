@@ -16,6 +16,7 @@ from .simdb import (
     building_axis_effects,
     constant_int,
     disaster_effects,
+    disaster_effects_for,
     disaster_mods,
     disaster_visual,
     disasters,
@@ -426,7 +427,9 @@ def stamp_sql_disaster(state, disaster_id: str) -> str:
     visual = disaster_visual(disaster_id)
     if visual is None:
         return ""
-    for stat, amount in disaster_effects(disaster_id):
+    # Severity scales with island size, so a big island feels the same disaster
+    # harder instead of it becoming noise against large meters.
+    for stat, amount in disaster_effects_for(disaster_id, state.land_count()):
         if stat == "funds":
             state.funds = max(0, int(state.funds) + int(amount))
         elif stat == "food":
@@ -470,7 +473,7 @@ def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
             chosen = row
             break
     food_hit = 0
-    for stat, amount in disaster_effects(str(chosen["id"])):
+    for stat, amount in disaster_effects_for(str(chosen["id"]), state.land_count()):
         if stat in total:
             total[stat] += int(amount)
         if stat == "food":

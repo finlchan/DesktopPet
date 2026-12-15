@@ -26,6 +26,9 @@ _LOCK = threading.Lock()
 _GENERATION = [0]
 
 Effect = Tuple[str, int]
+# The island starts with seven cells; disasters keep their SQL amounts at or
+# below this size and scale up as the island is reclaimed.
+BASELINE_LAND = 7
 
 
 def reset_cache() -> None:
@@ -227,6 +230,40 @@ def building_upkeep(building_id: str) -> int:
         (building_id,),
     ).fetchone()
     return int(row["upkeep_per_turn"]) if row is not None else 0
+
+
+def disaster_severity(disaster_id: str, land_count: int) -> int:
+    """Percent multiplier for a disaster's effects on an island of this size.
+
+    Grows with land beyond the starting seven cells: a small island sees the
+    SQL amounts unchanged, a built-up island feels the same disaster harder
+    instead of it turning into noise. 100 means unchanged.
+    """
+    if not disaster_id:
+        return 100
+    row = connect().execute(
+        "SELECT severity_bp_per_land FROM disasters WHERE id = ?",
+        (disaster_id,),
+    ).fetchone()
+    if row is None:
+        return 100
+    per_land = int(row["severity_bp_per_land"])
+    extra = max(0, int(land_count) - BASELINE_LAND)
+    return 100 + (per_land * extra) // 100
+
+
+def disaster_effects_for(disaster_id: str, land_count: int) -> List[Effect]:
+    """Disaster effects as this island feels them (severity scaled)."""
+    pct = disaster_severity(disaster_id, land_count)
+    out: List[Effect] = []
+    for stat, amount in disaster_effects(disaster_id):
+        if pct == 100:
+            out.append((stat, amount))
+        else:
+            sign = 1 if amount > 0 else -1
+            scaled = (abs(int(amount)) * pct + 50) // 100
+            out.append((stat, sign * scaled))
+    return out
 
 
 def building_axis_effects(building_id: str) -> List[sqlite3.Row]:

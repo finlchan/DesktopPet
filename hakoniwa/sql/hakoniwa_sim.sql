@@ -97,6 +97,9 @@ CREATE TABLE disasters (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
   chance_bp INTEGER NOT NULL,
+  -- 災害隨島变大而加重：每格陸地加成 severity_bp_per_land（萬分比）。
+  -- 7 格的小島幾乎不變，60 格的大島會明顯吃重，後期才不會變雜訊。
+  severity_bp_per_land INTEGER NOT NULL DEFAULT 0,
   mark TEXT NOT NULL,
   mark_r INTEGER NOT NULL,
   mark_g INTEGER NOT NULL,
@@ -816,15 +819,15 @@ INSERT INTO spawn_rules (
   (86, 'bell_tower', 'fai', 10, 3400, 58, 1300, 'pilgrim_hall', 1, 8000, 30),
   (87, 'tide_gate', 'saf', 10, 3400, 56, 1200, 'floodgate', 1, 8000, 30);
 
-INSERT INTO disasters (id, label, chance_bp, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
-  ('blight', '蟲害', 1800, 'blight', 120, 90, 30, 'circle'),
-  ('gale', '強風', 1600, 'gale', 230, 230, 240, 'bar'),
-  ('rumor', '地震謠言', 1200, 'rumor', 90, 60, 140, 'diamond'),
-  ('tide', '小潮汛', 2200, 'tide', 30, 130, 170, 'ring'),
-  ('unrest', '騷動', 1400, 'unrest', 170, 50, 40, 'square'),
-  ('drought', '旱魃', 1100, 'drought', 190, 160, 60, 'bar'),
-  ('plague', '疫病', 900, 'plague', 120, 180, 120, 'ring'),
-  ('slump', '景氣低迷', 1300, 'slump', 90, 90, 100, 'square');
+INSERT INTO disasters (id, label, chance_bp, severity_bp_per_land, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
+  ('blight', '蟲害', 1800, 350, 'blight', 120, 90, 30, 'circle'),
+  ('gale', '強風', 1600, 300, 'gale', 230, 230, 240, 'bar'),
+  ('rumor', '地震謠言', 1200, 250, 'rumor', 90, 60, 140, 'diamond'),
+  ('tide', '小潮汛', 2200, 400, 'tide', 30, 130, 170, 'ring'),
+  ('unrest', '騷動', 1400, 320, 'unrest', 170, 50, 40, 'square'),
+  ('drought', '旱魃', 1100, 330, 'drought', 190, 160, 60, 'bar'),
+  ('plague', '疫病', 900, 380, 'plague', 120, 180, 120, 'ring'),
+  ('slump', '景氣低迷', 1300, 300, 'slump', 90, 90, 100, 'square');
 
 -- stat: funds, food, people, military, or building.
 -- building with a negative amount removes one SQL-placed building.
