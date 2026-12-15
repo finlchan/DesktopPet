@@ -68,16 +68,25 @@ jobs:
       - name: Run the built EXE self-test (real idle turn from bundled SQL)
         shell: cmd
         run: |
-          REM A windowed EXE has no console, so --selftest writes a report file
-          REM and returns a pass/fail exit code. This catches a missing
+          REM A windowed EXE has no console, so --selftest writes a report beside
+          REM the EXE and returns a pass/fail exit code. This catches a missing
           REM hakoniwa\sql the way a user would hit it.
           dist\HakoniwaIsland.exe --selftest
           if errorlevel 1 (
             echo ERROR: self-test failed.
-            if exist "HakoniwaIsland.selftest.txt" type "HakoniwaIsland.selftest.txt"
+            if exist "dist\HakoniwaIsland.selftest.txt" type "dist\HakoniwaIsland.selftest.txt"
             exit /b 1
           )
-          type "HakoniwaIsland.selftest.txt"
+          if not exist "dist\HakoniwaIsland.selftest.txt" (
+            echo ERROR: self-test wrote no report file.
+            exit /b 1
+          )
+          type "dist\HakoniwaIsland.selftest.txt"
+          findstr /C:"RESULT=OK" "dist\HakoniwaIsland.selftest.txt" >nul
+          if errorlevel 1 (
+            echo ERROR: self-test report does not say RESULT=OK.
+            exit /b 1
+          )
 
       - name: Verify the EXE carries the sim SQL and no Desktop Pet config
         shell: bash
