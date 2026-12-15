@@ -71,16 +71,18 @@ All numeric / function chrome sits **inside the map viewport** (`HakoniwaMapHud`
 
 ## Idle direction（發展方向）
 
-The player picks **one primary and one secondary** policy. The island then runs itself: press **T** for the next turn. Manual building clicks are not required.
+The player picks **one primary and one secondary** policy. The island then runs itself **once per hour**. There is no turn key.
 
 | | |
 |---|---|
-| SQL | `hakoniwa/sql/hakoniwa_sim.sql` (loaded into SQLite; the turn reads this file only) |
+| SQL | `hakoniwa/sql/hakoniwa_sim.sql` (loaded into SQLite; the hourly settle reads this file only) |
 | Tables | `policies` (100), `policy_effects`, `policy_exclusions`, `axis_bonuses`, `policy_bonuses`, `buildings`, `spawn_rules`, `disasters`, `disaster_effects`, `disaster_mods`, `sim_constants` |
 | Axes | 經濟、軍事、文化、信仰、科技、人口、貿易、防災、擴張、福利 — 10 policies each |
-| Turn | Apply those two rows (secondary at `secondary_percent`), roll at most one `spawn_rules` building onto a legal tile and record it in the codex, roll at most one disaster whose chance `disaster_mods` shifts when 防災（or another listed axis）is selected, write one `方向：…` log line |
+| Hour | `last_settled_at` plus 3600s. Each due hour runs one full turn: primary effects in full, secondary at `secondary_percent`, at most one `spawn_rules` building (codex), at most one disaster (`disaster_mods`, including 防災), one `方向：…` log line |
+| Server | `hakoniwa_server` lifespan catches up missed hours, then sleeps until the next boundary and calls `store.settle_due`. `GET /health` reports `seconds_until_settle` |
+| Desktop Pet | While 箱庭島 is open, a 60s timer notices the hour. **Online:** `GET /api/v1/island` and refresh the HUD and log. **Offline:** `IslandState.settle_due` on the local JSON, including hours that passed while the window was closed. No modal, no T key |
+| Direction | 資訊 → 島嶼方針. Online, the pair is `POST /api/v1/island/direction` onto the live island so the next hour uses it. 建築 opens 建築圖鑑（已見／未見） |
 | Seed | `sim_seed` is stored on the island. Same seed + same two policies replay the same autonomous rolls |
-| UI | 資訊 → 島嶼方針. 建築 icon opens 建築圖鑑（已見／未見） |
 
 Check: `python -m hakoniwa.autonomy_smoke`
 

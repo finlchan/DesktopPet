@@ -2894,6 +2894,12 @@ def test_dialog_import_offscreen():
 
     dlg = HakoniwaIslandDialog(None, None)
     assert "箱庭島" in dlg.windowTitle()
+    # T used to advance a turn. Hotel still uses that key as a hidden tool
+    # shortcut; the turn itself is the hourly settle timer.
+    assert not hasattr(dlg, "_shortcut_next_turn")
+    assert not hasattr(dlg, "_next_turn")
+    assert dlg._settle_timer.isActive()
+    assert dlg._settle_timer.interval() == 60_000
     assert dlg.state.land_count() == 7
     assert dlg._online is False
     assert "本機" in dlg.conn_status.text()

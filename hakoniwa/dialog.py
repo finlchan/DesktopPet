@@ -2048,7 +2048,7 @@ class HakoniwaIslandDialog(QDialog):
         self.map = HakoniwaMapWidget(self.state)
         self.map.cell_clicked.connect(self._on_cell_clicked)
         self.hud = HakoniwaMapHud(self.map)
-        self.hud._persist_profile = self._cache_local
+        self.hud._persist_profile = self._persist_profile
         self.hud._refresh_profile = self._refresh_ui
         self.stats = self.hud.stats
         self.sel_label = self.hud.sel_label
@@ -2155,9 +2155,17 @@ class HakoniwaIslandDialog(QDialog):
             self._set_offline("本機模式（JSON 存檔）")
         self._refresh_ui()
         self.hud._layout_overlays()
+        from .model import SETTLE_POLL_MS
+
+        self._settle_timer = QTimer(self)
+        self._settle_timer.setInterval(SETTLE_POLL_MS)
+        self._settle_timer.timeout.connect(self._settle_tick)
+        self._settle_timer.start()
+        # Hours that passed while the window was closed settle immediately.
+        self._settle_tick()
 
     def _install_shortcuts(self) -> None:
-        """Optional keyboard shortcuts for local play (tools / turn / view).
+        """Optional keyboard shortcuts for local play (tools / view).
 
         Ignored while typing in guestbook / server URL fields.
         """
@@ -2168,9 +2176,7 @@ class HakoniwaIslandDialog(QDialog):
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
             sc.activated.connect(lambda k=key: self._shortcut_tool(k))
 
-        sc_turn = QShortcut(QKeySequence(Qt.Key.Key_T), self)
-        sc_turn.setContext(Qt.ShortcutContext.WindowShortcut)
-        sc_turn.activated.connect(self._shortcut_next_turn)
+        # Turns are not a keypress. The hourly settle loop advances the sim.
 
         sc_save = QShortcut(QKeySequence(Qt.Key.Key_S), self)
         sc_save.setContext(Qt.ShortcutContext.WindowShortcut)
@@ -2206,11 +2212,6 @@ class HakoniwaIslandDialog(QDialog):
         if btn is None or not btn.isEnabled():
             return
         self._do_action(kind)
-
-    def _shortcut_next_turn(self) -> None:
-        if self._typing_in_field():
-            return
-        self._next_turn()
 
     def _shortcut_save(self) -> None:
         if self._typing_in_field():
@@ -2424,6 +2425,70 @@ class HakoniwaIslandDialog(QDialog):
             save_island(self.state, self._save_path)
         except OSError:
             pass
+
+    def _persist_profile(self) -> None:
+        """Save the direction locally, and onto the live server when connected."""
+        self._cache_local()
+        if not (self._online and self.remote is not None):
+            return
+        try:
+            out = self.remote.set_direction(
+                self.state.direction_primary,
+                self.state.direction_secondary,
+            )
+        except HakoniwaRemoteError as e:
+            self._drop_to_local_on_error(e)
+            return
+        if not out.ok:
+            return
+        self._apply_island(out.island)
+        self._cache_local()
+        self._refresh_ui()
+
+    def _announce_settle(self, notes: List[str]) -> None:
+        """Show the hour's direction line on the marquee. No modal."""
+        lines: List[str] = []
+        for note in notes:
+            text = str(note).strip()
+            if text.startswith("方向") or "方向：" in text:
+                lines.append(text)
+        if not lines:
+            return
+        # Catch-up can cover many hours. Show the latest settles, not the oldest.
+        self.hud.set_alerts([f"【結算】{line}" for line in lines[-3:]])
+
+    def _settle_local(self) -> None:
+        before = self.state.turn
+        notes = self.state.settle_due()
+        if self.state.turn == before and not notes:
+            return
+        self._cache_local()
+        self._refresh_ui()
+        self._announce_settle(notes)
+
+    def _settle_tick(self) -> None:
+        """Notice an hourly settle. Online reads the server; offline runs it."""
+        if self._online and self.remote is not None:
+            try:
+                island = self.remote.get_island()
+            except HakoniwaRemoteError as e:
+                self._drop_to_local_on_error(e)
+                self._settle_local()
+                return
+            advanced = (
+                int(island.turn) != int(self.state.turn)
+                or str(island.last_settled_at) != str(self.state.last_settled_at)
+            )
+            if not advanced:
+                return
+            previous = list(self.state.log)
+            self._apply_island(island)
+            self._cache_local()
+            self._refresh_ui()
+            fresh = [line for line in island.log if line not in previous]
+            self._announce_settle(fresh)
+            return
+        self._settle_local()
 
     def _connect_server(self, silent_ok: bool = False) -> None:
         url = self.server_url.text().strip()
@@ -2928,24 +2993,6 @@ class HakoniwaIslandDialog(QDialog):
         if msg != "ok":
             QMessageBox.information(self, "箱庭島", msg)
         self._refresh_ui()
-
-    def _next_turn(self) -> None:
-        if self._online and self.remote is not None:
-            try:
-                out = self.remote.next_turn()
-                self._apply_island(out.island)
-                self._cache_local()
-                self._refresh_ui()
-                QMessageBox.information(
-                    self, "回合結果", "\n".join(out.notes or ["（無）"])
-                )
-                return
-            except HakoniwaRemoteError as e:
-                self._drop_to_local_on_error(e)
-
-        notes = self.state.next_turn()
-        self._refresh_ui()
-        QMessageBox.information(self, "回合結果", "\n".join(notes))
 
     def _save(self) -> None:
         path = save_island(self.state, self._save_path)

@@ -11,7 +11,13 @@ from __future__ import annotations
 import random
 
 from hakoniwa.autonomy import direction_deltas, run_autonomous_turn
-from hakoniwa.model import IslandState
+from hakoniwa.model import (
+    SETTLE_CATCHUP_CAP,
+    SETTLE_INTERVAL_SEC,
+    IslandState,
+    _parse_utc_iso,
+    _utc_from_epoch,
+)
 from hakoniwa.simdb import (
     SQL_PATH,
     SQL_REPO_PATH,
@@ -56,6 +62,94 @@ def _play(seed: int, turns: int = 6):
     return frames
 
 
+def _test_hourly_settle() -> None:
+    """The unattended clock runs the same sim. A key is not involved."""
+    assert SETTLE_INTERVAL_SEC == 3600
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 4242
+    assert state.cycle_direction("econ_01") == "ok"
+    assert state.cycle_direction("saf_01") == "ok"
+    last = _parse_utc_iso(state.last_settled_at)
+    assert last is not None
+    assert state.seconds_until_settle(last + 3599) == 1
+    assert state.settle_due(last + 3599) == []
+    assert state.turn == 1
+    random.seed(0)
+    notes = state.settle_due(last + 2 * SETTLE_INTERVAL_SEC)
+    assert state.turn == 3
+    assert any(note.startswith("方向：") for note in notes)
+    assert _parse_utc_iso(state.last_settled_at) == last + 2 * SETTLE_INTERVAL_SEC
+    assert state.settle_due(last + 2 * SETTLE_INTERVAL_SEC) == []
+    terrains = [cell.terrain for row in state.cells for cell in row]
+    assert "sea" in terrains and "shallow" in terrains
+
+    def once(now: int):
+        random.seed(0)
+        island = IslandState.new_game()
+        island.sim_seed = 4242
+        island.last_settled_at = _utc_from_epoch(1_700_000_000)
+        island.cycle_direction("econ_01")
+        island.cycle_direction("saf_01")
+        island.settle_due(now)
+        return (
+            island.turn,
+            island.funds,
+            island.food,
+            island.population,
+            island.military,
+            tuple(island.codex),
+        )
+
+    assert once(1_700_000_000 + SETTLE_INTERVAL_SEC) == once(
+        1_700_000_000 + SETTLE_INTERVAL_SEC
+    )
+
+    # A long gap catches up in capped slices, still on the same clock.
+    random.seed(1)
+    late = IslandState.new_game()
+    late.sim_seed = 3
+    late.direction_primary = "mil_04"
+    origin = _parse_utc_iso(late.last_settled_at)
+    assert origin is not None
+    late.settle_due(origin + (SETTLE_CATCHUP_CAP + 10) * SETTLE_INTERVAL_SEC)
+    assert late.turn == 1 + SETTLE_CATCHUP_CAP
+    assert _parse_utc_iso(late.last_settled_at) == (
+        origin + SETTLE_CATCHUP_CAP * SETTLE_INTERVAL_SEC
+    )
+
+    import tempfile
+    from pathlib import Path
+
+    from hakoniwa_server.store import IslandStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = IslandStore(Path(tmp))
+        store._state.sim_seed = 7
+        assert store._state.set_direction("econ_01", "saf_01") == "ok"
+        stamp = _parse_utc_iso(store._state.last_settled_at)
+        assert stamp is not None
+        random.seed(0)
+        settled, blob = store.settle_due(stamp + SETTLE_INTERVAL_SEC)
+        assert blob["turn"] == 2
+        assert any(note.startswith("方向") for note in settled)
+        older = IslandState.from_dict(blob)
+        older.turn = 1
+        older.last_settled_at = _utc_from_epoch(stamp)
+        older.direction_primary = "mil_04"
+        older.direction_secondary = ""
+        kept = store.replace(older)
+        assert kept["turn"] == 2
+        assert kept["direction_primary"] == "mil_04"
+        msg, directed = store.set_direction("econ_01", "saf_01")
+        assert msg == "ok"
+        assert directed["turn"] == 2
+        assert directed["direction_secondary"] == "saf_01"
+        blocked, _blocked_island = store.set_direction("econ_01", "econ_02")
+        assert blocked != "ok"
+        assert store.snapshot()["direction_secondary"] == "saf_01"
+
+
 def test_autonomous_turn() -> None:
     rng_state = random.getstate()
     try:
@@ -89,6 +183,8 @@ def _test_autonomous_turn() -> None:
     assert con.execute(
         "SELECT COUNT(*) FROM disaster_mods WHERE axis_id = 'saf'"
     ).fetchone()[0] >= 1
+
+    _test_hourly_settle()
 
     bare = IslandState.new_game()
     funds, food, military = bare.funds, bare.food, bare.military

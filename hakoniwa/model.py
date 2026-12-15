@@ -25,6 +25,7 @@ Color-block placeholders only — user art later.
 
 from __future__ import annotations
 
+import calendar
 import random
 import time
 import uuid
@@ -1113,8 +1114,33 @@ class Monster:
         return cls(kind=kind, i=i, j=j, hp=hp)
 
 
+# One autonomous sim turn per hour. The player does not press a key to advance.
+SETTLE_INTERVAL_SEC = 3600
+# A bad or very old stamp must not run thousands of turns in one wake-up.
+SETTLE_CATCHUP_CAP = 168
+# The window looks this often. The sim still moves only when an hour is due.
+SETTLE_POLL_MS = 60_000
+
+
 def _utc_now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _utc_from_epoch(epoch: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(epoch)))
+
+
+def _parse_utc_iso(text: str) -> Optional[int]:
+    """UTC ISO ``YYYY-MM-DDTHH:MM:SSZ`` → epoch seconds, or None."""
+    raw = str(text or "").strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1]
+    if not raw:
+        return None
+    try:
+        return int(calendar.timegm(time.strptime(raw, "%Y-%m-%dT%H:%M:%S")))
+    except (OverflowError, ValueError):
+        return None
 
 
 def _parse_comments(raw: Any) -> List[GuestbookEntry]:
@@ -1195,6 +1221,8 @@ class IslandState:
     direction_primary: str = ""
     direction_secondary: str = ""
     sim_seed: int = 0  # 0 → derived in __post_init__; saved so replays match
+    # UTC ISO. The next sim turn is due one hour after this stamp.
+    last_settled_at: str = ""
     military: int = 0  # idle 軍備，不進頂部狀態列
     codex: List[str] = field(default_factory=list)  # buildings that have appeared
     cells: List[List[Cell]] = field(default_factory=list)
@@ -1216,6 +1244,10 @@ class IslandState:
             self.sim_seed = 0
         if self.sim_seed <= 0:
             self.sim_seed = _stable_seed(self.island_id, self.created_at)
+        if not str(self.last_settled_at or "").strip():
+            self.last_settled_at = _utc_now_iso()
+        else:
+            self.last_settled_at = str(self.last_settled_at).strip()
         try:
             self.military = max(0, int(self.military or 0))
         except (TypeError, ValueError):
@@ -1226,8 +1258,8 @@ class IslandState:
             self.cells = self._new_map()
             self._log("島已生成：中央 7 格陸地（泥／草），沿岸淺灘，其餘為海。")
             self._log(
-                "尚未選定發展方向。資訊→島嶼方針：選一條主方針與一條副方針，"
-                "之後每回合自動結算與建設。"
+                "尚未選定發展方向。資訊→島嶼方針：選一條主方針與一條副方針。"
+                "選定後每小時自動結算，不用按鍵推進回合。"
             )
         self.scan_codex()
         self._ensure_secretary()
@@ -1289,6 +1321,62 @@ class IslandState:
             return reason
         self.direction_secondary = pid
         return "ok"
+
+    def set_direction(self, primary: str, secondary: str) -> str:
+        """Set both direction slots at once. Empty primary clears the pair."""
+        from .simdb import exclusion_reason, policy_row
+
+        primary = str(primary or "").strip()
+        secondary = str(secondary or "").strip()
+        if secondary and not primary:
+            primary, secondary = secondary, ""
+        if primary and policy_row(primary) is None:
+            return "沒有這條方針"
+        if secondary and policy_row(secondary) is None:
+            return "沒有這條方針"
+        if primary and secondary and primary == secondary:
+            secondary = ""
+        if primary and secondary:
+            reason = exclusion_reason(primary, secondary)
+            if reason:
+                return reason
+        self.direction_primary = primary
+        self.direction_secondary = secondary
+        return "ok"
+
+    def seconds_until_settle(self, now: Optional[float] = None) -> int:
+        """Seconds until the next hourly sim turn. 0 means at least one is due."""
+        now_i = int(time.time() if now is None else now)
+        last = _parse_utc_iso(self.last_settled_at)
+        if last is None:
+            return SETTLE_INTERVAL_SEC
+        remain = SETTLE_INTERVAL_SEC - (now_i - last)
+        if remain <= 0:
+            return 0
+        return int(remain)
+
+    def settle_due(self, now: Optional[float] = None) -> List[str]:
+        """Run ``next_turn`` once for each elapsed hour since ``last_settled_at``.
+
+        This is the unattended loop. A fresh island (no stamp yet) only stamps
+        the clock and waits a full hour. Notes are the combined turn notes.
+        """
+        now_i = int(time.time() if now is None else now)
+        last = _parse_utc_iso(self.last_settled_at)
+        if last is None:
+            self.last_settled_at = _utc_from_epoch(now_i)
+            return []
+        if now_i < last:
+            return []
+        due = (now_i - last) // SETTLE_INTERVAL_SEC
+        if due <= 0:
+            return []
+        due = min(int(due), SETTLE_CATCHUP_CAP)
+        notes: List[str] = []
+        for _ in range(due):
+            notes.extend(self.next_turn())
+        self.last_settled_at = _utc_from_epoch(last + due * SETTLE_INTERVAL_SEC)
+        return notes
 
     def _log(self, msg: str) -> None:
         self.log.append(msg)
@@ -3359,6 +3447,7 @@ class IslandState:
             "direction_primary": self.direction_primary,
             "direction_secondary": self.direction_secondary,
             "sim_seed": int(self.sim_seed),
+            "last_settled_at": self.last_settled_at,
             "military": int(self.military),
             "codex": list(self.codex),
             "cells": [[c.to_dict() for c in row] for row in self.cells],
@@ -3413,6 +3502,7 @@ class IslandState:
             raw_seed = int(data.get("sim_seed") or 0)
         except (TypeError, ValueError):
             raw_seed = 0
+        raw_settled = str(data.get("last_settled_at") or "").strip()
         try:
             raw_military = int(data.get("military") or 0)
         except (TypeError, ValueError):
@@ -3445,6 +3535,7 @@ class IslandState:
             direction_primary=raw_primary,
             direction_secondary=raw_secondary,
             sim_seed=raw_seed,
+            last_settled_at=raw_settled,
             military=raw_military,
             codex=list(raw_codex),
             cells=parsed if ok else [],
