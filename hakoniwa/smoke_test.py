@@ -3024,27 +3024,33 @@ def test_dialog_import_offscreen():
     assert dlg.hud._profile_tab_buttons["policy"].isChecked()
     page = dlg.hud.policy_page_text()
     for title in (
-        "糧食與民生方針",
-        "工商與經濟方針",
-        "環保與災害方針",
-        "國防與對外戰備方針",
+        "經濟",
+        "軍事",
+        "文化",
+        "信仰",
+        "科技",
+        "人口",
+        "貿易",
+        "防災",
+        "擴張",
+        "福利",
     ):
-        assert title in page
-    assert "緊急糧食配給制" in page
-    assert "更換費用 20" in page
-    assert "緩衝 2 回合" in page
-    assert "重觀光" not in page
-    assert "重軍備" not in page
-    dlg.state.policy_orders = [("ration", 2)]
+        assert title in page, title
+    assert "主方針" in page and "副方針" in page
+    assert "自由港市" in page
+    assert len(dlg.hud._policy_buttons) == 100
+    assert dlg.state.cycle_direction("econ_01") == "ok"
+    blocked = dlg.state.cycle_direction("econ_02")
+    assert blocked != "ok"
+    dlg.hud._direction_notice = blocked
     dlg.hud.refresh_island_profile(dlg.state)
     page = dlg.hud.policy_page_text()
-    assert "實施中" in page
-    assert "剩餘 2 回合" in page
-    assert "1／1" in page
-    assert dlg.hud._policy_buttons["ration"].isChecked()
-    assert not dlg.hud._policy_buttons["intensive"].isEnabled()
-    assert not dlg.hud._policy_buttons["deter"].isEnabled()
-    dlg.state.policy_orders = []
+    assert "自由港市　主" in page or "自由港市　主" in dlg.hud._policy_buttons["econ_01"].text()
+    assert dlg.hud._policy_buttons["econ_01"].isChecked()
+    assert not dlg.hud._policy_buttons["econ_02"].isEnabled()
+    dlg.state.direction_primary = ""
+    dlg.state.direction_secondary = ""
+    dlg.hud._direction_notice = ""
     dlg.hud.refresh_island_profile(dlg.state)
     dlg.hud.show_island_profile_page("secretary")
     assert "艾莉絲" in dlg.hud.island_profile_body.text()
@@ -3141,7 +3147,8 @@ def test_dialog_import_offscreen():
     for btn in dlg.hud.tools_drawer.findChildren(QPushButton):
         label = btn.text() or ""
         assert not any(bit in label for bit in footer_labels), label
-    assert dlg.hud.build_place_btn.text() == "放置"
+    assert dlg.hud.build_place_btn.isHidden()
+    assert dlg.hud.build_detail_title.text() == "建築圖鑑"
     dlg.hud.tools_btn.setChecked(False)
     assert dlg.hud.tools_drawer.isHidden()
     dlg.hud.icon_bar.button("settings").setChecked(True)
@@ -3219,7 +3226,7 @@ def test_dialog_import_offscreen():
     assert str(COST_FARM) in dlg.tool_buttons["farm"].text()
     assert "防衛" in dlg.tool_buttons["defense"].text()
     assert "飛彈基地" in dlg.tool_buttons["missile_base"].text()
-    # Building nav: List Row Fill categories + detail pane (no thumbnails).
+    # Building drawer is a codex: categories stay, rows are 已見／未見.
     from hakoniwa.list_row_fill import (
         LIST_ROW_ANIM_MS,
         HakoniwaListRowFillItem,
@@ -3228,27 +3235,23 @@ def test_dialog_import_offscreen():
     assert len(dlg._category_names) >= 5
     assert "生産" in dlg._category_names and "港湾" in dlg._category_names
     assert "軍事" in dlg._category_names
+    assert "開発" not in dlg._category_names and "開發" not in dlg._category_names
     assert "生産" in dlg._category_rows
     assert isinstance(dlg._category_rows["生産"], HakoniwaListRowFillItem)
     assert LIST_ROW_ANIM_MS == 500
-    # Number on every category row (01…).
-    assert dlg._category_rows["開發"].index == 1
-    assert "住居" in dlg._category_names
-    assert dlg._category_rows["住居"].index == 2
-    assert dlg._category_rows["生産"].index == 3
+    assert dlg._category_names[0] == "住居"
+    assert dlg._category_rows["住居"].index == 1
     assert "onsen_village" in dlg._tree_items
-    assert "🔒" in dlg._tree_items["onsen_village"].title
+    assert "未見" in dlg._tree_items["onsen_village"].title
     assert "village" in dlg._tree_items
-    assert "🔒" in dlg._tree_items["village"].title
-    # Children default collapsed.
+    assert "未見" in dlg._tree_items["village"].title
     for name in dlg._category_names:
         assert dlg.is_category_expanded(name) is False
         assert dlg._category_panels[name].isHidden()
     assert "shipyard" in dlg._tree_items
-    assert "🔒" in dlg._tree_items["shipyard"].title
-    assert "🔒" in dlg._tree_items["missile_base"].title
+    assert "未見" in dlg._tree_items["shipyard"].title
+    assert "未見" in dlg._tree_items["farm"].title
     assert "🔒" not in dlg._tree_items["farm"].title
-    # Expand 港湾 → Timeline Draw plays; select a locked row.
     from hakoniwa.timeline_draw import TIMELINE_ANIM_MS, TimelineDrawPanel
 
     assert TIMELINE_ANIM_MS == 2400
@@ -3257,14 +3260,13 @@ def test_dialog_import_offscreen():
     harbor_panel = dlg._category_panels["港湾"]
     assert isinstance(harbor_panel, TimelineDrawPanel)
     assert not harbor_panel.isHidden()
-    # Animation started from 0; snap complete so nodes are hittable in smoke.
     assert harbor_panel.drawProgress < 1.0 or harbor_panel._anim.state() != 0
     harbor_panel.snap_complete()
     assert harbor_panel.drawProgress == 1.0
     dlg._select_build_child("shipyard")
     assert "造船" in dlg.hud.build_detail_title.text()
-    assert not dlg.hud.build_place_btn.isEnabled()
-    # Unlock defense → missile_base row clears lock (top up for 防衛＋飛彈費用).
+    assert "未見" in dlg.hud.build_detail_status.text()
+    assert dlg.hud.build_place_btn.isHidden()
     dlg.state.funds = max(dlg.state.funds, COST_DEFENSE + COST_MISSILE_BASE + 50)
     assert dlg.state.place_building(*grass, "defense") == "ok"
     # Pick another empty grass for the unlocked 飛彈基地.
@@ -3294,7 +3296,7 @@ def test_dialog_import_offscreen():
         other_grass = dirt
     dlg._on_cell_clicked(*other_grass)
     dlg._refresh_toolbar()
-    assert "🔒" not in dlg._tree_items["missile_base"].title
+    assert "已見" in dlg._tree_items["defense"].title
     assert dlg.tool_buttons["missile_base"].isEnabled()
 
     # Map pan/zoom API.
@@ -4895,6 +4897,9 @@ def main():
     test_info_policy_secretary_achievements()
     test_catalog_costs()
     test_new_island_and_loop()
+    from hakoniwa.autonomy_smoke import test_autonomous_turn
+
+    test_autonomous_turn()
     test_guestbook_local()
     test_settlements_and_disasters()
     test_settlements_use_building_paint_path()

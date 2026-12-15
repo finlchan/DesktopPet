@@ -191,6 +191,42 @@ def settlement_keys_for_tree() -> Tuple[str, ...]:
     return tuple(keys)
 
 
+# Commands stay on hidden shortcut buttons. The drawer itself is a codex.
+_CODEX_COMMANDS = frozenset(
+    {
+        "landfill",
+        "level",
+        "raise",
+        "excavate",
+        "afforest",
+        "harvest",
+        "remove",
+        "attract",
+        "export",
+        "deposit",
+        "withdraw",
+        "buy_food",
+        "missile",
+        "wait",
+        "rocket_launch",
+    }
+)
+
+
+def codex_tree_categories() -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
+    """Building encyclopedia rows: seen / not seen, no manual commands."""
+    cats: List[Tuple[str, Tuple[str, ...]]] = []
+    for name, keys in build_tree_categories():
+        kept = tuple(
+            key
+            for key in keys
+            if key and key in BUILDINGS and key not in _CODEX_COMMANDS
+        )
+        if kept:
+            cats.append((name, kept))
+    return tuple(cats)
+
+
 def build_tree_categories() -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
     """Categories for the drawer tree (includes 住居 when applicable)."""
     cats: List[Tuple[str, Tuple[str, ...]]] = list(_BASE_CATEGORIES)

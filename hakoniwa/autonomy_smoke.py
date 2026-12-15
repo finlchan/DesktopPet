@@ -1,0 +1,264 @@
+"""Headless checks for the idle direction turn.
+
+Run: ``python -m hakoniwa.autonomy_smoke``
+
+The numbers under test are whatever ``hakoniwa/sql/hakoniwa_sim.sql`` says.
+A mutated in-memory copy proves the turn reads that database.
+"""
+
+from __future__ import annotations
+
+import random
+
+from hakoniwa.autonomy import direction_deltas, run_autonomous_turn
+from hakoniwa.model import IslandState
+from hakoniwa.simdb import (
+    SQL_PATH,
+    SQL_REPO_PATH,
+    connect,
+    reset_cache,
+)
+
+
+def _terrains(state: IslandState):
+    return [[c.terrain for c in row] for row in state.cells]
+
+
+def _buildings(state: IslandState):
+    return tuple(
+        (i, j, c.building)
+        for i, row in enumerate(state.cells)
+        for j, c in enumerate(row)
+        if c.building
+    )
+
+
+def _play(seed: int, turns: int = 6):
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = seed
+    assert state.cycle_direction("econ_01") == "ok"
+    assert state.cycle_direction("saf_01") == "ok"
+    frames = []
+    for _ in range(turns):
+        notes = state.next_turn()
+        frames.append(
+            (
+                state.funds,
+                state.food,
+                state.population,
+                state.military,
+                tuple(state.codex),
+                _buildings(state),
+                tuple(note for note in notes if note.startswith("方向")),
+            )
+        )
+    return frames
+
+
+def test_autonomous_turn() -> None:
+    rng_state = random.getstate()
+    try:
+        _test_autonomous_turn()
+    finally:
+        reset_cache()
+        random.setstate(rng_state)
+
+
+def _test_autonomous_turn() -> None:
+    assert SQL_PATH.is_file(), SQL_PATH
+    assert SQL_REPO_PATH == "hakoniwa/sql/hakoniwa_sim.sql"
+    con = connect()
+    assert con.execute("SELECT COUNT(*) FROM axes").fetchone()[0] == 10
+    assert con.execute("SELECT COUNT(*) FROM policies").fetchone()[0] == 100
+    per_axis = con.execute(
+        "SELECT COUNT(*) FROM policies GROUP BY axis_id"
+    ).fetchall()
+    assert [row[0] for row in per_axis] == [10] * 10
+    missing = con.execute(
+        """
+        SELECT p.id FROM policies p
+        LEFT JOIN policy_effects e ON e.policy_id = p.id
+        WHERE e.policy_id IS NULL
+        """
+    ).fetchall()
+    assert not missing
+    assert con.execute("SELECT COUNT(*) FROM policy_exclusions").fetchone()[0] >= 10
+    assert con.execute("SELECT COUNT(*) FROM spawn_rules").fetchone()[0] >= 20
+    assert con.execute("SELECT COUNT(*) FROM disasters").fetchone()[0] >= 4
+    assert con.execute(
+        "SELECT COUNT(*) FROM disaster_mods WHERE axis_id = 'saf'"
+    ).fetchone()[0] >= 1
+
+    bare = IslandState.new_game()
+    funds, food, military = bare.funds, bare.food, bare.military
+    assert run_autonomous_turn(bare) == []
+    assert (bare.funds, bare.food, bare.military) == (funds, food, military)
+
+    blocked = IslandState.new_game()
+    assert blocked.cycle_direction("econ_01") == "ok"
+    assert blocked.cycle_direction("econ_02") != "ok"
+    assert blocked.direction_secondary == ""
+    assert blocked.cycle_direction("saf_01") == "ok"
+    assert blocked.cycle_direction("econ_01") == "ok"
+    assert blocked.direction_primary == "saf_01"
+    assert blocked.direction_secondary == ""
+
+    left = _play(4242)
+    right = _play(4242)
+    assert left == right
+    assert any(frame[6] and frame[6][0].startswith("方向：") for frame in left)
+    assert any(frame[4] or "自動建設" in frame[6][0] for frame in left if frame[6])
+
+    quiet = IslandState.new_game()
+    quiet.sim_seed = 11
+    quiet.direction_primary = "mil_04"
+    expected_military = direction_deltas(quiet)["military"]
+    notes = quiet.next_turn()
+    assert any(note.startswith("方向：專守防衛") for note in notes)
+    assert quiet.military == expected_military
+
+    land = IslandState.new_game()
+    land.sim_seed = 5
+    land.direction_primary = "econ_01"
+    land.direction_secondary = "saf_01"
+    before = _terrains(land)
+    shallow = sum(cell == "shallow" for row in before for cell in row)
+    sea = sum(cell == "sea" for row in before for cell in row)
+    assert shallow > 0 and sea > 0
+    run_autonomous_turn(land)
+    assert _terrains(land) == before
+
+    saved = IslandState.new_game()
+    saved.sim_seed = 99
+    saved.direction_primary = "mil_04"
+    saved.direction_secondary = "wel_04"
+    saved.remember_building("farm")
+    loaded = IslandState.from_dict(saved.to_dict())
+    assert loaded.sim_seed == 99
+    assert loaded.direction_primary == "mil_04"
+    assert loaded.direction_secondary == "wel_04"
+    assert loaded.codex == ["farm"]
+
+    try:
+        live = connect()
+        live.execute(
+            """
+            UPDATE policy_effects SET amount = 77
+            WHERE policy_id = 'econ_01' AND stat = 'funds'
+            """
+        )
+        reader = IslandState.new_game()
+        reader.direction_primary = "econ_01"
+        got = direction_deltas(reader)["funds"]
+        rows = live.execute(
+            """
+            SELECT amount FROM policy_effects
+            WHERE policy_id = 'econ_01' AND stat = 'funds'
+            """
+        ).fetchall()
+        assert got == sum(int(row[0]) for row in rows) == 77
+
+        live.execute("UPDATE sim_constants SET value = '100' WHERE key = 'secondary_percent'")
+        reader.direction_secondary = "wel_05"
+        both = direction_deltas(reader)
+        primary_food = live.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0) FROM policy_effects
+            WHERE policy_id = 'econ_01' AND stat = 'food'
+            """
+        ).fetchone()[0]
+        secondary_food = live.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0) FROM policy_effects
+            WHERE policy_id = 'wel_05' AND stat = 'food'
+            """
+        ).fetchone()[0]
+        # 100% secondary, different axes: food is primary + secondary + axis bonus.
+        axis_food = live.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0) FROM axis_bonuses
+            WHERE stat = 'food'
+              AND ((axis_a = 'econ' AND axis_b = 'wel')
+                   OR (axis_a = 'wel' AND axis_b = 'econ'))
+            """
+        ).fetchone()[0]
+        pair_food = live.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0) FROM policy_bonuses
+            WHERE stat = 'food'
+              AND ((policy_a = 'econ_01' AND policy_b = 'wel_05')
+                   OR (policy_a = 'wel_05' AND policy_b = 'econ_01'))
+            """
+        ).fetchone()[0]
+        assert both["food"] == int(primary_food) + int(secondary_food) + int(axis_food) + int(pair_food)
+
+        live.execute("UPDATE disasters SET chance_bp = 0")
+        live.execute("UPDATE disasters SET chance_bp = 10000 WHERE id = 'blight'")
+        live.execute("DELETE FROM disaster_mods")
+        hit = IslandState.new_game()
+        hit.sim_seed = 1
+        hit.direction_primary = "econ_01"
+        hit_notes = run_autonomous_turn(hit)
+        assert hit_notes and "蟲害" in hit_notes[0]
+
+        live.execute(
+            "INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES ('blight', 'saf', -10000)"
+        )
+        missed = IslandState.new_game()
+        missed.sim_seed = 1
+        missed.direction_primary = "saf_01"
+        missed_notes = run_autonomous_turn(missed)
+        assert missed_notes and "蟲害" not in missed_notes[0]
+
+        live.execute("DELETE FROM spawn_rules")
+        live.execute(
+            """
+            INSERT INTO spawn_rules (
+              id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
+              requires_building, max_count
+            ) VALUES (1, 'farm', 'econ', 1, 10000, 1, 0, '', 4)
+            """
+        )
+        built = IslandState.new_game()
+        built.sim_seed = 1
+        built.direction_primary = "econ_04"
+        spawned = run_autonomous_turn(built)
+        assert built.building_count("farm") == 1
+        assert "farm" in built.codex
+        assert spawned and "自動建設農場" in spawned[0]
+        assert _terrains(built)  # map still there
+        assert sum(c.terrain == "shallow" for row in built.cells for c in row) == shallow
+    finally:
+        reset_cache()
+
+    # Cache must be the file again, not the mutated copy.
+    assert connect().execute(
+        "SELECT amount FROM policy_effects WHERE policy_id = 'econ_01' AND stat = 'funds'"
+    ).fetchone()[0] != 77
+    print("autonomous turn OK")
+
+
+def _demo() -> None:
+    """Print a short idle game. Same seed prints the same lines."""
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 4242
+    state.cycle_direction("econ_01")
+    state.cycle_direction("saf_01")
+    print(f"sql: {SQL_REPO_PATH}")
+    print(f"seed: {state.sim_seed}")
+    for _ in range(8):
+        notes = state.next_turn()
+        for note in notes:
+            if note.startswith("方向"):
+                print(f"t{state.turn - 1}: {note}")
+        print(
+            f"  funds={state.funds} food={state.food} pop={state.population} "
+            f"mil={state.military} codex={','.join(state.codex) or '-'}"
+        )
+
+
+if __name__ == "__main__":
+    test_autonomous_turn()
+    _demo()

@@ -1144,6 +1144,29 @@ def _parse_monsters(raw: Any, size: int) -> List[Monster]:
     return out
 
 
+def _stable_seed(island_id: str, created_at: str) -> int:
+    """Replay seed from the island identity. Not Python's salted hash()."""
+    n = 2166136261
+    for ch in f"{island_id}|{created_at}":
+        n = ((n ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+    return n or 1
+
+
+def _clean_codex(raw: Any) -> List[str]:
+    """Seen building ids, first-seen order, unknown keys dropped."""
+    out: List[str] = []
+    seen = set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        key = str(item or "")
+        if not key or key not in BUILDINGS or key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
 @dataclass
 class IslandState:
     size: int = GRID_SIZE
@@ -1167,6 +1190,13 @@ class IslandState:
     secretary_slots: int = SECRETARY_SLOT_START
     research: Dict[str, int] = field(default_factory=dict)
     dialogue_dismissed: str = ""
+    # Idle direction. Empty until the player picks 主方針／副方針.
+    # Only those two rows from hakoniwa/sql/hakoniwa_sim.sql apply each turn.
+    direction_primary: str = ""
+    direction_secondary: str = ""
+    sim_seed: int = 0  # 0 → derived in __post_init__; saved so replays match
+    military: int = 0  # idle 軍備，不進頂部狀態列
+    codex: List[str] = field(default_factory=list)  # buildings that have appeared
     cells: List[List[Cell]] = field(default_factory=list)
     log: List[str] = field(default_factory=list)
     comments: List[GuestbookEntry] = field(default_factory=list)
@@ -1178,9 +1208,28 @@ class IslandState:
             self.created_at = _utc_now_iso()
         if not str(self.player_name or "").strip():
             self.player_name = "島主"
-        if not self.cells:
+        self.direction_primary = str(self.direction_primary or "")
+        self.direction_secondary = str(self.direction_secondary or "")
+        try:
+            self.sim_seed = int(self.sim_seed or 0)
+        except (TypeError, ValueError):
+            self.sim_seed = 0
+        if self.sim_seed <= 0:
+            self.sim_seed = _stable_seed(self.island_id, self.created_at)
+        try:
+            self.military = max(0, int(self.military or 0))
+        except (TypeError, ValueError):
+            self.military = 0
+        self.codex = _clean_codex(self.codex)
+        fresh = not self.cells
+        if fresh:
             self.cells = self._new_map()
             self._log("島已生成：中央 7 格陸地（泥／草），沿岸淺灘，其餘為海。")
+            self._log(
+                "尚未選定發展方向。資訊→島嶼方針：選一條主方針與一條副方針，"
+                "之後每回合自動結算與建設。"
+            )
+        self.scan_codex()
         self._ensure_secretary()
 
     def _new_map(self) -> List[List[Cell]]:
@@ -1196,6 +1245,50 @@ class IslandState:
                 if (ni, nj) not in land_set and grid[ni][nj].terrain == "sea":
                     grid[ni][nj] = Cell("shallow")
         return grid
+
+    def scan_codex(self) -> None:
+        """Remember every building currently on the map. Removals stay 已見."""
+        for row in self.cells:
+            for c in row:
+                if c.building:
+                    self.remember_building(c.building)
+
+    def remember_building(self, kind: str) -> None:
+        if not kind or kind not in BUILDINGS or kind in self.codex:
+            return
+        self.codex.append(kind)
+
+    def cycle_direction(self, pid: str) -> str:
+        """Pick or clear one development policy.
+
+        First free slot is 主方針, then 副方針. Clicking the primary promotes
+        the secondary. A pair listed in policy_exclusions is refused.
+        Returns ``ok`` or a short Chinese reason.
+        """
+        from .simdb import exclusion_reason, policy_row
+
+        pid = str(pid or "").strip()
+        if policy_row(pid) is None:
+            return "沒有這條方針"
+        if self.direction_primary == pid:
+            self.direction_primary = self.direction_secondary
+            self.direction_secondary = ""
+            return "ok"
+        if self.direction_secondary == pid:
+            self.direction_secondary = ""
+            return "ok"
+        if not self.direction_primary:
+            self.direction_primary = pid
+            if self.direction_secondary:
+                reason = exclusion_reason(pid, self.direction_secondary)
+                if reason:
+                    self.direction_secondary = ""
+            return "ok"
+        reason = exclusion_reason(self.direction_primary, pid)
+        if reason:
+            return reason
+        self.direction_secondary = pid
+        return "ok"
 
     def _log(self, msg: str) -> None:
         self.log.append(msg)
@@ -1887,11 +1980,14 @@ class IslandState:
         return self.toggle_policy(pid)
 
     def shown_income(self) -> int:
-        """Policy, secretary upkeep, and achievement modifiers for 每回合資金收支."""
+        """Policy, secretary upkeep, achievement, and idle-direction funds."""
+        from .autonomy import direction_deltas
+
         return (
             self.policy_modifier_sum("funds")
             + self.secretary_upkeep()
             + ACHIEVEMENT_INCOME_EACH * len(self.achievements)
+            + int(direction_deltas(self).get("funds", 0))
         )
 
     def shown_turn_balances(self) -> Tuple[int, int, int]:
@@ -1975,8 +2071,15 @@ class IslandState:
         food += self.secretary_food_bonus(food_gain)
         food += self.greenhouse_food()
         people += self.policy_modifier_sum("people")
+        from .autonomy import direction_deltas
+
+        idle = direction_deltas(self)
+        food += int(idle.get("food", 0))
+        people += int(idle.get("people", 0))
         if people > 0:
             people = min(max(0, 20000 - self.population), people)
+        elif people < 0:
+            people = max(-self.population, people)
         return funds, food, people
 
     def shown_air(self) -> int:
@@ -2108,6 +2211,7 @@ class IslandState:
             return f"資金不足（需要 {cost}）"
         self.funds -= cost
         c.building = kind
+        self.remember_building(kind)
         label = BUILDINGS[kind]["label"]
         self._log(f"回合 {self.turn}：在 ({i},{j}) 建設{label}（−{cost} 資金）")
         return "ok"
@@ -3177,6 +3281,10 @@ class IslandState:
         notes.extend(self.advance_policies())
         notes.extend(self.advance_research())
         notes.extend(self.advance_secretary())
+        self.scan_codex()
+        from .autonomy import run_autonomous_turn
+
+        notes.extend(run_autonomous_turn(self))
         self.dialogue_dismissed = ""
 
         self.turn += 1
@@ -3248,6 +3356,11 @@ class IslandState:
             "secretary_slots": int(self.secretary_slots),
             "research": {key: int(value) for key, value in self.research.items()},
             "dialogue_dismissed": self.dialogue_dismissed,
+            "direction_primary": self.direction_primary,
+            "direction_secondary": self.direction_secondary,
+            "sim_seed": int(self.sim_seed),
+            "military": int(self.military),
+            "codex": list(self.codex),
             "cells": [[c.to_dict() for c in row] for row in self.cells],
             "log": list(self.log[-40:]),
             "comments": [c.to_dict() for c in self.comments],
@@ -3294,6 +3407,17 @@ class IslandState:
             raw_slots = SECRETARY_SLOT_START
         raw_research = _parse_research(data.get("research"))
         raw_dismissed = str(data.get("dialogue_dismissed") or "")
+        raw_primary = str(data.get("direction_primary") or "")
+        raw_secondary = str(data.get("direction_secondary") or "")
+        try:
+            raw_seed = int(data.get("sim_seed") or 0)
+        except (TypeError, ValueError):
+            raw_seed = 0
+        try:
+            raw_military = int(data.get("military") or 0)
+        except (TypeError, ValueError):
+            raw_military = 0
+        raw_codex = data.get("codex") if isinstance(data.get("codex"), list) else []
         state = cls(
             size=size,
             turn=int(data.get("turn") or 1),
@@ -3318,6 +3442,11 @@ class IslandState:
             secretary_slots=raw_slots,
             research=raw_research,
             dialogue_dismissed=raw_dismissed,
+            direction_primary=raw_primary,
+            direction_secondary=raw_secondary,
+            sim_seed=raw_seed,
+            military=raw_military,
+            codex=list(raw_codex),
             cells=parsed if ok else [],
             log=[str(x) for x in (data.get("log") or [])][-80:],
             comments=_parse_comments(data.get("comments")),

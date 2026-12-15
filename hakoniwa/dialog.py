@@ -58,14 +58,9 @@ from PySide6.QtWidgets import (
 
 from .alert_marquee import AlertMarquee
 from .build_tree import (
-    build_tree_categories,
-    cost_for_kind,
+    codex_tree_categories,
     display_label,
-    effect_lines,
-    placement_blurb,
-    settlement_keys_for_tree,
     unlock_met,
-    unlock_prereq,
 )
 from .hud_icons import HakoniwaIconBar
 from .list_row_fill import HakoniwaListRowFillItem
@@ -122,10 +117,6 @@ from .model import (
     ACHIEVEMENT_INCOME_EACH,
     ACHIEVEMENTS,
     HARD_LOCKED_BUILDINGS,
-    POLICY_GROUPS,
-    POLICY_LEAD_TURNS,
-    POLICY_SPECS,
-    POLICY_SWAP_COST,
     RESEARCH_DRONE,
     RESEARCH_GREENHOUSE,
     RESEARCH_LURE,
@@ -134,9 +125,6 @@ from .model import (
     SECRETARY_INTERVIEW_COST,
     SECRETARY_SWITCH_COST,
     SECRETARY_TEN_COST,
-    TOWN_TO_CITY_POP,
-    VILLAGE_TO_TOWN_POP,
-    policy_effect_text,
     MOUNTAIN_FAMILY,
     MOUNTAIN_ONLY_BUILDINGS,
     PLACEABLE_BUILDINGS,
@@ -780,7 +768,7 @@ class HakoniwaMapHud(QWidget):
         detail_lay = QVBoxLayout(detail)
         detail_lay.setContentsMargins(8, 4, 4, 4)
         detail_lay.setSpacing(4)
-        self.build_detail_title = QLabel("選擇建築／指令")
+        self.build_detail_title = QLabel("建築圖鑑")
         self.build_detail_title.setObjectName("hakoniwaBuildDetailTitle")
         self.build_detail_title.setWordWrap(True)
         detail_lay.addWidget(self.build_detail_title)
@@ -806,6 +794,9 @@ class HakoniwaMapHud(QWidget):
         self.build_place_btn = QPushButton("放置")
         self.build_place_btn.setObjectName("hakoniwaBuildPlace")
         self.build_place_btn.setEnabled(False)
+        # Codex drawer does not place buildings. The button stays for older
+        # call sites and is kept out of the encyclopedia.
+        self.build_place_btn.hide()
         detail_lay.addWidget(self.build_place_btn)
         browse_row.addWidget(detail, stretch=3)
         drawer_outer.addLayout(browse_row, stretch=1)
@@ -895,18 +886,30 @@ class HakoniwaMapHud(QWidget):
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
         policy_col.addWidget(self._policy_header)
+        self._direction_notice = ""
         self._policy_group_labels: List[QLabel] = []
         self._policy_buttons: Dict[str, QPushButton] = {}
-        for title, ids in POLICY_GROUPS:
-            group = QLabel(title)
+        from .simdb import axes as sim_axes
+        from .simdb import policies as sim_policies
+
+        grouped: Dict[str, List] = {}
+        axis_labels: List[Tuple[str, str]] = []
+        for axis in sim_axes():
+            grouped[str(axis["id"])] = []
+            axis_labels.append((str(axis["id"]), str(axis["label"])))
+        for row in sim_policies():
+            grouped.setdefault(str(row["axis_id"]), []).append(row)
+        for index, (axis_id, axis_label) in enumerate(axis_labels, start=1):
+            group = QLabel(f"{index}　{axis_label}")
             group.setObjectName("hakoniwaProfileSectionTitle")
             group.setAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )
             self._policy_group_labels.append(group)
             policy_col.addWidget(group)
-            for pid in ids:
-                choice = QPushButton(POLICY_SPECS[pid]["label"])
+            for row in grouped.get(axis_id, []):
+                pid = str(row["id"])
+                choice = QPushButton(str(row["label"]))
                 choice.setObjectName("hakoniwaIslandProfileTab")
                 choice.setProperty("policyChoice", "true")
                 choice.setCheckable(True)
@@ -914,7 +917,7 @@ class HakoniwaMapHud(QWidget):
                     QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
                 )
                 choice.clicked.connect(
-                    lambda _checked=False, policy=pid: self._choose_policy(policy)
+                    lambda _checked=False, policy=pid: self._choose_direction(policy)
                 )
                 self._policy_buttons[pid] = choice
                 policy_col.addWidget(choice)
@@ -1126,32 +1129,40 @@ class HakoniwaMapHud(QWidget):
         self.show_island_profile_page(self._profile_page)
 
     def _sync_policy_panel(self, state: IslandState) -> None:
-        used = state.policy_slots_used()
-        slots = state.policy_slot_count()
-        self._policy_header.setText(
-            f"方針欄位 {used}／{slots}　"
-            f"更換費用 {POLICY_SWAP_COST} 資金，緩衝 {POLICY_LEAD_TURNS} 回合\n"
-            f"人口未滿{VILLAGE_TO_TOWN_POP}為1欄，"
-            f"滿{VILLAGE_TO_TOWN_POP}為3欄，滿{TOWN_TO_CITY_POP}為4欄"
-        )
-        full = used >= slots
+        from .simdb import effect_summary, exclusion_reason, policy_row
+
+        primary = policy_row(state.direction_primary)
+        secondary = policy_row(state.direction_secondary)
+        primary_label = str(primary["label"]) if primary else "未選"
+        secondary_label = str(secondary["label"]) if secondary else "未選"
+        lines = [
+            "發展方向（每回合只套用主方針與副方針）",
+            f"主方針：{primary_label}　副方針：{secondary_label}",
+            "再點已選的可取消；取消主方針時，副方針升上。互斥組合不能同時選。",
+        ]
+        if self._direction_notice:
+            lines.append(self._direction_notice)
+        self._policy_header.setText("\n".join(lines))
         for pid, btn in self._policy_buttons.items():
-            turns = state.policy_turns(pid)
-            label = str(POLICY_SPECS[pid]["label"])
-            locked = not state.policy_unlocked(pid)
-            if turns is None and locked:
-                title = f"{label}　未解鎖"
-            elif turns is None:
-                title = label
-            elif turns > 0:
-                title = f"{label}　實施中　剩餘 {turns} 回合"
-            else:
-                title = f"{label}　生效中"
-            btn.setText(f"{title}\n{policy_effect_text(pid)}")
+            row = policy_row(pid)
+            label = str(row["label"]) if row else pid
+            if pid == state.direction_primary:
+                label += "　主"
+            elif pid == state.direction_secondary:
+                label += "　副"
+            summary = effect_summary(pid)
+            btn.setText(f"{label}\n{summary}" if summary else label)
+            blocked = ""
+            if (
+                state.direction_primary
+                and pid not in (state.direction_primary, state.direction_secondary)
+            ):
+                blocked = exclusion_reason(state.direction_primary, pid)
             btn.blockSignals(True)
-            btn.setChecked(turns is not None)
-            btn.setEnabled(turns is not None or (not full and not locked))
+            btn.setChecked(pid in (state.direction_primary, state.direction_secondary))
+            btn.setEnabled(not blocked)
             btn.blockSignals(False)
+            btn.setToolTip(blocked or summary)
 
     def policy_page_text(self) -> str:
         lines = [self._policy_header.text()]
@@ -1471,9 +1482,10 @@ class HakoniwaMapHud(QWidget):
         self._sec_notice = "已忽略。"
         self._after_secretary(state)
 
-    def _choose_policy(self, key: str) -> None:
+    def _choose_direction(self, key: str) -> None:
         state = self.map.state
-        state.toggle_policy(key)
+        result = state.cycle_direction(key)
+        self._direction_notice = "" if result == "ok" else result
         refresh = getattr(self, "_refresh_profile", None)
         if refresh is not None:
             refresh()
@@ -2239,24 +2251,15 @@ class HakoniwaIslandDialog(QDialog):
         self._category_names: List[str] = []
         self._key_to_category: Dict[str, str] = {}
 
+        self.state.scan_codex()
+        seen = set(self.state.codex)
         cat_index = 0
-        for cat_name, keys in build_tree_categories():
+        for cat_name, keys in codex_tree_categories():
             child_specs: List[Tuple[str, str, str, str]] = []
             for key in keys:
-                if key in settlement_keys_for_tree():
-                    label = display_label(key)
-                    digit = ""
-                    cost = None
-                elif key in self._tool_spec_by_key:
-                    name, cost, digit = self._tool_spec_by_key[key]
-                    label = display_label(key, name)
-                else:
-                    continue
-                if cost is None:
-                    detail = f"⌨{digit}" if digit else ""
-                else:
-                    detail = str(cost)
-                child_specs.append((key, label, digit, detail))
+                label = display_label(key)
+                mark = "已見" if key in seen else "未見"
+                child_specs.append((key, f"{label}　{mark}", "", mark))
             if not child_specs:
                 continue
             cat_index += 1
@@ -2314,13 +2317,8 @@ class HakoniwaIslandDialog(QDialog):
         self._select_build_child(key)
 
     def _on_build_child_activate(self, key: str) -> None:
+        """Codex rows open the entry. They do not place a building."""
         self._select_build_child(key)
-        met, _ = unlock_met(self.state, key)
-        if not met:
-            return
-        btn = self.tool_buttons.get(key)
-        if btn is not None and btn.isEnabled():
-            self._do_action(key)
 
     def _on_build_place_clicked(self) -> None:
         key = self.hud._build_tree_key
@@ -2334,22 +2332,22 @@ class HakoniwaIslandDialog(QDialog):
             self._do_action(key)
 
     def _refresh_build_tree_locks(self) -> None:
-        """Hard-lock child rows whose island unlock prerequisites are unmet."""
-        lock = " 🔒"
+        """Mark codex rows 已見／未見. The drawer does not lock a build button."""
+        self.state.scan_codex()
+        seen = set(self.state.codex)
         for key, node in getattr(self, "_tree_items", {}).items():
-            met, reason = unlock_met(self.state, key)
-            base = self._child_base_labels.get(key, display_label(key))
-            title = base if met else base + lock
+            base = display_label(key)
+            mark = "已見" if key in seen else "未見"
+            title = f"{base}　{mark}"
             node.title = title
-            node.locked = not met
+            node.detail = mark
+            node.locked = False
+            self._child_base_labels[key] = base
+            self._child_details[key] = mark
             cat = self._key_to_category.get(key)
             panel = self._category_panels.get(cat) if cat else None
             if panel is not None:
-                panel.set_node_locked(key, not met, title)
-                tip = base if met else (
-                    f"{base}\n鎖定：{reason}" if reason else f"{base}\n鎖定"
-                )
-                panel.setToolTip(tip if key == (self.hud._build_tree_key or "") else panel.toolTip())
+                panel.set_node_locked(key, False, title)
 
     def _refresh_build_detail(self) -> None:
         key = self.hud._build_tree_key
@@ -2359,67 +2357,31 @@ class HakoniwaIslandDialog(QDialog):
         place_lab = self.hud.build_detail_place
         effects_lab = self.hud.build_detail_effects
         place_btn = self.hud.build_place_btn
+        place_btn.hide()
+        place_btn.setEnabled(False)
         if not key:
-            title.setText("選擇建築／指令")
-            cost_lab.setText("")
-            status_lab.setText("")
-            place_lab.setText("")
+            title.setText("建築圖鑑")
+            cost_lab.setText("記錄島上出現過的建築。")
+            status_lab.setText("已見會留下。未見要等方針自動建設，或等村子自己長出來。")
+            place_lab.setText("平常遊玩不用在這裡點建造。")
             effects_lab.setText("")
-            place_btn.setEnabled(False)
-            place_btn.setText("放置")
             return
 
-        tool_name = (
-            self._tool_spec_by_key[key][0] if key in self._tool_spec_by_key else None
-        )
-        tool_cost = (
-            self._tool_spec_by_key[key][1] if key in self._tool_spec_by_key else None
-        )
-        label = display_label(key, tool_name)
+        from .simdb import building_blurb
+
+        self.state.scan_codex()
+        label = display_label(key)
+        seen = key in set(self.state.codex)
         title.setText(label)
-
-        shown_cost = cost_for_kind(self.state, key, tool_cost)
-        if shown_cost is None:
-            cost_lab.setText("費用: 免費／依指令")
-        elif shown_cost == 0 and (
-            key in settlement_keys_for_tree()
-            or self.state.placement_hard_locked(key)
-        ):
-            cost_lab.setText("費用: 0（非點選建造）")
-        else:
-            cost_lab.setText(f"資金: {shown_cost}")
-
-        met, lock_reason = unlock_met(self.state, key)
-        prereq = unlock_prereq(key)
-        if self.state.placement_hard_locked(key):
-            status_lab.setText(f"狀態: 鎖定 🔒\n前提: {lock_reason}")
-        elif key in settlement_keys_for_tree():
-            status_lab.setText("狀態: 瀏覽用（人口演進）\n前提: 不可點選建造")
-        elif met:
-            prereq_txt = "無" if prereq is None else display_label(prereq[0].split("|")[0])
-            if prereq and "|" in prereq[0]:
-                prereq_txt = " 或 ".join(
-                    display_label(p) for p in prereq[0].split("|")
-                )
-            status_lab.setText(f"已解鎖\n前提: {prereq_txt}")
-        else:
-            status_lab.setText(f"未解鎖 🔒\n前提: {lock_reason}")
-
-        place_lab.setText(f"配置條件: {placement_blurb(key)}")
-        lines = effect_lines(key)
-        effects_lab.setText("\n".join(f"· {ln}" for ln in lines) if lines else "")
-
-        # Action label: 放置 for buildings, otherwise keep tool verb.
-        if key in PLACEABLE_BUILDINGS or self.state.achievement_unlocks(key):
-            place_btn.setText("放置")
-        elif key in settlement_keys_for_tree() or key in HARD_LOCKED_BUILDINGS:
-            place_btn.setText("不可建造")
-        else:
-            place_btn.setText("執行")
-
-        btn = self.tool_buttons.get(key)
-        can_run = bool(met and btn is not None and btn.isEnabled())
-        place_btn.setEnabled(can_run)
+        cost_lab.setText(
+            "分類：" + str(getattr(self, "_key_to_category", {}).get(key, ""))
+        )
+        status_lab.setText("已見" if seen else "未見")
+        place_lab.setText(
+            "這座已經在島上出現過。" if seen else "尚未在本島出現。"
+        )
+        blurb = building_blurb(key) if seen else "出現之後，這裡會寫它做什麼。"
+        effects_lab.setText(blurb)
 
     def _clear_selection(self) -> None:
         self.selected = None

@@ -1,0 +1,241 @@
+"""One idle turn: two chosen policies, maybe a building, maybe a disaster.
+
+Numbers, exclusions, spawn rules, and disaster odds come from
+``hakoniwa/sql/hakoniwa_sim.sql`` via ``simdb``. The roll uses the island
+``sim_seed`` and the current turn, not the process-wide ``random`` stream,
+so a saved island replays the same autonomous result.
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+from .simdb import (
+    axis_bonus,
+    constant_int,
+    disaster_effects,
+    disaster_mods,
+    disasters,
+    effects,
+    exclusion_reason,
+    policy_bonus,
+    policy_row,
+    spawn_rules,
+)
+
+STATS = ("funds", "food", "people", "military")
+STAT_LABELS = {
+    "funds": "資金",
+    "food": "糧食",
+    "people": "人口",
+    "military": "軍備",
+}
+
+
+def turn_rng(seed: int, turn: int, tag: str) -> random.Random:
+    """Stable RNG for one named roll. Independent of ``random.seed``."""
+    n = 2166136261
+    for ch in f"{int(seed)}:{int(turn)}:{tag}":
+        n = ((n ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+    return random.Random(n or 1)
+
+
+def scale_amount(amount: int, percent: int) -> int:
+    """Apply an integer percent. 100 leaves the amount unchanged."""
+    amount = int(amount)
+    percent = int(percent)
+    if amount == 0 or percent <= 0:
+        return 0
+    if percent >= 100:
+        return amount
+    sign = 1 if amount > 0 else -1
+    return sign * (abs(amount) * percent // 100)
+
+
+def _add(total: Dict[str, int], rows: Sequence[Tuple[str, int]], percent: int) -> None:
+    for stat, amount in rows:
+        if stat not in total:
+            continue
+        total[stat] += scale_amount(int(amount), percent)
+
+
+def _active_pair(state) -> Tuple[str, str]:
+    primary = str(getattr(state, "direction_primary", "") or "").strip()
+    secondary = str(getattr(state, "direction_secondary", "") or "").strip()
+    if not primary or policy_row(primary) is None:
+        return "", ""
+    if (
+        not secondary
+        or secondary == primary
+        or policy_row(secondary) is None
+        or exclusion_reason(primary, secondary)
+    ):
+        secondary = ""
+    return primary, secondary
+
+
+def direction_deltas(state) -> Dict[str, int]:
+    """Funds / food / people / military from the two selected policies only."""
+    total = {stat: 0 for stat in STATS}
+    primary, secondary = _active_pair(state)
+    if not primary:
+        return total
+    _add(total, effects(primary), 100)
+    if not secondary:
+        return total
+    percent = constant_int("secondary_percent", 50)
+    _add(total, effects(secondary), percent)
+    primary_axis = str(policy_row(primary)["axis_id"])
+    secondary_axis = str(policy_row(secondary)["axis_id"])
+    if primary_axis != secondary_axis:
+        _add(total, axis_bonus(primary_axis, secondary_axis), 100)
+    _add(total, policy_bonus(primary, secondary), 100)
+    return total
+
+
+def _selected_axes(state) -> Set[str]:
+    primary, secondary = _active_pair(state)
+    axes: Set[str] = set()
+    if primary:
+        axes.add(str(policy_row(primary)["axis_id"]))
+    if secondary:
+        axes.add(str(policy_row(secondary)["axis_id"]))
+    return axes
+
+
+def _first_cell(state, kind: str) -> Optional[Tuple[int, int]]:
+    for i in range(state.size):
+        for j in range(state.size):
+            if state.can_place_building(i, j, kind):
+                return i, j
+    return None
+
+
+def _eligible_rules(state, axes: Set[str]) -> List:
+    found = []
+    for rule in spawn_rules():
+        if str(rule["axis_id"]) not in axes:
+            continue
+        if int(state.turn) < int(rule["min_turn"]):
+            continue
+        if int(state.population) < int(rule["min_pop"]):
+            continue
+        kind = str(rule["building_id"])
+        if state.building_count(kind) >= int(rule["max_count"]):
+            continue
+        requires = str(rule["requires_building"] or "")
+        if requires and state.building_count(requires) <= 0:
+            continue
+        if int(rule["weight"]) <= 0:
+            continue
+        if _first_cell(state, kind) is None:
+            continue
+        found.append(rule)
+    return found
+
+
+def _weighted_pick(rng: random.Random, rules: Sequence):
+    total = sum(int(rule["weight"]) for rule in rules)
+    if total <= 0:
+        return None
+    roll = rng.randrange(total)
+    acc = 0
+    for rule in rules:
+        acc += int(rule["weight"])
+        if roll < acc:
+            return rule
+    return rules[-1]
+
+
+def _try_spawn(state) -> str:
+    """Place at most one building. Return its Chinese label, or ''."""
+    rules = _eligible_rules(state, _selected_axes(state))
+    if not rules:
+        return ""
+    rng = turn_rng(int(state.sim_seed), int(state.turn), "spawn")
+    rule = _weighted_pick(rng, rules)
+    if rule is None:
+        return ""
+    if rng.randrange(10000) >= int(rule["chance_bp"]):
+        return ""
+    kind = str(rule["building_id"])
+    cell = _first_cell(state, kind)
+    if cell is None:
+        return ""
+    i, j = cell
+    state.cell(i, j).building = kind
+    state.remember_building(kind)
+    from .model import BUILDINGS
+
+    return str(BUILDINGS.get(kind, {}).get("label") or kind)
+
+
+def _try_disaster(state, total: Dict[str, int]) -> str:
+    """Maybe apply one disaster onto ``total``. Return its label, or ''."""
+    axes = _selected_axes(state)
+    rng = turn_rng(int(state.sim_seed), int(state.turn), "disaster")
+    for row in disasters():
+        chance = int(row["chance_bp"])
+        for axis, delta in disaster_mods(str(row["id"])):
+            if axis in axes:
+                chance += int(delta)
+        chance = max(0, min(10000, chance))
+        if rng.randrange(10000) >= chance:
+            continue
+        for stat, amount in disaster_effects(str(row["id"])):
+            if stat in total:
+                total[stat] += int(amount)
+        return str(row["label"])
+    return ""
+
+
+def _apply_totals(state, total: Dict[str, int]) -> None:
+    state.funds = max(0, int(state.funds) + int(total["funds"]))
+    state.food = max(0, int(state.food) + int(total["food"]))
+    state.population = max(0, min(20000, int(state.population) + int(total["people"])))
+    state.military = max(0, min(9999, int(state.military) + int(total["military"])))
+
+
+def _format_line(
+    primary: str,
+    secondary: str,
+    total: Dict[str, int],
+    spawned: str,
+    disaster: str,
+) -> str:
+    primary_label = str(policy_row(primary)["label"])
+    text = f"方向：{primary_label}"
+    if secondary:
+        text += "＋" + str(policy_row(secondary)["label"])
+    bits = []
+    for stat in STATS:
+        value = int(total[stat])
+        if not value:
+            continue
+        sign = f"+{value}" if value > 0 else str(value)
+        bits.append(f"{STAT_LABELS[stat]} {sign}")
+    if bits:
+        text += "；" + "、".join(bits)
+    if spawned:
+        text += f"；自動建設{spawned}"
+    if disaster:
+        text += f"；{disaster}"
+    return text
+
+
+def run_autonomous_turn(state) -> List[str]:
+    """Apply the chosen direction. Empty when no primary policy is set.
+
+    Existing terrain and the rest of ``next_turn`` stay in charge of the map.
+    This step only moves the four idle stats, may set one building on a legal
+    tile, and may name one SQL disaster. It does not retile 海／淺灘.
+    """
+    primary, secondary = _active_pair(state)
+    if not primary:
+        return []
+    total = direction_deltas(state)
+    disaster = _try_disaster(state, total)
+    _apply_totals(state, total)
+    spawned = _try_spawn(state)
+    return [_format_line(primary, secondary, total, spawned, disaster)]

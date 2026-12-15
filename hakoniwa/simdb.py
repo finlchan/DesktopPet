@@ -1,0 +1,208 @@
+"""Load ``hakoniwa/sql/hakoniwa_sim.sql`` and answer idle-turn queries.
+
+The SQL file is the source of truth. Callers read rows from the in-memory
+database this module builds; they do not keep a second copy of the numbers.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+SQL_PATH = Path(__file__).resolve().parent / "sql" / "hakoniwa_sim.sql"
+# Repo-relative path recorded in the PR and in sim_constants.sql_path.
+SQL_REPO_PATH = "hakoniwa/sql/hakoniwa_sim.sql"
+
+_CACHE: Dict[str, sqlite3.Connection] = {}
+
+Effect = Tuple[str, int]
+
+
+def reset_cache() -> None:
+    """Drop the cached database so the next read reloads the SQL file."""
+    con = _CACHE.pop("con", None)
+    if con is not None:
+        con.close()
+
+
+def connect() -> sqlite3.Connection:
+    """Return the process-wide connection loaded from the SQL file."""
+    con = _CACHE.get("con")
+    if con is not None:
+        return con
+    if not SQL_PATH.is_file():
+        raise FileNotFoundError(f"missing idle sim SQL: {SQL_PATH}")
+    script = SQL_PATH.read_text(encoding="utf-8")
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript(script)
+    _CACHE["con"] = con
+    return con
+
+
+def _rows(sql: str, args: Sequence[object] = ()) -> List[sqlite3.Row]:
+    return list(connect().execute(sql, args))
+
+
+def constant_int(key: str, default: int) -> int:
+    row = connect().execute(
+        "SELECT value FROM sim_constants WHERE key = ?", (key,)
+    ).fetchone()
+    if row is None:
+        return int(default)
+    try:
+        return int(str(row["value"]).strip())
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def axes() -> List[sqlite3.Row]:
+    return _rows("SELECT id, label, sort FROM axes ORDER BY sort, id")
+
+
+def policies() -> List[sqlite3.Row]:
+    return _rows(
+        """
+        SELECT p.id, p.axis_id, p.label, p.sort, a.label AS axis_label
+        FROM policies p
+        JOIN axes a ON a.id = p.axis_id
+        ORDER BY a.sort, p.sort, p.id
+        """
+    )
+
+
+def policy_row(pid: str) -> Optional[sqlite3.Row]:
+    if not pid:
+        return None
+    return connect().execute(
+        """
+        SELECT p.id, p.axis_id, p.label, p.sort, a.label AS axis_label
+        FROM policies p
+        JOIN axes a ON a.id = p.axis_id
+        WHERE p.id = ?
+        """,
+        (pid,),
+    ).fetchone()
+
+
+def effects(pid: str) -> List[Effect]:
+    rows = _rows(
+        """
+        SELECT stat, amount FROM policy_effects
+        WHERE policy_id = ?
+        ORDER BY stat
+        """,
+        (pid,),
+    )
+    return [(str(row["stat"]), int(row["amount"])) for row in rows]
+
+
+def exclusion_reason(a: str, b: str) -> str:
+    """Why these two policies cannot be selected together, or ''."""
+    if not a or not b or a == b:
+        return ""
+    row = connect().execute(
+        """
+        SELECT reason FROM policy_exclusions
+        WHERE (policy_a = ? AND policy_b = ?)
+           OR (policy_a = ? AND policy_b = ?)
+        """,
+        (a, b, b, a),
+    ).fetchone()
+    return str(row["reason"]) if row else ""
+
+
+def _pair_effects(table: str, col_a: str, col_b: str, a: str, b: str) -> List[Effect]:
+    """Bonus rows for an unordered pair. Each stored row counts once."""
+    if not a or not b or a == b:
+        return []
+    rows = _rows(
+        f"""
+        SELECT stat, amount FROM {table}
+        WHERE ({col_a} = ? AND {col_b} = ?)
+           OR ({col_a} = ? AND {col_b} = ?)
+        ORDER BY stat, amount
+        """,
+        (a, b, b, a),
+    )
+    return [(str(row["stat"]), int(row["amount"])) for row in rows]
+
+
+def axis_bonus(axis_a: str, axis_b: str) -> List[Effect]:
+    return _pair_effects("axis_bonuses", "axis_a", "axis_b", axis_a, axis_b)
+
+
+def policy_bonus(policy_a: str, policy_b: str) -> List[Effect]:
+    return _pair_effects("policy_bonuses", "policy_a", "policy_b", policy_a, policy_b)
+
+
+def building_row(kind: str) -> Optional[sqlite3.Row]:
+    if not kind:
+        return None
+    return connect().execute(
+        "SELECT id, label, category, blurb, auto_pool FROM buildings WHERE id = ?",
+        (kind,),
+    ).fetchone()
+
+
+def building_blurb(kind: str) -> str:
+    row = building_row(kind)
+    return str(row["blurb"]) if row else ""
+
+
+def spawn_rules() -> List[sqlite3.Row]:
+    return _rows(
+        """
+        SELECT id, building_id, axis_id, weight, chance_bp, min_turn,
+               min_pop, requires_building, max_count
+        FROM spawn_rules
+        ORDER BY id
+        """
+    )
+
+
+def disasters() -> List[sqlite3.Row]:
+    return _rows(
+        "SELECT id, label, chance_bp FROM disasters ORDER BY id"
+    )
+
+
+def disaster_effects(disaster_id: str) -> List[Effect]:
+    rows = _rows(
+        """
+        SELECT stat, amount FROM disaster_effects
+        WHERE disaster_id = ?
+        ORDER BY stat
+        """,
+        (disaster_id,),
+    )
+    return [(str(row["stat"]), int(row["amount"])) for row in rows]
+
+
+def disaster_mods(disaster_id: str) -> List[Tuple[str, int]]:
+    rows = _rows(
+        """
+        SELECT axis_id, chance_delta_bp FROM disaster_mods
+        WHERE disaster_id = ?
+        ORDER BY axis_id
+        """,
+        (disaster_id,),
+    )
+    return [(str(row["axis_id"]), int(row["chance_delta_bp"])) for row in rows]
+
+
+def effect_summary(pid: str) -> str:
+    """One short line of the stored amounts, for the direction picker."""
+    labels = {
+        "funds": "資金",
+        "food": "糧食",
+        "people": "人口",
+        "military": "軍備",
+    }
+    parts: List[str] = []
+    for stat, amount in effects(pid):
+        name = labels.get(stat, stat)
+        sign = f"+{amount}" if amount > 0 else str(amount)
+        parts.append(f"{name}{sign}")
+    return "、".join(parts)

@@ -63,11 +63,26 @@ All numeric / function chrome sits **inside the map viewport** (`HakoniwaMapHud`
 | Action log | Bottom-right | ~70% transparent; 通知→歷史記錄框 |
 | Guestbook | Bottom center | ~70% transparent; **closed by default**; open via 留言 icon |
 | Icon bar | Bottom-left | 通知／建築／資訊／留言／設定 — hover micro-animations |
-| Build drawer | Full height, left | 建築 icon → **tree browse** (formal categories) + right detail／放置; unmet unlock prereqs hard-locked (🔒); no building thumbnails in the tree |
-| Island profile | Above icon bar | 資訊 icon → 本島基本資料 (player／created／name／turn／size…) |
+| Build drawer | Full height, left | 建築 icon → **建築圖鑑** (seen／未見). Auto-build fills the island; the drawer does not place buildings |
+| Island profile | Above icon bar | 資訊 icon → 本島基本資料；**島嶼方針** picks 1 primary + 1 secondary development policy |
 | Settings drawer | Above icon bar | 設定 icon → server connection |
 
 「通知」opens a small menu: 歷史記錄框／警報／方格資訊（independent）. 「資訊」shows island profile — not the tile box.
+
+## Idle direction（發展方向）
+
+The player picks **one primary and one secondary** policy. The island then runs itself: press **T** for the next turn. Manual building clicks are not required.
+
+| | |
+|---|---|
+| SQL | `hakoniwa/sql/hakoniwa_sim.sql` (loaded into SQLite; the turn reads this file only) |
+| Tables | `policies` (100), `policy_effects`, `policy_exclusions`, `axis_bonuses`, `policy_bonuses`, `buildings`, `spawn_rules`, `disasters`, `disaster_effects`, `disaster_mods`, `sim_constants` |
+| Axes | 經濟、軍事、文化、信仰、科技、人口、貿易、防災、擴張、福利 — 10 policies each |
+| Turn | Apply those two rows (secondary at `secondary_percent`), roll at most one `spawn_rules` building onto a legal tile and record it in the codex, roll at most one disaster whose chance `disaster_mods` shifts when 防災（or another listed axis）is selected, write one `方向：…` log line |
+| Seed | `sim_seed` is stored on the island. Same seed + same two policies replay the same autonomous rolls |
+| UI | 資訊 → 島嶼方針. 建築 icon opens 建築圖鑑（已見／未見） |
+
+Check: `python -m hakoniwa.autonomy_smoke`
 
 No permanent right-side build column. Server URL / 本機·連線 live under 設定.
 
