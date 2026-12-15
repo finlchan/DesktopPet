@@ -4999,6 +4999,7 @@ def test_status_reel_rolls_each_hour():
 def test_reopen_keeps_island_on_map():
     """Closing the pet and opening it again shows the same island, once."""
     import os
+    import random
     import tempfile
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -5031,6 +5032,9 @@ def test_reopen_keeps_island_on_map():
         app.processEvents()
         first._pending_open_roll = None
         assert first.state.set_direction("cul_01", "wel_04") == "ok"
+        # Seed the map rolls so the spawned building is the same every run.
+        random.seed(0)
+        first.state.sim_seed = 11
         stamp = _parse_utc_iso(first.state.last_settled_at)
         assert stamp is not None
         first.state.last_settled_at = _utc_from_epoch(stamp - SETTLE_INTERVAL_SEC)
@@ -6416,6 +6420,54 @@ def test_cross_axis_buildings_shift_the_other_axis():
     print("cross-axis buildings shift the other axis OK")
 
 
+def test_cross_axis_changes_long_run_outcomes():
+    """Emptied cross-axis tables change what a long run produces."""
+    import random
+
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.simdb import connect, reset_cache
+
+    origin = 1_700_000_000
+    pairs = (
+        ("trd_03", "exp_05"),
+        ("cul_01", "wel_04"),
+        ("mil_04", "fai_03"),
+        ("econ_01", "saf_01"),
+    )
+
+    def run(pair):
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + 96 * SETTLE_INTERVAL_SEC)
+        return frozenset(state.codex), state.population
+
+    reset_cache()
+    try:
+        with_effects = {pair: run(pair) for pair in pairs}
+        # Same in-memory database: empty the table so only the link rows differ.
+        con = connect()
+        con.execute("DELETE FROM building_axis_effects")
+        con.commit()
+        assert con.execute(
+            "SELECT COUNT(*) FROM building_axis_effects"
+        ).fetchone()[0] == 0
+        without_effects = {pair: run(pair) for pair in pairs}
+        changed = [
+            pair
+            for pair in pairs
+            if with_effects[pair] != without_effects[pair]
+        ]
+        # At least half the pairs must measurably change; weights do not have
+        # to flip every seed, but the links must not be decorative.
+        assert len(changed) >= 2, changed
+    finally:
+        reset_cache()
+    print("cross-axis effects change long runs OK")
+
+
 def test_cell_info_names_the_axis():
     """方格資訊 says which axis grew a building, from spawn_axis."""
     import os
@@ -6929,6 +6981,7 @@ def main():
     test_every_policy_is_visible_to_the_player()
     test_late_buildings_deepen_the_codex()
     test_cross_axis_buildings_shift_the_other_axis()
+    test_cross_axis_changes_long_run_outcomes()
     test_cell_info_names_the_axis()
     test_policy_page_shows_cross_axis_effects()
     test_codex_unseen_rows_say_how_to_get_them()
