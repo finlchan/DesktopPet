@@ -6615,6 +6615,43 @@ def test_late_buildings_do_something():
     print("late buildings yield and score OK")
 
 
+def test_all_policies_survive_a_long_run():
+    """Every one of the 100 policies runs three days without a broken meter."""
+    import random
+
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.simdb import exclusion_reason, policies
+
+    origin = 1_700_000_000
+    # Three days covers the mid-game (town tiers, late unlocks start) without
+    # making the suite slow; the full-week checks run on six pairs separately.
+    hours = 72
+    thin = []
+    for row in policies():
+        pid = str(row["id"])
+        secondary = ""
+        for candidate in ("wel_02", "saf_01", "econ_01"):
+            if candidate != pid and not exclusion_reason(pid, candidate):
+                secondary = candidate
+                break
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(pid, secondary) == "ok", pid
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + hours * SETTLE_INTERVAL_SEC)
+        assert state.funds >= 0, pid
+        assert state.food >= 0, pid
+        assert 0 <= state.population <= 20000, pid
+        assert state.population > 0, (pid, state.population)
+        assert state.land_count() >= 7, pid
+        assert state.codex, pid
+        if len(state.codex) < 4:
+            thin.append((pid, sorted(state.codex)))
+    assert not thin, thin
+    print("all policies survive a long run OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -6986,6 +7023,7 @@ def main():
     test_policy_page_shows_cross_axis_effects()
     test_codex_unseen_rows_say_how_to_get_them()
     test_late_buildings_do_something()
+    test_all_policies_survive_a_long_run()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
