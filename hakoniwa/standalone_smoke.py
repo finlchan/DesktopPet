@@ -27,6 +27,8 @@ def test_build_paths_bundle_the_sim_sql() -> None:
     for rel in ("build_hakoniwa_exe.bat", ".github/workflows/build-hakoniwa-standalone.yml"):
         text = _read(rel)
         assert "hakoniwa\\sql;hakoniwa/sql" in text, f"{rel} does not bundle hakoniwa\\sql"
+    # The folder ships whole, so the advisor／achievement content goes with it.
+    assert (ROOT / "hakoniwa" / "sql" / "advisor_content.sql").is_file()
     print("standalone build paths bundle the sim SQL OK")
 
 
@@ -151,6 +153,10 @@ def test_selftest_takes_a_real_turn() -> None:
         assert "RESULT=OK" in text
         assert "policies=100" in text
         assert "spawn_rules=87" in text
+        # The 秘書助理／成就 content SQL must be bundled too, or those two
+        # pages come up empty in a frozen EXE.
+        assert "advisors=" in text and "advisor_advice=" in text, text
+        assert "achievements=" in text, text
     print("self-test takes a real idle turn OK")
 
 

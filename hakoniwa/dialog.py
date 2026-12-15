@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QPoint,
+    QPointF,
     QPropertyAnimation,
     Qt,
     QTimer,
@@ -32,6 +33,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPen,
+    QPolygonF,
     QResizeEvent,
     QShortcut,
     QShowEvent,
@@ -115,6 +117,7 @@ from .model import (
     MAX_GUEST_NAME,
     MAX_GUEST_TEXT,
     ACHIEVEMENT_INCOME_EACH,
+    ACHIEVEMENT_IDS,
     ACHIEVEMENTS,
     HARD_LOCKED_BUILDINGS,
     RESEARCH_DRONE,
@@ -631,6 +634,94 @@ class _ProfileAccordion(QWidget):
         raise KeyError(title)
 
 
+class _AdvisorFigure(QWidget):
+    """顧問的 2D 動態角色佔位：色塊身體＋呼吸起伏＋眨眼。
+
+    用戶日後交正式 2D 動態素材時，把 paintEvent 換成貼圖／序列帧即可；
+    外框尺寸與 ``set_from_palette`` 的介面不用改。
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._body = QColor(148, 148, 158)
+        self._accent = QColor(70, 70, 80)
+        self._phase = 0
+        self._blink = 0
+        self.setFixedSize(78, 96)
+        self._timer = QTimer(self)
+        self._timer.setInterval(90)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def set_from_palette(self, body, accent) -> None:
+        self._body = QColor(*body)
+        self._accent = QColor(*accent)
+        self.update()
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 1) % 40
+        self._blink = (self._blink + 1) % 37
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = self.width()
+        h = self.height()
+        painter.setPen(QPen(QColor("#4ae3ff"), 1.4))
+        painter.setBrush(QColor("#121c22"))
+        painter.drawRoundedRect(1, 1, w - 2, h - 2, 4, 4)
+        # 呼吸：身體隨相位上下浮動幾個像素。
+        bob = (self._phase % 20) - 10
+        bob = abs(bob) / 10.0 * 3.0
+        cx = w / 2.0
+        base_y = h - 14 - bob
+        body = self._body
+        accent = self._accent
+        # 裙／袍：梯形色塊。
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(body)
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(cx - 18, base_y),
+                    QPointF(cx + 18, base_y),
+                    QPointF(cx + 11, base_y - 34),
+                    QPointF(cx - 11, base_y - 34),
+                ]
+            )
+        )
+        # 領口／緞帶：輔色。
+        painter.setBrush(accent)
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(cx - 11, base_y - 34),
+                    QPointF(cx + 11, base_y - 34),
+                    QPointF(cx, base_y - 24),
+                ]
+            )
+        )
+        # 頭：圓形色塊。
+        painter.setBrush(body.lighter(112))
+        painter.setPen(QPen(accent, 1.2))
+        painter.drawEllipse(QPointF(cx, base_y - 50), 13, 13)
+        # 眼睛：每 37 格眨一次。
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#f4fbf8"))
+        if self._blink == 0:
+            painter.drawRect(QRectF(cx - 7, base_y - 51, 4.4, 1.4))
+            painter.drawRect(QRectF(cx + 2.6, base_y - 51, 4.4, 1.4))
+        else:
+            painter.drawEllipse(QPointF(cx - 4.8, base_y - 51), 2.0, 2.4)
+            painter.drawEllipse(QPointF(cx + 4.8, base_y - 51), 2.0, 2.4)
+        # 腳下陰影。
+        painter.setBrush(QColor(0, 0, 0, 90))
+        painter.drawEllipse(QPointF(cx, h - 8), 16, 4)
+        painter.end()
+
+
 class _PixelPortrait(QWidget):
     """點陣占位。用戶日後提供 2D 動態角色圖，再換掉這個方框。"""
 
@@ -1111,22 +1202,89 @@ class HakoniwaMapHud(QWidget):
         self._profile_basic_text = ""
         self._sync_policy_panel(state)
         self._sync_secretary_panel(state)
-        have = set(state.achievements)
-        earned_lines = []
-        for key, label, funds in ACHIEVEMENTS:
-            if key in have:
-                earned_lines.append(f"{label}：已達成（分數 +{funds}）")
-            else:
-                earned_lines.append(f"{label}：未達成")
-        extra = ACHIEVEMENT_INCOME_EACH * len(state.achievements)
-        if state.achievement_unlocks("onsen_village"):
-            earned_lines.append("溫泉村已可直接建設")
-        else:
-            earned_lines.append("溫泉開村達成後，溫泉村解鎖建設")
-        earned_lines.append(f"已達成 {len(state.achievements)}／{len(ACHIEVEMENTS)}")
-        earned_lines.append(f"成就加成：每回合資金收支 +{extra}")
-        self._profile_achievement_text = "\n".join(earned_lines)
+        self._sync_advisor_panel(state)
+        self._profile_achievement_text = self._achievement_page_text(state)
         self.show_island_profile_page(self._profile_page)
+
+    def _achievement_page_text(self, state: IslandState) -> str:
+        """成就頁：已達成／未達成、加成效果、解鎖了什麼建築。"""
+        from .achievements import (
+            bonus_text,
+            effect_text,
+            label_of,
+            sql_achievements,
+            unlock_buildings,
+            weighted_buildings,
+        )
+
+        have = set(state.achievements)
+        rows = sql_achievements()
+        total = len(ACHIEVEMENTS) + len(rows)
+        reached = len(have & (ACHIEVEMENT_IDS | {str(r["id"]) for r in rows}))
+        extra = ACHIEVEMENT_INCOME_EACH * len(have)
+        lines: List[str] = [
+            f"已達成 {reached}／{total}　每回合資金 +{extra}"
+            f"（每個成就 +{ACHIEVEMENT_INCOME_EACH}）",
+        ]
+        percent = bonus_text(state)
+        lines.append(f"成就百分比加成：{percent}" if percent else "成就百分比加成：無")
+        lines.append("")
+        for key, label, points in ACHIEVEMENTS:
+            if key in have:
+                lines.append(f"{label}：已達成（一次性分數 +{points}）")
+            else:
+                lines.append(f"{label}：未達成")
+        for row in rows:
+            key = str(row["id"])
+            label = str(row["label"])
+            bonus = effect_text(key)
+            bonus_text_part = f"；每回合 {bonus}" if bonus else ""
+            unlock_part = ""
+            if key in have:
+                placeable = [label_of(k) for k in unlock_buildings(key)]
+                weighted = [label_of(k) for k in weighted_buildings(key)]
+                bits: List[str] = []
+                if placeable:
+                    bits.append("解鎖 " + "、".join(placeable) + " 可自行建設")
+                if weighted:
+                    bits.append("、".join(weighted) + " 更容易自然出現")
+                if bits:
+                    unlock_part = "；" + "；".join(bits)
+                lines.append(
+                    f"{label}：已達成（一次性分數 +{int(row['points'])}"
+                    f"{bonus_text_part}{unlock_part}）"
+                )
+            else:
+                lines.append(f"{label}：未達成（{str(row['blurb'])}{bonus_text_part}）")
+        lines.append("")
+        lines.append("成就解鎖的建築")
+        unlocked: List[str] = []
+        for key in sorted(have):
+            for kind in unlock_buildings(key):
+                if label_of(kind) in unlocked:
+                    continue
+                unlocked.append(label_of(kind))
+                lines.append(f"{label_of(kind)}：已解鎖，可自行建設")
+            for kind in weighted_buildings(key):
+                if label_of(kind) in unlocked:
+                    continue
+                unlocked.append(label_of(kind))
+                lines.append(f"{label_of(kind)}：已解鎖，更容易自然出現")
+        if state.achievement_unlocks("onsen_village"):
+            lines.append("溫泉村：已解鎖，可自行建設")
+        if not unlocked and not state.achievement_unlocks("onsen_village"):
+            lines.append("尚未解鎖任何建築。")
+        pending: List[str] = []
+        for row in rows:
+            key = str(row["id"])
+            if key in have:
+                continue
+            bits = [f"解鎖 {label_of(kind)} 可自行建設" for kind in unlock_buildings(key)]
+            bits += [f"{label_of(kind)} 更容易自然出現" for kind in weighted_buildings(key)]
+            if bits:
+                pending.append(f"{str(row['label'])} 達成後：{'；'.join(bits)}")
+        lines.extend(pending)
+        return "\n".join(lines)
 
     def _sync_policy_panel(self, state: IslandState) -> None:
         from .simdb import effect_summary, exclusion_reason, policy_row
@@ -1216,6 +1374,37 @@ class HakoniwaMapHud(QWidget):
         right = QVBoxLayout()
         left.setSpacing(2)
         right.setSpacing(2)
+
+        # 顧問助理（秘書助理）：從顧問池指派一位，帶一點加成，每小時一句建議。
+        advice_card, advice_lay = self._secretary_frame("秘書助理／顧問")
+        head = QHBoxLayout()
+        self._adv_figure = _AdvisorFigure()
+        head.addWidget(self._adv_figure, 0, Qt.AlignmentFlag.AlignTop)
+        head_text = QVBoxLayout()
+        self._adv_name = self._secretary_label("", "hakoniwaSecretaryTitle")
+        self._adv_effect = self._secretary_label("", "hakoniwaSecretaryGood")
+        self._adv_quip = self._secretary_label("", "hakoniwaSecretaryBody")
+        self._adv_art = self._secretary_label(
+            "2D 動態角色佔位（正式素材後補）", "hakoniwaSecretaryBody"
+        )
+        head_text.addWidget(self._adv_name)
+        head_text.addWidget(self._adv_effect)
+        head_text.addWidget(self._adv_quip)
+        head_text.addWidget(self._adv_art)
+        head.addLayout(head_text, 1)
+        advice_lay.addLayout(head)
+        self._adv_roster_host = QWidget()
+        self._adv_roster_row = QHBoxLayout(self._adv_roster_host)
+        self._adv_roster_row.setContentsMargins(0, 0, 0, 0)
+        self._adv_roster_row.setSpacing(4)
+        advice_lay.addWidget(self._adv_roster_host)
+        self._adv_advice = self._secretary_label("", "hakoniwaSecretaryValue")
+        advice_lay.addWidget(self._adv_advice)
+        self._adv_totals = self._secretary_label("", "hakoniwaSecretaryGood")
+        advice_lay.addWidget(self._adv_totals)
+        self._adv_notice = ""
+        self._adv_switch_armed = ""
+        left.addWidget(advice_card)
 
         card, card_lay = self._secretary_frame("執勤中祕書資訊")
         head = QHBoxLayout()
@@ -1411,8 +1600,112 @@ class HakoniwaMapHud(QWidget):
         self._sec_roster_row.addStretch(1)
         self._sec_expand.setEnabled(state.secretary_slots < 12)
 
+    def _sync_advisor_panel(self, state: IslandState) -> None:
+        """秘書助理頁：顧問池、目前加成、還有她這個小時的建議。"""
+        from .advisor import (
+            advisor_pool,
+            advisor_row,
+            bonus_bp,
+            cost_to_appoint,
+            effect_text,
+            palette,
+        )
+
+        row = advisor_row(state.advisor_id)
+        if row is None:
+            self._adv_figure.set_from_palette((120, 120, 130), (58, 58, 68))
+            self._adv_name.setText("尚未指派顧問")
+            self._adv_effect.setText("指派顧問後才會有加成")
+            self._adv_quip.setText("點下方任一位顧問指派；交接費 0 資金。")
+        else:
+            self._adv_figure.set_from_palette(*palette(str(row["id"])))
+            self._adv_name.setText(f"{str(row['name'])} · {str(row['title'])}")
+            self._adv_effect.setText(f"加成：{effect_text(str(row['id']))}（每回合結算）")
+            self._adv_quip.setText(f"口頭禪：{str(row['quip'])}")
+        totals = bonus_bp(state)
+        if totals:
+            parts = []
+            for stat, label in (("funds", "資金"), ("food", "糧食"), ("score", "分數")):
+                if totals.get(stat):
+                    value = f"{totals[stat] / 100:.1f}".rstrip("0").rstrip(".")
+                    parts.append(f"{label} +{value}%")
+            self._adv_totals.setText("顧問＋成就合計：" + "、".join(parts))
+        else:
+            self._adv_totals.setText("顧問＋成就合計：無加成")
+        if row is not None:
+            from .advisor import advice_now
+
+            self._adv_advice.setText(f"建議：{advice_now(state)}")
+        else:
+            self._adv_advice.setText("建議：指派顧問後，每個整點會依島上狀況給一句建議。")
+
+        while self._adv_roster_row.count():
+            item = self._adv_roster_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        switch_cost = cost_to_appoint()
+        for member in advisor_pool():
+            aid = str(member["id"])
+            if aid == state.advisor_id:
+                label = f"{str(member['name'])} 就任中"
+            elif self._adv_switch_armed == aid:
+                label = f"{str(member['name'])} 確認更換"
+            else:
+                label = f"{str(member['name'])}\n{effect_text(aid)}"
+            btn = self._secretary_button(label)
+            btn.setCheckable(True)
+            btn.setChecked(aid == state.advisor_id)
+            tip = f"{str(member['quip'])}（{str(member['blurb'])}）"
+            if switch_cost:
+                tip += f"　交接費 {switch_cost}"
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _checked=False, key=aid: self._pick_advisor(key))
+            self._adv_roster_row.addWidget(btn)
+        self._adv_roster_row.addStretch(1)
+
+    def advisor_page_text(self) -> str:
+        """秘書助理頁的純文字內容（測試與無障礙讀取用）。"""
+        parts = [
+            "秘書助理／顧問",
+            self._adv_name.text(),
+            self._adv_effect.text(),
+            self._adv_quip.text(),
+            self._adv_art.text(),
+        ]
+        for idx in range(self._adv_roster_row.count()):
+            item = self._adv_roster_row.itemAt(idx)
+            widget = item.widget()
+            if isinstance(widget, QPushButton):
+                parts.append(widget.text())
+        parts.append(self._adv_totals.text())
+        parts.append(self._adv_advice.text())
+        parts.append(self._adv_notice)
+        return "\n".join(parts)
+
+    def _pick_advisor(self, advisor_id: str) -> None:
+        """指派／更換顧問。交接費 0 時直接生效，否則再點一次確認。"""
+        from .advisor import cost_to_appoint
+
+        state = self.map.state
+        cost = max(0, cost_to_appoint())
+        if not cost:
+            self._adv_notice = state.appoint_advisor(advisor_id)
+            self._adv_switch_armed = ""
+            self._after_secretary(state)
+            return
+        if self._adv_switch_armed != advisor_id:
+            self._adv_switch_armed = advisor_id
+            self._adv_notice = f"再點一次確認更換（交接費 {cost} 資金）。"
+            self._sync_advisor_panel(state)
+            return
+        self._adv_notice = state.appoint_advisor(advisor_id)
+        self._adv_switch_armed = ""
+        self._after_secretary(state)
+
     def secretary_page_text(self) -> str:
         parts = [
+            self.advisor_page_text(),
             self._sec_name.text(),
             self._sec_level.text(),
             self._sec_perk_radar.text(),

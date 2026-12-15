@@ -89,6 +89,26 @@ Check: `python -m hakoniwa.autonomy_smoke`
 
 No permanent right-side build column. Server URL / 本機·連線 live under 設定.
 
+## 秘書助理（顧問）與成就
+
+Both live on the 資訊 drawer's 秘書助理 and 成就系統 pages, and both are content in
+SQL — none of the names, quips, percentages, advice lines, or achievement
+conditions are written in code.
+
+| | |
+|---|---|
+| SQL | `hakoniwa/sql/advisor_content.sql`, loaded by `simdb` straight after `hakoniwa_sim.sql` into the same in-memory database |
+| Tables | `advisors` (5), `advisor_effects` (funds／food／score in 萬分比), `advisor_advice` (28 conditional lines), `achievements` (12), `achievement_unlocks` |
+| Bonus | Each hour adds the advisor's and every earned achievement's percent of that hour's 陸地稅收＋島上自給＋晚期設施產出. It runs on the same path as the policy bonus and writes one 歷史記錄 line (`顧問加成 瑟蕾娜（資金 8%）：資金 +3`) so the meters still reconcile. 分數 is a stock, so its percent applies inside `island_score` |
+| Advisor | 秘書助理 page lists the pool with each one's bonus; clicking appoints (free in this version; `advisor_switch_cost` in SQL). The 2D figure is a colour-block placeholder with a breathing／blink animation — real art replaces `_AdvisorFigure.paintEvent` only |
+| Advice | One line per settled hour, chosen by the island's actual state (糧食見底／資金見底／資金過剩／平地不足／災害頻繁／設施等級低／晚期設施未出現…). Priority bands, a 25% step down a band, and per-band weights keep it from repeating; the last line is never repeated back-to-back while another candidate exists |
+| Achievements | 12 SQL achievements on top of the four originals. Each has a one-time 島分數 and a small per-turn percent. Some unlock buildings: `placeable` makes a 晚期建築 hand-buildable (paid at its SQL 工程費), `spawn_weight` makes it likelier to grow from `spawn_rules` |
+| Reconcile | `test_week_history_reconciles_with_reel` still holds a week of 資金／糧食 to the reels, including the advisor and achievement lines |
+
+Check: `python -m hakoniwa.autonomy_smoke` (advisor pool, bonus reaches the
+settlement, advice follows the island, achievements fire and unlock buildings)
+and `python -m hakoniwa.smoke_test` (`test_info_advisor_achievement_pages`).
+
 ## User-provided art (optional)
 
 Buildings／monsters ship as **color blocks** until you drop PNGs. 海／淺灘／dirt／grass

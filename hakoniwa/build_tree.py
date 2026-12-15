@@ -289,13 +289,16 @@ def unlock_prereq(kind: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def spawn_origin_text(kind: str) -> str:
+def spawn_origin_text(kind: str, state: Optional[IslandState] = None) -> str:
     """Plain-language origin for a building that only spawn_rules grows.
 
-    Built from the SQL rows so the 圖鑑 never invents conditions.
+    Built from the SQL rows so the 圖鑑 never invents conditions. When an earned
+    achievement made the building hand-buildable, that is said first.
     """
     from .simdb import spawn_rules
 
+    if state is not None and state.achievement_unlocks(kind):
+        return "成就已解鎖：現在可以自行建設（成就之前只能靠長期執行方針自然出現）"
     rows = [row for row in spawn_rules() if str(row["building_id"]) == kind]
     if not rows:
         return ""
@@ -332,7 +335,9 @@ def unlock_met(state: IslandState, kind: str) -> Tuple[bool, str]:
     if kind in settlement_keys_for_tree():
         return False, "住居由人口演進生成（不可點選建造）"
     if kind in SPAWN_ONLY_BUILDINGS:
-        return False, spawn_origin_text(kind)
+        if state.achievement_unlocks(kind):
+            return True, ""
+        return False, spawn_origin_text(kind, state)
     prereq = unlock_prereq(kind)
     if prereq is None:
         return True, ""

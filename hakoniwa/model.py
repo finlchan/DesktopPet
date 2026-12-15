@@ -973,6 +973,25 @@ ACHIEVEMENT_IDS = frozenset(item[0] for item in ACHIEVEMENTS)
 _ACHIEVEMENT_BY_ID = {item[0]: item for item in ACHIEVEMENTS}
 
 
+def _sql_achievement_rows() -> list:
+    """Rows from advisor_content.sql. Empty until the SQL layer is loaded."""
+    try:
+        from .simdb import achievement_rows
+    except Exception:  # pragma: no cover — SQL layer absent in a bare checkout
+        return []
+    try:
+        return list(achievement_rows())
+    except Exception:  # pragma: no cover — table missing from an older SQL file
+        return []
+
+
+def all_achievement_ids() -> frozenset:
+    """Every achievement id a save may hold: the four original plus SQL rows."""
+    return frozenset(
+        set(ACHIEVEMENT_IDS) | {str(row["id"]) for row in _sql_achievement_rows()}
+    )
+
+
 def asset_grade(assets: int) -> str:
     """Letter grade for an asset total. S is highest."""
     value = int(assets)
@@ -1438,12 +1457,15 @@ _HISTORY_MARKS = (
     "旱魃",
     "疫病",
     "景氣低迷",
+    # 顧問加成、顧問建議、以及資料驅動成就的達成一覽。
+    "顧問",
+    "建議：",
+    "成就",
 )
 
 
 def _keep_in_history(msg: str) -> bool:
     return any(mark in msg for mark in _HISTORY_MARKS)
-
 
 def _parse_history(data: Dict[str, Any]) -> List[str]:
     raw = data.get("history") if isinstance(data, dict) else None
@@ -1479,6 +1501,13 @@ class IslandState:
     secretaries: List[Secretary] = field(default_factory=list)
     active_secretary_id: str = ""
     secretary_slots: int = SECRETARY_SLOT_START
+    # 秘書助理：顧問池的一個 id（空 = 沒指派）。加成走 SQL 的顧問效果表。
+    advisor_id: str = ""
+    # 上一個整點顧問說的那句建議（key = advisor_advice.id）。畫面顯示用。
+    advisor_advice_key: str = ""
+    advisor_advice_text: str = ""
+    # 近期災害發生的回合，顧問與成就都用它判斷「災害頻繁」。
+    disaster_turns: List[int] = field(default_factory=list)
     research: Dict[str, int] = field(default_factory=dict)
     dialogue_dismissed: str = ""
     # Idle direction. Empty until the player picks 主方針／副方針.
@@ -1853,7 +1882,7 @@ class IslandState:
 
     def island_score(self) -> int:
         """簡易島分數（順位／國威 stub；紀念碑／神社權重大）."""
-        return compute_island_score(
+        total = compute_island_score(
             population=self.population,
             funds=self.funds,
             food=self.food,
@@ -1895,7 +1924,12 @@ class IslandState:
             decoys=self.building_count("decoy"),
             satellite_active=self.has_satellite(),
             bank_deposit=self.bank_deposit,
-        ) + self.achievement_score() + self._building_table_score()
+        )
+        base = total + self.achievement_score() + self._building_table_score()
+        # 顧問與成就的分數加成：與資金／糧食同一條 SQL 百分比路徑，取整。
+        from .advisor import bonus_bp, basis_points
+
+        return base + basis_points(base, bonus_bp(self).get("score", 0))
 
     def tourist_appearance(self, i: int, j: int) -> Tuple[str, Optional[str]]:
 
@@ -2254,6 +2288,38 @@ class IslandState:
         self.secretary_slots += 1
         return f"宿舍擴充完成，現有 {self.secretary_slots} 欄。"
 
+    # ------------------------------------------------------------- 秘書助理（顧問）
+    def advisor(self):
+        """The appointed advisor row from SQL, or None."""
+        from .advisor import advisor_row
+
+        return advisor_row(self.advisor_id)
+
+    def appoint_advisor(self, advisor_id: str) -> str:
+        """指派／更換顧問。加成從下一個整點結算起生效。"""
+        from .advisor import advisor_row, cost_to_appoint
+
+        row = advisor_row(str(advisor_id or ""))
+        if row is None:
+            # Empty id is allowed: it dismisses the advisor.
+            if not str(advisor_id or ""):
+                self.advisor_id = ""
+                self.advisor_advice_key = ""
+                self.advisor_advice_text = ""
+                return "已解除顧問，島上暫無助理。"
+            return "沒有這位顧問。"
+        if str(row["id"]) == self.advisor_id:
+            return f"{str(row['name'])} 已在崗位上。"
+        cost = max(0, cost_to_appoint())
+        if cost and self.funds < cost:
+            return f"資金不足（交接費 {cost}）。"
+        if cost:
+            self.funds -= cost
+        self.advisor_id = str(row["id"])
+        self.advisor_advice_key = ""
+        self.advisor_advice_text = ""
+        return f"{str(row['name'])} 就任{str(row['title'])}：「{str(row['quip'])}」"
+
     def has_chris_level(self, level: int) -> bool:
         return any(
             sec.template == "chris" and sec.level >= level for sec in self.secretaries
@@ -2383,14 +2449,21 @@ class IslandState:
             return True
         return self.toggle_policy(pid)
 
+    def advisory_bonus(self) -> Dict[str, int]:
+        """顧問與成就的每回合加成（資金／糧食，整數）。"""
+        from .advisor import bonus_deltas
+
+        return bonus_deltas(self)
+
     def shown_income(self) -> int:
-        """Policy, secretary upkeep, achievement, and idle-direction funds."""
+        """Policy, secretary upkeep, achievement, advisor, and idle-direction funds."""
         from .autonomy import direction_deltas
 
         return (
             self.policy_modifier_sum("funds")
             + self.secretary_upkeep()
             + ACHIEVEMENT_INCOME_EACH * len(self.achievements)
+            + int(self.advisory_bonus().get("funds", 0))
             + int(direction_deltas(self).get("funds", 0))
         )
 
@@ -2474,6 +2547,7 @@ class IslandState:
         food += self.policy_modifier_sum("food")
         food += self.secretary_food_bonus(food_gain)
         food += self.greenhouse_food()
+        food += int(self.advisory_bonus().get("food", 0))
         people += self.policy_modifier_sum("people")
         from .autonomy import direction_deltas
 
@@ -2517,19 +2591,31 @@ class IslandState:
         return str(self.dialogue_state()["text"])
 
     def achievement_score(self) -> int:
+        """One-time 島分數 from every earned achievement (model + SQL rows)."""
         total = 0
         for key in self.achievements:
             item = _ACHIEVEMENT_BY_ID.get(key)
             if item is not None:
                 total += int(item[2])
+        for row in _sql_achievement_rows():
+            if str(row["id"]) in self.achievements:
+                total += int(row["points"])
         return total
 
     def achievement_unlocks(self, kind: str) -> bool:
-        """溫泉開村 lifts the hard lock on placing 溫泉村."""
-        return kind == "onsen_village" and "onsen_village" in self.achievements
+        """An earned achievement can make a building hand-buildable.
+
+        溫泉開村 still lifts the old hard lock on 溫泉村; the data-driven rows in
+        ``achievement_unlocks`` do the same for the 晚期建築 they name.
+        """
+        if kind == "onsen_village" and "onsen_village" in self.achievements:
+            return True
+        from .achievements import is_unlocked_building
+
+        return is_unlocked_building(self, kind)
 
     def placement_hard_locked(self, kind: str) -> bool:
-        if kind in SPAWN_ONLY_BUILDINGS:
+        if kind in SPAWN_ONLY_BUILDINGS and not self.achievement_unlocks(kind):
             return True
         return kind in HARD_LOCKED_BUILDINGS and not self.achievement_unlocks(kind)
 
@@ -2553,7 +2639,31 @@ class IslandState:
             self.achievements.append(key)
             have.add(key)
             notes.append(f"成就「{label}」分數 +{points}")
+        # 資料驅動的成就：條件、分數、加成與解鎖建築都在 advisor_content.sql。
+        from .achievements import newly_earned, row_of, unlock_buildings, weighted_buildings, label_of
+
+        for key in newly_earned(self):
+            row = row_of(key)
+            if row is None:
+                continue
+            self.achievements.append(key)
+            have.add(key)
+            points = int(row["points"])
+            suffix = f"分數 +{points}" if points else "無一次性分數"
+            notes.append(f"成就「{str(row['label'])}」{suffix}")
+            placeable = [label_of(kind) for kind in unlock_buildings(key)]
+            if placeable:
+                notes.append(f"成就解鎖：{'、'.join(placeable)} 可自行建設")
+            weighted = [label_of(kind) for kind in weighted_buildings(key)]
+            if weighted:
+                notes.append(f"成就加成：{'、'.join(weighted)} 更容易自然出現")
         return notes
+
+    def note_disaster(self, turn: int) -> None:
+        """Remember a disaster strike so 顧問／成就 can see how often they come."""
+        self.disaster_turns.append(int(turn))
+        if len(self.disaster_turns) > 200:
+            self.disaster_turns = self.disaster_turns[-200:]
 
     def can_place_building(self, i: int, j: int, kind: str, for_spawn: bool = False) -> bool:
         """Whether ``kind`` can be placed at (i,j) ignoring funds.
@@ -2622,6 +2732,11 @@ class IslandState:
             label = BUILDINGS[kind]["label"]
             return f"{label}須建在臨海的平地（鄰接海／淺灘／油田）"
         cost = int(BUILDINGS[kind]["cost"])
+        if cost <= 0 and kind in SPAWN_ONLY_BUILDINGS:
+            # 成就解鎖的晚期建築可以自己蓋，但要付 SQL 的工程費。
+            from .simdb import building_build_cost
+
+            cost = max(0, building_build_cost(kind, self.land_count()))
         if self.funds < cost:
             return f"資金不足（需要 {cost}）"
         self.funds -= cost
@@ -3706,6 +3821,12 @@ class IslandState:
                 tour_bits.append(f"遊樂園×{amusements}")
             notes.append(f"{'／'.join(tour_bits)} 觀光收入 +{tour_gain}")
 
+        # 顧問與成就的每回合加成：走 SQL 的 advisor_effects／achievements 百分比，
+        # 對當回合的稅收＋自給＋晚期產出取整，並在歷史記錄寫出處。
+        from .advisor import apply_hourly_bonus
+
+        notes.extend(apply_hourly_bonus(self))
+
         # Secretary efficiency is a cut of the funds gained this turn, then upkeep.
         gained = self.funds - funds_at_economy
         efficiency = self.secretary_efficiency_bonus(gained)
@@ -3851,6 +3972,11 @@ class IslandState:
         from .autonomy import run_autonomous_turn
 
         notes.extend(run_autonomous_turn(self))
+        # 顧問每小時給一句建議，依結算後的實際狀態挑（糧食見底、資金過剩、
+        # 設施等級低、災害頻繁、土地不足…）。語句本身在 SQL。
+        from .advisor import hourly_advice
+
+        notes.extend(hourly_advice(self))
         self.dialogue_dismissed = ""
 
         self.turn += 1
@@ -3920,6 +4046,10 @@ class IslandState:
             "secretaries": [sec.to_dict() for sec in self.secretaries],
             "active_secretary": self.active_secretary_id,
             "secretary_slots": int(self.secretary_slots),
+            "advisor": self.advisor_id,
+            "advisor_advice_key": self.advisor_advice_key,
+            "advisor_advice_text": self.advisor_advice_text,
+            "disaster_turns": [int(t) for t in self.disaster_turns[-200:]],
             "research": {key: int(value) for key, value in self.research.items()},
             "dialogue_dismissed": self.dialogue_dismissed,
             "direction_primary": self.direction_primary,
@@ -3965,8 +4095,17 @@ class IslandState:
         raw_achievements = [
             str(item)
             for item in (data.get("achievements") or [])
-            if str(item) in ACHIEVEMENT_IDS
+            if str(item) in all_achievement_ids()
         ]
+        raw_advisor = str(data.get("advisor") or "")
+        raw_advice_key = str(data.get("advisor_advice_key") or "")
+        raw_advice_text = str(data.get("advisor_advice_text") or "")
+        raw_disaster_turns: List[int] = []
+        for item in data.get("disaster_turns") or []:
+            try:
+                raw_disaster_turns.append(int(item))
+            except (TypeError, ValueError):
+                continue
         raw_secretaries = _parse_secretaries(data.get("secretaries"))
         raw_active = str(data.get("active_secretary") or "")
         try:
@@ -4009,6 +4148,10 @@ class IslandState:
             secretaries=raw_secretaries,
             active_secretary_id=raw_active,
             secretary_slots=raw_slots,
+            advisor_id=raw_advisor,
+            advisor_advice_key=raw_advice_key,
+            advisor_advice_text=raw_advice_text,
+            disaster_turns=raw_disaster_turns,
             research=raw_research,
             dialogue_dismissed=raw_dismissed,
             direction_primary=raw_primary,

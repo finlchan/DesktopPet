@@ -364,6 +364,276 @@ def _test_hourly_settle() -> None:
         assert store.snapshot()["direction_secondary"] == "saf_01"
 
 
+def _run_hours(advisor_id: str, pair, hours: int = 168, seed: int = 11):
+    """A week of idle hours with one advisor. Returns state plus every advice line."""
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = seed
+    assert state.set_direction(*pair) == "ok"
+    if advisor_id:
+        assert "就任" in state.appoint_advisor(advisor_id)
+    origin = 1_700_000_000
+    state.last_settled_at = _utc_from_epoch(origin)
+    advice = []
+    for hour in range(1, hours + 1):
+        notes = state.settle_due(origin + hour * SETTLE_INTERVAL_SEC)
+        for note in notes:
+            if note.startswith("建議："):
+                advice.append(note.split("：", 1)[1])
+    return state, advice
+
+
+def _test_advisor_pool_is_sql() -> None:
+    """The advisor pool, quips, and advice lines come from the SQL file."""
+    from hakoniwa.advisor import advisor_pool, effect_text
+    from hakoniwa.simdb import ADVISOR_SQL_PATH, ADVISOR_SQL_REPO_PATH
+
+    assert ADVISOR_SQL_PATH.is_file(), ADVISOR_SQL_PATH
+    assert ADVISOR_SQL_REPO_PATH == "hakoniwa/sql/advisor_content.sql"
+    pool = advisor_pool()
+    assert 3 <= len(pool) <= 5, len(pool)
+    for row in pool:
+        assert str(row["quip"]), row["id"]
+        assert effect_text(str(row["id"])), row["id"]
+    # Every advisor has a different bonus signature, so picking one matters.
+    marks = {effect_text(str(row["id"])) for row in pool}
+    assert len(marks) == len(pool), marks
+    con = connect()
+    assert con.execute("SELECT COUNT(*) FROM advisor_advice").fetchone()[0] >= 20
+    # 建議語句不是固定一句：門檻各不相同。
+    thresholds = {
+        (str(row["metric"]), str(row["cmp"]), int(row["threshold"]))
+        for row in con.execute("SELECT metric, cmp, threshold FROM advisor_advice")
+    }
+    assert len(thresholds) >= 8, thresholds
+    # Every placeholder a line asks for is a metric the island actually reports.
+    from hakoniwa.advisor import ADVICE_METRICS, fill_text, placeholders
+
+    for row in con.execute("SELECT id, text FROM advisor_advice"):
+        for name in placeholders(str(row["text"])):
+            assert name in ADVICE_METRICS, (row["id"], name)
+        filled = fill_text(str(row["text"]), {name: 1 for name in ADVICE_METRICS})
+        assert "{" not in filled and "}" not in filled, (row["id"], filled)
+    # The advisor layer lives in its own file; the turn SQL stays untouched.
+    assert "advisor" not in SQL_PATH.read_text(encoding="utf-8")
+
+
+def _test_advisor_bonus_reaches_the_settlement() -> None:
+    """Switching advisors changes 資金／糧食／分數 in a real week, via SQL numbers."""
+    from hakoniwa.advisor import bonus_bp, bonus_deltas
+
+    pair = ("econ_01", "saf_01")
+    plain, _ = _run_hours("", pair)
+    serena, _ = _run_hours("serena", pair)
+    mira, _ = _run_hours("mira", pair)
+    akari, _ = _run_hours("akari", pair)
+
+    # 資金顧問 raises funds in the settled week; 農務顧問 raises food.
+    assert serena.funds > plain.funds, (serena.funds, plain.funds)
+    assert mira.food > plain.food, (mira.food, plain.food)
+    # Each advisor only touches the stat its SQL row names (an adviser with a
+    # funds row adds no food), so the pick is a real trade-off, not a free buff.
+    from hakoniwa.simdb import advisor_effects
+
+    sere = dict(advisor_effects("serena"))
+    mi = dict(advisor_effects("mira"))
+    assert sere.get("funds", 0) > 0 and sere.get("food", 0) == 0, sere
+    assert mi.get("food", 0) > 0 and mi.get("funds", 0) == 0, mi
+    funds_advisor = bonus_deltas(serena)
+    food_advisor = bonus_deltas(mira)
+    assert funds_advisor["funds"] > 0, funds_advisor
+    assert food_advisor["food"] > 0, food_advisor
+    # 分數 is a stock: the same island scores higher with the 觀光顧問 aboard.
+    probe = IslandState.from_dict(plain.to_dict())
+    without = probe.island_score()
+    probe.appoint_advisor("akari")
+    assert probe.island_score() > without, (probe.island_score(), without)
+    assert bonus_bp(probe).get("score", 0) > 0
+
+    # The numbers come from the SQL effect rows, not from the code. A fresh
+    # island has no achievements, so the whole delta is the advisor's own row.
+    live = connect()
+    probe_adv = IslandState.new_game()
+    probe_adv.appoint_advisor("serena")
+    base_funds = bonus_deltas(probe_adv)["funds"]
+    assert base_funds > 0, base_funds
+    live.execute("UPDATE advisor_effects SET bp = bp * 2 WHERE advisor_id = 'serena'")
+    try:
+        doubled = bonus_deltas(probe_adv)["funds"]
+        assert doubled >= base_funds * 2 - 1, (base_funds, doubled)
+        assert bonus_bp(probe_adv)["funds"] == 1600
+    finally:
+        reset_cache()
+
+    # The history says where the bonus came from, every hour it applies.
+    assert any("顧問加成" in line and "資金" in line for line in serena.history)
+    assert any("成就加成" in line for line in serena.history)
+
+
+def _test_advice_follows_the_island() -> None:
+    """The advice line changes with the island: at least five different lines."""
+    from hakoniwa.advisor import pick_advice
+
+    pair = ("econ_01", "saf_01")
+    state, advice = _run_hours("serena", pair)
+    unique = []
+    for line in advice:
+        if line not in unique:
+            unique.append(line)
+    assert len(unique) >= 5, unique
+    # Each line is a real sentence with no unfilled placeholder left.
+    for line in unique:
+        assert "{" not in line and "}" not in line, line
+
+    # Same island, three different states: each picks its own line. The RNG is
+    # fixed so the "step down a band" variation cannot mask which band applies.
+    class _TopBand:
+        """A random.Random stand-in that always takes the highest band."""
+
+        def randrange(self, n: int) -> int:
+            return max(0, int(n) - 1)
+
+    def one(**overrides):
+        probe = IslandState.new_game()
+        probe.sim_seed = 7
+        probe.turn = 20
+        probe.appoint_advisor("serena")
+        for key, value in overrides.items():
+            setattr(probe, key, value)
+        return pick_advice(probe, _TopBand())["text"]
+
+    empty_food = one(food=20)
+    rich = one(funds=9000, food=5000)
+    crowded = one(funds=10, food=5000)
+    assert "糧食" in empty_food and "20" in empty_food, empty_food
+    # A wealthy island is told to spend, whether by her own line or the
+    # generic 資金過剩 one; a broke island is told about 資金.
+    assert "資金" in rich and ("升級" in rich or "過剩" in rich), rich
+    assert "資金" in crowded, crowded
+    assert len({empty_food, rich, crowded}) == 3, (empty_food, rich, crowded)
+
+    # 災害頻繁: the island remembers how often the hour brought one.
+    stormy = IslandState.new_game()
+    stormy.appoint_advisor("gan")
+    stormy.turn = 40
+    for turn in range(30, 40):
+        stormy.note_disaster(turn)
+    text = pick_advice(stormy, _TopBand())["text"]
+    assert "災害" in text, text
+    # With no recent strike the same advisor says something else.
+    calm = IslandState.new_game()
+    calm.appoint_advisor("gan")
+    calm.turn = 40
+    assert pick_advice(calm, _TopBand())["text"] != text
+
+
+def _test_achievements_grow_and_unlock_buildings() -> None:
+    """New SQL achievements fire in a week, add their bonus, and unlock buildings."""
+    from hakoniwa.achievements import (
+        earned_bonus_bp,
+        label_of,
+        sql_achievements,
+        unlock_buildings,
+    )
+    from hakoniwa.model import SPAWN_ONLY_BUILDINGS, all_achievement_ids
+
+    rows = sql_achievements()
+    assert len(rows) >= 10, len(rows)
+    assert all_achievement_ids() >= {str(row["id"]) for row in rows}
+
+    pair = ("econ_01", "saf_01")
+    plain, _ = _run_hours("", pair)
+    state, advice = _run_hours("serena", pair)
+    del advice
+
+    new_ids = {str(row["id"]) for row in rows}
+    earned = new_ids & set(state.achievements)
+    assert len(earned) >= 3, sorted(earned)
+    # A plain island earns them too: the conditions are island state, not the advisor.
+    assert len(new_ids & set(plain.achievements)) >= 3
+
+    # The bonus is real: at least one stat percent is on.
+    bonus = earned_bonus_bp(state)
+    assert bonus, state.achievements
+    assert any(bp > 0 for bp in bonus.values()), bonus
+
+    # At least one building is unlocked by an earned achievement, and it is a
+    # 晚期建築 that could not be hand-placed before.
+    unlocked = {kind for kind in SPAWN_ONLY_BUILDINGS if state.achievement_unlocks(kind)}
+    assert unlocked, sorted(state.achievements)
+    for key in state.achievements:
+        for kind in unlock_buildings(key):
+            assert kind in SPAWN_ONLY_BUILDINGS, (key, kind)
+            assert state.achievement_unlocks(kind)
+
+    # Before that achievement, the same building is hard-locked.
+    fresh = IslandState.new_game()
+    fresh.funds = 99999
+    spot = next(
+        (i, j)
+        for i in range(fresh.size)
+        for j in range(fresh.size)
+        if fresh.cell(i, j).terrain == "grass" and not fresh.cell(i, j).building
+    )
+    for kind in sorted(unlocked):
+        assert fresh.placement_hard_locked(kind), kind
+        assert not fresh.can_place_building(spot[0], spot[1], kind), kind
+
+    # On the grown island it can go down by hand, paying the SQL build cost.
+    free = next(
+        (i, j)
+        for i in range(state.size)
+        for j in range(state.size)
+        if state.cell(i, j).terrain == "grass" and not state.cell(i, j).building
+    )
+    assert state.can_place_building(free[0], free[1], sorted(unlocked)[0])
+    kind = sorted(unlocked)[0]
+    before = state.funds
+    assert state.place_building(free[0], free[1], kind) == "ok"
+    assert state.funds < before
+    assert kind in state.codex
+
+    # The unlock is also readable in the 圖鑑 copy, from the same SQL rows.
+    from hakoniwa.build_tree import unlock_met
+
+    met, reason = unlock_met(state, kind)
+    assert met is True and reason == "", (kind, met, reason)
+    assert label_of(kind)
+
+
+def _test_advisor_and_achievements() -> None:
+    from hakoniwa.achievements import earned_bonus_bp
+    from hakoniwa.advisor import bonus_bp
+
+    _test_advisor_pool_is_sql()
+    _test_advisor_bonus_reaches_the_settlement()
+    _test_advice_follows_the_island()
+    _test_achievements_grow_and_unlock_buildings()
+
+    # A save keeps the advisor, her advice, and the achievements.
+    pair = ("econ_01", "saf_01")
+    state, _advice = _run_hours("mira", pair, hours=24)
+    blob = state.to_dict()
+    assert blob["advisor"] == "mira"
+    assert blob["advisor_advice_text"]
+    assert blob["disaster_turns"]
+    loaded = IslandState.from_dict(blob)
+    assert loaded.advisor_id == "mira"
+    assert loaded.advisor_advice_text == state.advisor_advice_text
+    assert loaded.achievements == state.achievements
+    assert bonus_bp(loaded) == bonus_bp(state)
+    assert earned_bonus_bp(loaded) == earned_bonus_bp(state)
+    assert loaded.island_score() == state.island_score()
+    # Old saves without any advisor key still load, with no advisor and no bonus.
+    bare = state.to_dict()
+    for key in ("advisor", "advisor_advice_key", "advisor_advice_text", "disaster_turns"):
+        bare.pop(key, None)
+    legacy = IslandState.from_dict(bare)
+    assert legacy.advisor_id == ""
+    assert bonus_bp(legacy).get("funds", 0) == earned_bonus_bp(legacy).get("funds", 0)
+    print("advisor and achievements OK")
+
+
 def test_autonomous_turn() -> None:
     rng_state = random.getstate()
     try:
@@ -402,6 +672,7 @@ def _test_autonomous_turn() -> None:
     _test_policy_variety()
     _test_reopen_keeps_settled_island()
     _test_hourly_settle()
+    _test_advisor_and_achievements()
 
     bare = IslandState.new_game()
     funds, food, military = bare.funds, bare.food, bare.military
@@ -569,15 +840,17 @@ def _demo() -> None:
     state.cycle_direction("saf_01")
     print(f"sql: {SQL_REPO_PATH}")
     print(f"seed: {state.sim_seed}")
+    print("advisor:", state.appoint_advisor("serena"))
     for _ in range(8):
         notes = state.next_turn()
         for note in notes:
-            if note.startswith("方向"):
+            if note.startswith("方向") or note.startswith("建議"):
                 print(f"t{state.turn - 1}: {note}")
         print(
             f"  funds={state.funds} food={state.food} pop={state.population} "
             f"mil={state.military} codex={','.join(state.codex) or '-'}"
         )
+    print("achievements:", "、".join(state.achievements))
 
 
 if __name__ == "__main__":
