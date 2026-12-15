@@ -183,6 +183,88 @@ def _test_policy_variety() -> None:
     assert len(set(dominant)) == len(runs)
 
 
+def _test_reopen_keeps_settled_island() -> None:
+    """Quit and reopen: same island, and missed hours are applied once."""
+    from hakoniwa.save import load_island, save_island
+    from hakoniwa.session import reconcile_hour
+
+    pair = ("econ_10", "wel_05")
+    origin = 1_700_000_000
+    random.seed(0)
+    original = IslandState.new_game()
+    original.sim_seed = 11
+    assert original.set_direction(*pair) == "ok"
+    original.last_settled_at = _utc_from_epoch(origin)
+    original.remember_building("park")
+    grass = next(
+        (i, j)
+        for i in range(original.size)
+        for j in range(original.size)
+        if original.cell(i, j).terrain == "grass" and original.cell(i, j).building is None
+    )
+    assert original.place_building(*grass, "park") == "ok"
+    start_turn = original.turn
+    codex = list(original.codex)
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "island.json"
+        save_island(original, path)
+        loaded = load_island(path)
+        assert loaded is not None
+        assert (loaded.direction_primary, loaded.direction_secondary) == pair
+        assert loaded.last_settled_at == original.last_settled_at
+        assert loaded.codex == codex
+        assert loaded.cell(*grass).building == "park"
+        assert loaded.turn == start_turn
+
+        # Server already played the two missed hours. Reopen displays that
+        # and does not play them again.
+        server = IslandState.from_dict(loaded.to_dict())
+        server.settle_due(origin + 2 * SETTLE_INTERVAL_SEC)
+        shown, mode, notes = reconcile_hour(
+            IslandState.from_dict(loaded.to_dict()),
+            server,
+            origin + 2 * SETTLE_INTERVAL_SEC,
+        )
+        assert mode == "server"
+        assert notes == []
+        assert shown.turn == start_turn + 2
+        assert (shown.direction_primary, shown.direction_secondary) == pair
+        assert "park" in shown.codex
+        reopened, mode, notes = reconcile_hour(
+            IslandState.from_dict(shown.to_dict()),
+            server,
+            origin + 2 * SETTLE_INTERVAL_SEC,
+        )
+        assert mode == "server"
+        assert notes == []
+        assert reopened.turn == shown.turn
+
+        # Server down: the local file catches up those two hours once.
+        offline = IslandState.from_dict(loaded.to_dict())
+        caught, mode, notes = reconcile_hour(
+            offline, None, origin + 2 * SETTLE_INTERVAL_SEC
+        )
+        assert mode == "offline"
+        assert caught.turn == start_turn + 2
+        assert notes
+        assert (caught.direction_primary, caught.direction_secondary) == pair
+        assert "park" in caught.codex
+        assert caught.cell(*grass).building == "park"
+        save_island(caught, path)
+        again = load_island(path)
+        assert again is not None
+        rested, mode, notes = reconcile_hour(
+            again, None, origin + 2 * SETTLE_INTERVAL_SEC
+        )
+        assert mode == "offline"
+        assert notes == []
+        assert rested.turn == caught.turn
+        assert rested.last_settled_at == caught.last_settled_at
+
+
 def _test_hourly_settle() -> None:
     """The unattended clock runs the same sim. A key is not involved."""
     assert SETTLE_INTERVAL_SEC == 3600
@@ -318,6 +400,7 @@ def _test_autonomous_turn() -> None:
 
     _test_one_settler_per_hour()
     _test_policy_variety()
+    _test_reopen_keeps_settled_island()
     _test_hourly_settle()
 
     bare = IslandState.new_game()

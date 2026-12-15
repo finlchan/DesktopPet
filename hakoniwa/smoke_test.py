@@ -4929,6 +4929,92 @@ def test_status_reel_rolls_each_hour():
     print("status reel rolls each hour OK")
 
 
+def test_reopen_keeps_island_on_map():
+    """Closing the pet and opening it again shows the same island, once."""
+    import os
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_pet  # noqa: F401
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _parse_utc_iso, _utc_from_epoch
+    from hakoniwa.save import load_island
+    from hakoniwa.session import drop_session
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        cfg = _Cfg(cfg_path)
+        first = HakoniwaIslandDialog(cfg, None)
+        first.show()
+        app.processEvents()
+        first._pending_open_roll = None
+        assert first.state.set_direction("cul_01", "wel_04") == "ok"
+        stamp = _parse_utc_iso(first.state.last_settled_at)
+        assert stamp is not None
+        first.state.last_settled_at = _utc_from_epoch(stamp - SETTLE_INTERVAL_SEC)
+        first.session.tick()
+        assert "park" in first.state.codex
+        placed = _placed_sql_building(first.state, {"park"})
+        assert placed is not None
+        saved_turn = first.state.turn
+        saved_stamp = first.state.last_settled_at
+        saved_funds = first.state.funds
+        first.session._save()
+        drop_session(first.session.save_path)
+        first.close()
+
+        second = HakoniwaIslandDialog(cfg, None)
+        second.show()
+        app.processEvents()
+        assert (second.state.direction_primary, second.state.direction_secondary) == (
+            "cul_01",
+            "wel_04",
+        )
+        assert second.state.last_settled_at == saved_stamp
+        assert second.state.turn == saved_turn
+        assert "park" in second.state.codex
+        assert second.state.cell(placed[0], placed[1]).building == "park"
+        assert str(saved_funds) in second.stats.text()
+        assert str(saved_turn) in second.stats.text()
+        page = second.hud.policy_page_text()
+        assert "傳統保存" in page and "公園綠地" in page
+        assert "主" in page and "副" in page
+        second.hud._build_tree_key = None
+        second._refresh_build_detail()
+        assert "公園" in second.hud.build_detail_status.text()
+        _show_map(second)
+        assert _center_matches_building(second.map, placed[0], placed[1], "park")
+        # Opening again immediately must not replay the settled hour.
+        drop_session(second.session.save_path)
+        third = HakoniwaIslandDialog(cfg, None)
+        assert third.state.turn == saved_turn
+        assert third.state.last_settled_at == saved_stamp
+        on_disk = load_island(third.session.save_path)
+        assert on_disk is not None
+        assert on_disk.turn == saved_turn
+        assert (on_disk.direction_primary, on_disk.direction_secondary) == (
+            "cul_01",
+            "wel_04",
+        )
+        drop_session(third.session.save_path)
+    app.processEvents()
+    print("reopen keeps the island OK")
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -5277,6 +5363,7 @@ def main():
     test_server_snapshot_is_the_only_hour()
     test_policy_variety_map_colors()
     test_status_reel_rolls_each_hour()
+    test_reopen_keeps_island_on_map()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
