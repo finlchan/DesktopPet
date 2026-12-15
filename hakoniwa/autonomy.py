@@ -42,7 +42,11 @@ def turn_rng(seed: int, turn: int, tag: str) -> random.Random:
 
 
 def scale_amount(amount: int, percent: int) -> int:
-    """Apply an integer percent. 100 leaves the amount unchanged."""
+    """Apply an integer percent. 100 leaves the amount unchanged.
+
+    Halves round away from zero, so a secondary ``+1`` still moves the island
+    instead of vanishing.
+    """
     amount = int(amount)
     percent = int(percent)
     if amount == 0 or percent <= 0:
@@ -50,7 +54,8 @@ def scale_amount(amount: int, percent: int) -> int:
     if percent >= 100:
         return amount
     sign = 1 if amount > 0 else -1
-    return sign * (abs(amount) * percent // 100)
+    scaled = (abs(amount) * percent + 50) // 100
+    return sign * scaled
 
 
 def _add(total: Dict[str, int], rows: Sequence[Tuple[str, int]], percent: int) -> None:

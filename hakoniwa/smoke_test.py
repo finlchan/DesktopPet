@@ -4586,6 +4586,80 @@ def _write_foreshorten_proof_png(path: Path) -> None:
     print(f"oblique proof: wrote {path} (params y_scale={OBLIQUE_Y_SCALE:.6f})")
 
 
+def test_settle_visible_in_window():
+    """Missed hours show up in the log, marquee, status, and codex."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_pet  # noqa: F401
+    from hakoniwa.dialog import HakoniwaIslandDialog
+
+    import tempfile
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        _assert_settle_window(dlg)
+    app.processEvents()
+    print("settle visible in window OK")
+
+
+def _assert_settle_window(dlg) -> None:
+    from hakoniwa.build_tree import display_label
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, _parse_utc_iso, _utc_from_epoch
+    from hakoniwa.odometer import save_status_seen, snapshot_from_state
+
+    seen = snapshot_from_state(dlg.state)
+    save_status_seen(dlg._status_seen_path, seen)
+    dlg.state.sim_seed = 4242
+    assert dlg.state.set_direction("econ_01", "saf_01") == "ok"
+    last = _parse_utc_iso(dlg.state.last_settled_at)
+    assert last is not None
+    dlg.state.last_settled_at = _utc_from_epoch(last - 2 * SETTLE_INTERVAL_SEC)
+    dlg._status_seen_ready = False
+    dlg._settle_local()
+    dlg._arm_open_roll()
+    assert dlg.state.turn == seen["turn"] + 2
+    log = dlg.log_view.toPlainText()
+    assert "方向：" in log
+    assert "自由港市" in log and "全面海防" in log
+    assert any(name in log for name in ("強風", "蟲害", "小潮汛", "騷動", "地震謠言"))
+    alerts = dlg.hud.alert_marquee.alerts()
+    assert any("【結算】" in line and "方向" in line for line in alerts)
+    assert dlg.state.codex
+    for kind in dlg.state.codex:
+        assert kind in dlg._tree_items
+        assert "已見" in dlg._tree_items[kind].title
+    dlg.hud._build_tree_key = None
+    dlg._refresh_build_detail()
+    summary = dlg.hud.build_detail_status.text()
+    assert summary.startswith("已見：")
+    for kind in dlg.state.codex:
+        assert display_label(kind) in summary
+    assert dlg._pending_open_roll is not None
+    _frm, to = dlg._pending_open_roll
+    assert to["turn"] == dlg.state.turn
+    assert to["funds"] == dlg.state.funds
+    dlg._pending_open_roll = None
+    dlg._status_seen_ready = True
+    dlg._refresh_ui()
+    assert str(dlg.state.turn) in dlg.stats.text()
+
+
 def test_odometer_status_seen_skip():
     """Open-island roll only when persisted turn advances; same-turn skips."""
     import os
@@ -4930,6 +5004,7 @@ def main():
     test_tool_enabled_rules()
     test_odometer_status_seen_skip()
     test_dialog_import_offscreen()
+    test_settle_visible_in_window()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")

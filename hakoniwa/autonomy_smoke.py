@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import random
 
-from hakoniwa.autonomy import direction_deltas, run_autonomous_turn
+from hakoniwa.autonomy import direction_deltas, run_autonomous_turn, scale_amount
 from hakoniwa.model import (
     SETTLE_CATCHUP_CAP,
     SETTLE_INTERVAL_SEC,
@@ -65,6 +65,17 @@ def _play(seed: int, turns: int = 6):
 def _test_hourly_settle() -> None:
     """The unattended clock runs the same sim. A key is not involved."""
     assert SETTLE_INTERVAL_SEC == 3600
+    assert scale_amount(1, 50) == 1
+    assert scale_amount(12, 50) == 6
+    assert scale_amount(-3, 50) == -2
+    primary_only = IslandState.new_game()
+    primary_only.set_direction("econ_10", "")
+    both = IslandState.new_game()
+    both.set_direction("econ_10", "wel_05")
+    only_delta = direction_deltas(primary_only)
+    both_delta = direction_deltas(both)
+    assert both_delta["food"] > only_delta["food"]
+    assert both_delta["funds"] < only_delta["funds"]
     random.seed(0)
     state = IslandState.new_game()
     state.sim_seed = 4242

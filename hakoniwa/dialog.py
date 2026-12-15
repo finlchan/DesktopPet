@@ -2028,16 +2028,11 @@ class HakoniwaIslandDialog(QDialog):
         loaded = load_island(self._save_path)
         self.state = loaded if loaded is not None else IslandState.new_game()
         self.selected = None
-        # Open-island odometer roll: only when persisted turn snapshot advanced.
+        # Open-island odometer roll is armed after the offline catch-up,
+        # so the reel targets the settled turn rather than the stale save.
         self._pending_open_roll: Optional[Tuple[Dict[str, int], Dict[str, int]]] = None
         self._open_roll_armed = False
-        seen = load_status_seen(self._status_seen_path)
-        current = snapshot_from_state(self.state)
-        if seen is not None and int(seen.get("turn", -1)) != int(current["turn"]):
-            self._pending_open_roll = (seen, current)
-        else:
-            # Same turn (or first visit): show current; do not replay the roll.
-            save_status_seen(self._status_seen_path, current)
+        self._status_seen_ready = False
 
         root = dp.install_ornate_calc_frame(self)
         root.setSpacing(4)
@@ -2163,6 +2158,7 @@ class HakoniwaIslandDialog(QDialog):
         self._settle_timer.start()
         # Hours that passed while the window was closed settle immediately.
         self._settle_tick()
+        self._arm_open_roll()
 
     def _install_shortcuts(self) -> None:
         """Optional keyboard shortcuts for local play (tools / view).
@@ -2362,8 +2358,13 @@ class HakoniwaIslandDialog(QDialog):
         place_btn.setEnabled(False)
         if not key:
             title.setText("建築圖鑑")
+            self.state.scan_codex()
+            seen_names = [display_label(kind) for kind in self.state.codex]
             cost_lab.setText("記錄島上出現過的建築。")
-            status_lab.setText("已見會留下。未見要等方針自動建設，或等村子自己長出來。")
+            if seen_names:
+                status_lab.setText("已見：" + "、".join(seen_names))
+            else:
+                status_lab.setText("已見會留下。未見要等方針自動建設，或等村子自己長出來。")
             place_lab.setText("平常遊玩不用在這裡點建造。")
             effects_lab.setText("")
             return
@@ -2572,6 +2573,18 @@ class HakoniwaIslandDialog(QDialog):
         self.guest_text.clear()
         self._refresh_ui()
 
+    def _arm_open_roll(self) -> None:
+        """Point the open reel at the island after any catch-up settle."""
+        seen = load_status_seen(self._status_seen_path)
+        current = snapshot_from_state(self.state)
+        if seen is not None and int(seen.get("turn", -1)) != int(current["turn"]):
+            self._pending_open_roll = (seen, current)
+            self._open_roll_armed = False
+        else:
+            self._pending_open_roll = None
+            save_status_seen(self._status_seen_path, current)
+        self._status_seen_ready = True
+
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
         # Arm open-island odometer roll once the window is on screen.
@@ -2615,7 +2628,8 @@ class HakoniwaIslandDialog(QDialog):
             # Mid-session: short reel when visible; snap while hidden (tests).
             animate = self.isVisible()
             self.stats.set_values(current, animate=animate, suffix=monster_bit)
-            save_status_seen(self._status_seen_path, current)
+            if getattr(self, "_status_seen_ready", True):
+                save_status_seen(self._status_seen_path, current)
         self.log_view.setPlainText("\n".join(s.log[-30:]))
         bar = self.log_view.verticalScrollBar()
         bar.setValue(bar.maximum())
