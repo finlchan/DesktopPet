@@ -30,6 +30,26 @@ def test_build_paths_bundle_the_sim_sql() -> None:
     print("standalone build paths bundle the sim SQL OK")
 
 
+def test_desktop_pet_builds_also_ship_the_sql() -> None:
+    """While the island lives in this tree, Desktop Pet's builds must ship its SQL.
+
+    Desktop Pet's `build.bat` and `build-windows.yml` bundle `--collect-submodules
+    hakoniwa`, so they pull the island modules in with them. If the SQL is not
+    added too, the Desktop Pet EXE fails the island's first hourly turn. This
+    guard only applies while the sim is present; on a tree without it there is
+    nothing to bundle.
+    """
+    if not (ROOT / "hakoniwa" / "simdb.py").exists():
+        print("island sim not in this tree; Desktop Pet SQL guard skipped OK")
+        return
+    for rel in ("build.bat", ".github/workflows/build-windows.yml"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "hakoniwa\\sql;hakoniwa/sql" in text, (
+            f"{rel} bundles the island modules but not hakoniwa\\sql"
+        )
+    print("Desktop Pet build paths ship the island SQL OK")
+
+
 def test_ci_runs_the_exe_selftest_before_publishing() -> None:
     """The built EXE must prove it can load its SQL before a release is made."""
     workflow = _read(".github/workflows/build-hakoniwa-standalone.yml")
@@ -136,6 +156,7 @@ def test_selftest_takes_a_real_turn() -> None:
 
 def main() -> None:
     test_build_paths_bundle_the_sim_sql()
+    test_desktop_pet_builds_also_ship_the_sql()
     test_ci_runs_the_exe_selftest_before_publishing()
     test_standalone_entry_does_not_import_desktop_pet()
     test_standalone_build_excludes_desktop_pet_data()
