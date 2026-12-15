@@ -6386,6 +6386,34 @@ def test_cross_axis_buildings_shift_the_other_axis():
         str(row["id"]): _adjusted_chance(damp, row, damp_axes) for row in rows
     }
     assert any(quiet[key] < base[key] for key in base), (base, quiet)
+
+    # Every ordered axis pair has at least one link, so no policy pair is
+    # silently inert on the cross-axis side.
+    from hakoniwa.simdb import axes, connect, spawn_rules
+
+    covered = {
+        (str(row[0]), str(row[1]))
+        for row in connect().execute(
+            """
+            SELECT DISTINCT s.axis_id, e.target_axis
+            FROM building_axis_effects e
+            JOIN spawn_rules s ON s.building_id = e.building_id
+            """
+        )
+    }
+    ids = [str(row["id"]) for row in axes()]
+    missing = [(a, b) for a in ids for b in ids if (a, b) not in covered]
+    assert not missing, missing
+    # One row per (building, target, kind): no accidental double stacking.
+    dupes = connect().execute(
+        """
+        SELECT building_id, target_axis, kind, COUNT(*) c
+        FROM building_axis_effects
+        GROUP BY building_id, target_axis, kind
+        HAVING c > 1
+        """
+    ).fetchall()
+    assert not dupes, [tuple(row) for row in dupes]
     print("cross-axis buildings shift the other axis OK")
 
 
