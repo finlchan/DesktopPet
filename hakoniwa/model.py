@@ -267,6 +267,7 @@ FUNDS_PER_FACTORY = 10   # catalog ~1 億／千人；本機短局用 ×10 回饋
 FUNDS_PER_QUARRY = 8    # catalog 採掘場產資；本機短局略低於工場
 FUNDS_PER_OILFIELD = 50  # catalog 海底油田約千億級；本機短局被動產資
 FOOD_PER_500_POP = 100  # 人口每 500 人／回合耗約 100 噸
+FOOD_PER_500_POP_GROUP = 500  # the band width that costs FOOD_PER_500_POP
 MIN_FOOD_NEED = 20      # 小島 soft floor
 # 海上掘削發現油田機率（定本約 1%/次×數量；短局提高可玩性）.
 OIL_DISCOVER_CHANCE = 0.55
@@ -1241,6 +1242,10 @@ _HISTORY_MARKS = (
     "消耗糧食",
     "人口 stub",
     "糧食不足",
+    "糧食供給只夠",
+    "陸地稅收",
+    "島上自給",
+    "填海造陸",
     "秘書維護",
     "秘書與農業研發",
     "秘書政務效率",
@@ -1258,6 +1263,9 @@ _HISTORY_MARKS = (
     "強風",
     "小潮汛",
     "騷動",
+    "旱魃",
+    "疫病",
+    "景氣低迷",
 )
 
 
@@ -1724,6 +1732,20 @@ class IslandState:
             + self.park_count() * HAPPINESS_POP_PER_PARK
             + self.amusement_park_count() * HAPPINESS_POP_PER_AMUSEMENT
         )
+
+    def _food_supported_pop(self, food_gain: int) -> int:
+        """Maximum population whose per-turn food need fits this hour's supply.
+
+        Need is ``max(MIN_FOOD_NEED, (pop // 500) * 100)``, so a supply of
+        ``bands * 100`` feeds up to ``500 * bands + 499`` people. Capping
+        growth here stops an island without farms from growing past its food
+        and then starving down hour after hour.
+        """
+        gain = max(0, int(food_gain))
+        if gain < MIN_FOOD_NEED:
+            return 0
+        bands = gain // FOOD_PER_500_POP
+        return min(20000, FOOD_PER_500_POP_GROUP * bands + (FOOD_PER_500_POP_GROUP - 1))
 
     def missile_cost(self) -> int:
         """Cheaper 飛彈 when ≥1 飛彈基地 exists (local-first stub)."""
@@ -3332,10 +3354,20 @@ class IslandState:
             power_boost = int(factory_funds * POWER_FACTORY_BONUS)
             factory_funds += power_boost
         funds_gain = factory_funds + quarry_funds + power_funds
+        # 基本稅收：每格陸地每回合的資金，沒有工場的組合也撐得住維護費.
+        from .simdb import constant_int
+
+        land_tax = constant_int("funds_per_land", 0) * self.land_count()
+        funds_gain += land_tax
         # 養殖場：淺灘被動產糧（變體；無勞動）.
         aquafarms = self.aquafarm_count()
         aqua_food = aquafarms * FOOD_PER_AQUAFARM
         food_gain += aqua_food
+        # 自給糧食：每格陸地的基本產量，讓沒有農場的方針組合也活得住.
+        from .simdb import constant_int
+
+        self_food = constant_int("food_per_land", 0) * self.land_count()
+        food_gain += self_food
         food_need = max(0, (self.population // 500) * FOOD_PER_500_POP)
         if food_need == 0 and self.population > 0:
             food_need = MIN_FOOD_NEED
@@ -3348,15 +3380,19 @@ class IslandState:
             notes.append(f"秘書與農業研發 糧食 +{bonus_food}")
         self.funds += funds_gain
         notes.append(
-            f"農場×{farms} 產糧 +{food_gain - aqua_food}；"
+            f"農場×{farms} 產糧 +{food_gain - aqua_food - self_food}；"
             f"工場×{factories} 產資 +{factory_funds}；"
             f"採掘場×{quarries} 產資 +{quarry_funds}"
         )
         if aquafarms:
             notes.append(f"養殖場×{aquafarms} 產糧 +{aqua_food}")
+        if self_food:
+            notes.append(f"島上自給 糧食 +{self_food}（陸 {self.land_count()} 格）")
         if power_plants:
             bits = f"（含工場供電 +{power_boost}）" if power_boost else ""
             notes.append(f"發電廠×{power_plants} 產資 +{power_funds}{bits}")
+        if land_tax:
+            notes.append(f"陸地稅收 資金 +{land_tax}（陸 {self.land_count()} 格）")
 
         # 海底油田：被動產資（無勞動）＋枯竭機率.
         notes.extend(self._oilfield_income_and_depletion())
@@ -3418,6 +3454,11 @@ class IslandState:
             happy = self.happiness_bonus()
             if farms > 0 or self.land_count() >= 7 or happy > 0 or attract_bonus > 0:
                 growth = random.randint(0, 20) + farms * 5 + happy + attract_bonus
+            # 糧食供給決定人口上限：需求超過產量就不再長人。
+            ceiling = self._food_supported_pop(food_gain)
+            room = max(0, ceiling - self.population)
+            if growth > room:
+                growth = room
             before_pop = self.population
             self.population = min(20000, self.population + growth)
             landed = self.population - before_pop
@@ -3434,6 +3475,10 @@ class IslandState:
                     )
                 else:
                     notes.append(f"人口 stub +{landed} → {self.population}")
+            elif room <= 0 and self.population >= MONSTER_MIN_POP:
+                notes.append(
+                    f"糧食供給只夠 人口 {ceiling}，人口停在 {self.population}"
+                )
         else:
             starved = self.food
             self.food = 0

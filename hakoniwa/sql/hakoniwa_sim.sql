@@ -259,7 +259,7 @@ INSERT INTO policy_effects (policy_id, stat, amount) VALUES
   ('mil_09', 'military', 4),
   ('mil_09', 'funds', -3),
   ('mil_10', 'military', 2),
-  ('mil_10', 'funds', -1),
+  ('mil_10', 'funds', 1),
   ('cul_01', 'people', 2),
   ('cul_01', 'funds', -2),
   ('cul_02', 'people', 3),
@@ -277,7 +277,8 @@ INSERT INTO policy_effects (policy_id, stat, amount) VALUES
   ('cul_08', 'people', 1),
   ('cul_08', 'funds', -1),
   ('cul_09', 'people', 2),
-  ('cul_09', 'funds', -2),
+  ('cul_09', 'funds', -3),
+  ('cul_09', 'food', 1),
   ('cul_10', 'military', 1),
   ('cul_10', 'funds', -5),
   ('cul_10', 'people', 1),
@@ -383,6 +384,7 @@ INSERT INTO policy_effects (policy_id, stat, amount) VALUES
   ('saf_07', 'funds', -3),
   ('saf_08', 'funds', -2),
   ('saf_08', 'military', 1),
+  ('saf_08', 'food', 2),
   ('saf_09', 'funds', -1),
   ('saf_09', 'people', 1),
   ('saf_10', 'funds', -2),
@@ -419,13 +421,13 @@ INSERT INTO policy_effects (policy_id, stat, amount) VALUES
   ('wel_05', 'food', 4),
   ('wel_05', 'funds', -3),
   ('wel_06', 'people', 3),
-  ('wel_06', 'funds', -4),
+  ('wel_06', 'funds', -5),
   ('wel_07', 'people', 2),
   ('wel_07', 'funds', -5),
   ('wel_08', 'food', 3),
   ('wel_08', 'people', 2),
   ('wel_08', 'funds', -3),
-  ('wel_09', 'funds', -2),
+  ('wel_09', 'funds', -3),
   ('wel_09', 'people', 2),
   ('wel_10', 'people', 1),
   ('wel_10', 'funds', -1),
@@ -544,14 +546,40 @@ INSERT INTO spawn_rules (
   (29, 'amusement_park', 'wel', 6, 2200, 4, 180, '', 1),
   (30, 'rocket_base', 'sci', 6, 2200, 6, 250, '', 1),
   (31, 'undersea_base', 'mil', 4, 800, 8, 400, '', 1),
-  (32, 'factory', 'exp', 10, 10000, 1, 0, '', 3);
+  (32, 'factory', 'exp', 10, 10000, 1, 0, '', 3),
+  -- 每個軸都能長出多種建築。同一軸的種類越多，圖鑑在長期執行時
+  -- 才會繼續填，不會停在最早那兩三種。
+  (33, 'park', 'saf', 18, 9000, 1, 0, '', 2),
+  (34, 'supermarket', 'saf', 12, 5000, 2, 60, '', 2),
+  (35, 'harbor', 'saf', 10, 4500, 3, 0, '', 1),
+  (36, 'harbor', 'exp', 20, 8000, 2, 0, '', 1),
+  (37, 'defense', 'exp', 12, 6000, 3, 100, '', 1),
+  (38, 'breakwater', 'exp', 10, 5000, 2, 0, '', 2),
+  (39, 'park', 'fai', 14, 7000, 1, 0, '', 2),
+  (40, 'hotel', 'fai', 8, 3000, 4, 120, '', 1),
+  (41, 'farm', 'wel', 18, 8000, 1, 0, '', 2),
+  (42, 'supermarket', 'pop', 16, 8000, 2, 40, '', 2),
+  (43, 'park', 'pop', 14, 7000, 1, 0, '', 2),
+  (44, 'aquafarm', 'wel', 12, 5000, 2, 0, '', 2),
+  (45, 'university', 'cul', 10, 3200, 4, 150, '', 1),
+  (46, 'shrine', 'cul', 12, 5000, 2, 60, '', 1),
+  (47, 'monument', 'mil', 8, 2000, 6, 220, '', 1),
+  (48, 'research_lab', 'mil', 8, 2800, 5, 180, 'university', 1),
+  (49, 'bank', 'trd', 12, 4500, 3, 120, '', 1),
+  (50, 'supermarket', 'trd', 10, 4000, 2, 60, '', 1),
+  (51, 'hotel', 'sci', 8, 2600, 4, 150, '', 1),
+  (52, 'monument', 'econ', 6, 1800, 6, 250, '', 1),
+  (53, 'airport', 'econ', 6, 2000, 6, 220, '', 1);
 
 INSERT INTO disasters (id, label, chance_bp, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
   ('blight', '蟲害', 1800, 'blight', 120, 90, 30, 'circle'),
   ('gale', '強風', 1600, 'gale', 230, 230, 240, 'bar'),
   ('rumor', '地震謠言', 1200, 'rumor', 90, 60, 140, 'diamond'),
   ('tide', '小潮汛', 2200, 'tide', 30, 130, 170, 'ring'),
-  ('unrest', '騷動', 1400, 'unrest', 170, 50, 40, 'square');
+  ('unrest', '騷動', 1400, 'unrest', 170, 50, 40, 'square'),
+  ('drought', '旱魃', 1100, 'drought', 190, 160, 60, 'bar'),
+  ('plague', '疫病', 900, 'plague', 120, 180, 120, 'ring'),
+  ('slump', '景氣低迷', 1300, 'slump', 90, 90, 100, 'square');
 
 -- stat: funds, food, people, military, or building.
 -- building with a negative amount removes one SQL-placed building.
@@ -564,7 +592,12 @@ INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES
   ('rumor', 'funds', -5),
   ('tide', 'funds', -8),
   ('unrest', 'people', -4),
-  ('unrest', 'funds', -4);
+  ('unrest', 'funds', -4),
+  ('drought', 'food', -9),
+  ('drought', 'people', -2),
+  ('plague', 'people', -6),
+  ('plague', 'food', -3),
+  ('slump', 'funds', -10);
 
 INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('blight', 'saf', -1000),
@@ -583,9 +616,31 @@ INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('rumor', 'fai', 6000),
   ('rumor', 'sci', 4000),
   ('tide', 'trd', 6000),
-  ('tide', 'exp', 4000);
+  ('tide', 'exp', 4000),
+  -- 新災與十軸的關係：防災一律壓低，其他軸各有偏高的一兩種。
+  ('drought', 'saf', -900),
+  ('drought', 'pop', 6000),
+  ('drought', 'wel', 4000),
+  ('drought', 'econ', 2500),
+  ('plague', 'saf', -800),
+  ('plague', 'pop', 5000),
+  ('plague', 'trd', 4500),
+  ('plague', 'sci', 2000),
+  ('slump', 'saf', -600),
+  ('slump', 'econ', 5000),
+  ('slump', 'trd', 4000),
+  ('slump', 'cul', 3000);
 
 INSERT INTO sim_constants (key, value) VALUES
   ('secondary_percent', '50'),
-  ('sql_path', 'hakoniwa/sql/hakoniwa_sim.sql');
+  ('sql_path', 'hakoniwa/sql/hakoniwa_sim.sql'),
+  -- 自給糧食：每格陸地每回合的基本產量。沒有農場的組合靠它撐住，
+  -- 人口到飽和就不再長，不會一路餓死。
+  ('food_per_land', '4'),
+  -- 島自己長大：平地不夠蓋時，填一格臨海地要花的資金。
+  ('land_reclaim_funds', '120'),
+  -- 基本稅收：每格陸地每回合的資金。沒有工場的組合也撐得住維護費。
+  ('funds_per_land', '6'),
+  -- 人口成長只在這一回合有糧食盈餘時發生，成長量上限＝盈餘。
+  ('pop_growth_min_surplus', '1');
 

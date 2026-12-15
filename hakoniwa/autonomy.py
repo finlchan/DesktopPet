@@ -26,6 +26,8 @@ from .simdb import (
 )
 
 STATS = ("funds", "food", "people", "military")
+# Upper bound on self-reclaimed land so a long run cannot fill the whole grid.
+LAND_RECLAIM_MAX = 60
 STAT_LABELS = {
     "funds": "資金",
     "food": "糧食",
@@ -120,7 +122,35 @@ def _first_cell(state, kind: str) -> Optional[Tuple[int, int]]:
     return None
 
 
-def _eligible_rules(state, axes: Set[str]) -> List:
+def _reclaim_land(state) -> str:
+    """Buy one coastal plot when nothing is free for a rule that wants space.
+
+    The island grows itself instead of stalling once the starting seven
+    cells fill up. Returns the reclaimed cell note, or ''.
+    """
+    if state.land_count() >= LAND_RECLAIM_MAX:
+        return ""
+    from .model import Cell
+
+    cost = constant_int("land_reclaim_funds", 0)
+    if cost <= 0 or int(state.funds) < cost:
+        return ""
+    # Shallow first (cheapest step), then sea; both must touch land.
+    for terrain in ("shallow", "sea"):
+        for i in range(state.size):
+            for j in range(state.size):
+                cell = state.cell(i, j)
+                if cell.terrain != terrain or cell.building:
+                    continue
+                if not state._adjacent_to_land(i, j):
+                    continue
+                state.funds = int(state.funds) - cost
+                state.cells[i][j] = Cell("grass")
+                return f"填海造陸 ({i},{j})"
+    return ""
+
+
+def _eligible_rules(state, axes: Set[str], require_space: bool = True) -> List:
     found = []
     for rule in spawn_rules():
         if str(rule["axis_id"]) not in axes:
@@ -137,7 +167,7 @@ def _eligible_rules(state, axes: Set[str]) -> List:
             continue
         if int(rule["weight"]) <= 0:
             continue
-        if _first_cell(state, kind) is None:
+        if require_space and _first_cell(state, kind) is None:
             continue
         found.append(rule)
     return found
@@ -156,21 +186,32 @@ def _weighted_pick(rng: random.Random, rules: Sequence):
     return rules[-1]
 
 
-def _try_spawn(state) -> str:
-    """Place at most one building. Return its Chinese label, or ''."""
-    rules = _eligible_rules(state, _selected_axes(state))
+def _try_spawn(state) -> Tuple[str, str]:
+    """Place at most one building. Return (label, 填海 note), either may be ''."""
+    axes = _selected_axes(state)
+    rules = _eligible_rules(state, axes)
+    reclaimed = ""
     if not rules:
-        return ""
+        # The pool still has candidates but the island is out of plots.
+        # Buy one coastal plot so the codex keeps filling instead of stalling.
+        if not _eligible_rules(state, axes, require_space=False):
+            return "", ""
+        reclaimed = _reclaim_land(state)
+        if not reclaimed:
+            return "", ""
+        rules = _eligible_rules(state, axes)
+        if not rules:
+            return "", reclaimed
     rng = turn_rng(int(state.sim_seed), int(state.turn), "spawn")
     rule = _weighted_pick(rng, rules)
     if rule is None:
-        return ""
+        return "", reclaimed
     if rng.randrange(10000) >= int(rule["chance_bp"]):
-        return ""
+        return "", reclaimed
     kind = str(rule["building_id"])
     cell = _first_cell(state, kind)
     if cell is None:
-        return ""
+        return "", reclaimed
     i, j = cell
     placed = state.cell(i, j)
     placed.building = kind
@@ -178,7 +219,7 @@ def _try_spawn(state) -> str:
     state.remember_building(kind)
     from .model import BUILDINGS
 
-    return str(BUILDINGS.get(kind, {}).get("label") or kind)
+    return str(BUILDINGS.get(kind, {}).get("label") or kind), reclaimed
 
 
 def _adjusted_chance(row, axes: Set[str]) -> int:
@@ -393,8 +434,11 @@ def run_autonomous_turn(state) -> List[str]:
     disaster, food_hit = _try_disaster(state, total)
     landed = _landed_totals(state, total)
     _apply_totals(state, total)
-    spawned = _try_spawn(state)
-    lines = [_format_line(primary, secondary, landed, spawned, disaster)]
+    spawned, reclaimed = _try_spawn(state)
+    line = _format_line(primary, secondary, landed, spawned, disaster)
+    if reclaimed:
+        line += f"；{reclaimed}"
+    lines = [line]
     # A disaster that spends the last of the food stays at 0 and is announced.
     if food_hit < 0 and int(state.food) == 0 and disaster:
         name = disaster.split("（", 1)[0]

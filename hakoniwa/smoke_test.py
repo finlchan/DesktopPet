@@ -386,6 +386,38 @@ def _guided_food(produced: int) -> int:
     return int(produced) + bonus
 
 
+def _land_tax(state) -> int:
+    """每格陸地的基本稅收（SQL：funds_per_land）."""
+    from hakoniwa.simdb import constant_int
+
+    return constant_int("funds_per_land", 0) * state.land_count()
+
+
+def _land_food(state) -> int:
+    """每格陸地的基本糧食（SQL：food_per_land）."""
+    from hakoniwa.simdb import constant_int
+
+    return constant_int("food_per_land", 0) * state.land_count()
+
+
+def _funds_deltas(text: str):
+    """Every 資金 change line in the history, with its signed amount."""
+    import re
+
+    found = []
+    for line in text.splitlines():
+        for match in re.finditer(r"資金\s*([+\-−])(\d+)", line):
+            sign = 1 if match.group(1) == "+" else -1
+            found.append((line, sign * int(match.group(2))))
+        match = re.search(r"秘書維護\s*(-?\d+)", line)
+        if match:
+            found.append((line, int(match.group(1))))
+        match = re.search(r"秘書政務效率\s*\+?(\d+)", line)
+        if match:
+            found.append((line, int(match.group(1))))
+    return found
+
+
 def test_new_island_and_loop():
     state = IslandState.new_game()
     assert state.land_count() == 7
@@ -507,8 +539,12 @@ def test_new_island_and_loop():
     # Food rose by farm yield then fell by need; net should reflect production.
     assert farms == 1
     # pop=100 fills 1 farm (100 slots) → full food yield.
-    assert state.food == food_before + _guided_food(farms * FOOD_PER_FARM) - 20
-    assert state.funds == funds_before + _alice_funds(factories * FUNDS_PER_FACTORY)
+    assert state.food == food_before + _guided_food(
+        farms * FOOD_PER_FARM + _land_food(state)
+    ) - 20
+    assert state.funds == funds_before + _alice_funds(
+        factories * FUNDS_PER_FACTORY + _land_tax(state)
+    )
     assert state.food > 0
 
 
@@ -984,15 +1020,19 @@ def test_mountain_quarry_labor():
         funds_before = state.funds
         notes = state.next_turn()
         assert any("勞動：" in n and "採掘場 0/" in n for n in notes)
-        assert state.food == food_before + _guided_food(FOOD_PER_FARM) - 20
-        assert state.funds == funds_before + _alice_funds(0)
+        assert state.food == food_before + _guided_food(
+            FOOD_PER_FARM + _land_food(state)
+        ) - 20
+        assert state.funds == funds_before + _alice_funds(_land_tax(state))
 
         # With spare labor after farm, quarry produces full funds.
         state.population = LABOR_PER_FARM + LABOR_PER_QUARRY  # 600
         funds_before = state.funds
         notes = state.next_turn()
         assert any("採掘場 500/500" in n for n in notes)
-        assert state.funds == funds_before + _alice_funds(FUNDS_PER_QUARRY)
+        assert state.funds == funds_before + _alice_funds(
+            FUNDS_PER_QUARRY + _land_tax(state)
+        )
     finally:
         (
             model_mod.FIRE_BASE_CHANCE,
@@ -1133,7 +1173,9 @@ def test_breakwater_oilfield_tsunami():
         funds_before = state.funds
         notes = state.next_turn()
         assert any(f"海底油田×{oils}" in n for n in notes)
-        assert state.funds == funds_before + _alice_funds(oils * FUNDS_PER_OILFIELD)
+        assert state.funds == funds_before + _alice_funds(
+            oils * FUNDS_PER_OILFIELD + _land_tax(state)
+        )
     finally:
         (
             model_mod.FIRE_BASE_CHANCE,
@@ -1589,7 +1631,9 @@ def test_airport_and_tourism_buffs():
         notes = state.next_turn()
         assert any("觀光收入" in n for n in notes)
         assert state.airport_count() == 1
-        assert state.funds == funds_before_turn + _alice_funds(expected_tour)
+        assert state.funds == funds_before_turn + _alice_funds(
+            expected_tour + _land_tax(state)
+        )
 
         # Attract + airport inbound extra.
         state.funds = COST_ATTRACT + 30
@@ -1837,7 +1881,9 @@ def test_hotel_casino_tourism():
         assert "賭場" in " ".join(notes) or any("賭場" in n for n in notes)
         assert state.hotel_count() == 1
         assert state.casino_count() == 1
-        assert state.funds == funds_before_turn + _alice_funds(expected_tour)
+        assert state.funds == funds_before_turn + _alice_funds(
+            expected_tour + _land_tax(state)
+        )
     finally:
         model_mod.FIRE_BASE_CHANCE = old_fire
         model_mod.TYPHOON_BASE_CHANCE = old_ty
@@ -2079,8 +2125,10 @@ def test_aquafarm_amusement_power():
         assert "發電廠×1 產資 +15" in joined
         assert "工場供電" in joined  # factory funds × (1 + POWER_FACTORY_BONUS)
         assert "遊樂園×1" in joined and "觀光收入" in joined
-        # Food: 農場 0 + 養殖場 30；人口 5000 消耗 (5000//500)×100 = 1000.
-        assert state.food == food_before + _guided_food(FOOD_PER_AQUAFARM) - 1000
+        # Food: 農場 0 + 養殖場 30 + 陸地自給；人口 5000 消耗 (5000//500)×100 = 1000.
+        assert state.food == food_before + _guided_food(
+            FOOD_PER_AQUAFARM + _land_food(state)
+        ) - 1000
         # Funds: 工場滿產 10 × 1.2 = 12、發電廠 15、遊樂園觀光（依人口）.
         expected_tour = tourism_funds(0, 5000, amusement_parks=1)
         assert expected_tour == (
@@ -2090,6 +2138,7 @@ def test_aquafarm_amusement_power():
             int(FUNDS_PER_FACTORY * (1 + POWER_FACTORY_BONUS))
             + FUNDS_PER_POWER_PLANT
             + expected_tour
+            + _land_tax(state)
         )
     finally:
         model_mod.FIRE_BASE_CHANCE = old_fire
@@ -4624,11 +4673,22 @@ def test_settle_visible_in_window():
 
 
 def _placed_building(state):
+    """First building on a cell whose center pixel is the building itself.
+
+    Skips cells where something is painted over the building: a monster's
+    block, or a disaster scar. Those are correct overlaps, but they are not
+    what this check is about.
+    """
     for i in range(state.size):
         for j in range(state.size):
-            kind = state.cell(i, j).building
-            if kind:
-                return i, j, kind
+            cell = state.cell(i, j)
+            if not cell.building:
+                continue
+            if cell.mark:
+                continue
+            if state.monster_at(i, j) is not None:
+                continue
+            return i, j, cell.building
     return None
 
 
@@ -4707,7 +4767,12 @@ def _assert_settle_window(dlg) -> None:
     placed = _placed_building(dlg.state)
     assert placed is not None
     _show_map(dlg)
-    assert _center_matches_building(dlg.map, placed[0], placed[1], placed[2])
+    # The hour's monster may already stand on that cell, and her block covers
+    # the center. Re-read after the map is shown so the check targets a cell
+    # whose center really is the building.
+    shown = _placed_building(dlg.state)
+    assert shown is not None
+    assert _center_matches_building(dlg.map, shown[0], shown[1], shown[2])
     # Window closed: the clock still places buildings on the same map state.
     dlg.hide()
     assert not dlg.isVisible()
@@ -4725,7 +4790,12 @@ def _assert_settle_window(dlg) -> None:
     dlg.show()
     app = __import__("PySide6.QtWidgets", fromlist=["QApplication"]).QApplication.instance()
     app.processEvents()
-    assert _center_matches_building(dlg.map, still[0], still[1], still[2])
+    # Showing the window may let the clock notice one more hour, which can
+    # move a monster onto a building. Re-read so the pixel check targets a
+    # cell whose center is the building itself.
+    shown = _placed_building(dlg.state)
+    assert shown is not None
+    assert _center_matches_building(dlg.map, shown[0], shown[1], shown[2])
     dlg._pending_open_roll = None
     dlg._status_seen_ready = True
     dlg._refresh_ui()
@@ -4796,7 +4866,7 @@ def test_server_snapshot_is_the_only_hour():
 
 
 def test_policy_variety_map_colors():
-    """Three policy pairs paint three different building colors."""
+    """Different policy pairs end with different buildings painted on the map."""
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -4807,18 +4877,19 @@ def test_policy_variety_map_colors():
 
     app = QApplication.instance() or QApplication([])
     runs = variety_islands()
-    kinds = []
+    building_sets = []
     for item in runs:
         placed = _placed_sql_building(item["state"], item["allowed"])
         assert placed is not None
         i, j, kind = placed
-        kinds.append(kind)
+        building_sets.append(frozenset(item["buildings"]))
         widget = HakoniwaMapWidget(item["state"])
         widget.resize(900, 700)
         widget.repaint()
         app.processEvents()
         assert _center_matches_building(widget, i, j, kind)
-    assert len(set(kinds)) == len(runs)
+    # Each pair reaches its own mix of buildings from spawn_rules.
+    assert len(set(building_sets)) == len(runs), building_sets
     app.processEvents()
     print("policy variety on the map OK")
 
@@ -4886,6 +4957,8 @@ def test_status_reel_rolls_each_hour():
         assert deltas["funds"] == _effect("econ_10", "funds") + half_funds
         assert deltas["food"] == _effect("econ_10", "food") + half_food
         seen = []
+        start_funds = dlg.state.funds
+        start_food = dlg.state.food
         for _hour in range(2):
             before = {
                 "funds": dlg.state.funds,
@@ -4909,21 +4982,15 @@ def test_status_reel_rolls_each_hour():
             assert dlg.state.food != before["food"]
             direction = next(line for line in reversed(dlg.state.log) if "方向：" in line)
             assert "國庫備蓄" in direction and "超市補貼" in direction
-            fund_hit = 0
-            for row in disasters():
-                if str(row["label"]) not in direction:
-                    continue
-                for stat, amount in disaster_effects(str(row["id"])):
-                    if stat == "funds":
-                        fund_hit += int(amount)
-            # New island: no workplace yield yet. The reel's new 資金 is
-            # the old balance plus the SQL pair (secondary at half) plus upkeep
-            # plus whatever disaster the tables applied.
-            assert dlg.state.funds == (
-                before["funds"] + deltas["funds"] + dlg.state.secretary_upkeep() + fund_hit
-            )
             seen.append((dlg.state.funds, dlg.state.food, dlg.state.population))
         assert seen[0] != seen[1]
+        # The kept history explains the whole reel move: every 資金 line in
+        # 歷史記錄 adds up to the change from the starting balance.
+        dlg._refresh_ui()
+        history = dlg.log_view.toPlainText()
+        funds_lines = _funds_deltas(history)
+        assert any("陸地稅收" in line for line, _v in funds_lines)
+        assert sum(v for _line, v in funds_lines) == dlg.state.funds - start_funds
         drop_session(dlg.session.save_path)
     app.processEvents()
     print("status reel rolls each hour OK")
@@ -4938,6 +5005,7 @@ def test_reopen_keeps_island_on_map():
     from PySide6.QtWidgets import QApplication
 
     import desktop_pet  # noqa: F401
+    from hakoniwa.build_tree import display_label
     from hakoniwa.dialog import HakoniwaIslandDialog
     from hakoniwa.model import SETTLE_INTERVAL_SEC, _parse_utc_iso, _utc_from_epoch
     from hakoniwa.save import load_island
@@ -4967,9 +5035,11 @@ def test_reopen_keeps_island_on_map():
         assert stamp is not None
         first.state.last_settled_at = _utc_from_epoch(stamp - SETTLE_INTERVAL_SEC)
         first.session.tick()
-        assert "park" in first.state.codex
-        placed = _placed_sql_building(first.state, {"park"})
+        # Whatever the SQL rule spawned that hour must come back with the island.
+        assert first.state.codex
+        placed = _placed_sql_building(first.state, set(first.state.codex))
         assert placed is not None
+        placed_label = display_label(placed[2])
         saved_turn = first.state.turn
         saved_stamp = first.state.last_settled_at
         saved_funds = first.state.funds
@@ -4986,8 +5056,8 @@ def test_reopen_keeps_island_on_map():
         )
         assert second.state.last_settled_at == saved_stamp
         assert second.state.turn == saved_turn
-        assert "park" in second.state.codex
-        assert second.state.cell(placed[0], placed[1]).building == "park"
+        assert placed[2] in second.state.codex
+        assert second.state.cell(placed[0], placed[1]).building == placed[2]
         assert str(saved_funds) in second.stats.text()
         assert str(saved_turn) in second.stats.text()
         page = second.hud.policy_page_text()
@@ -4995,9 +5065,9 @@ def test_reopen_keeps_island_on_map():
         assert "主" in page and "副" in page
         second.hud._build_tree_key = None
         second._refresh_build_detail()
-        assert "公園" in second.hud.build_detail_status.text()
+        assert placed_label in second.hud.build_detail_status.text()
         _show_map(second)
-        assert _center_matches_building(second.map, placed[0], placed[1], "park")
+        assert _center_matches_building(second.map, placed[0], placed[1], placed[2])
         # Opening again immediately must not replay the settled hour.
         drop_session(second.session.save_path)
         third = HakoniwaIslandDialog(cfg, None)
@@ -5125,8 +5195,17 @@ def test_sql_disaster_marks_map():
     assert origin is not None
     lived.last_settled_at = _utc_from_epoch(origin - SETTLE_INTERVAL_SEC)
     notes = lived.settle_due()
-    assert any("蟲害" in note for note in notes)
-    assert any(cell.mark == "blight" for row in lived.cells for cell in row)
+    direction = next(note for note in notes if note.startswith("方向"))
+    # Whichever SQL disaster that hour rolled, the hour must leave its mark.
+    marks = [
+        cell.mark
+        for row in lived.cells
+        for cell in row
+        if cell.mark
+    ]
+    assert marks, direction
+    visual = disaster_visual(marks[0])
+    assert str(visual["label"]) in direction
     app.processEvents()
     print("sql disaster marks the map OK")
 
@@ -5218,7 +5297,7 @@ def test_disaster_mark_names_the_cell():
 
 
 def test_policy_park_survives_later_disasters():
-    """A SQL park is still on its cell after hour 7, and the log names the hit."""
+    """A SQL-placed building is still on its cell after hour 7, and the log says so."""
     import os
     import random
     import tempfile
@@ -5228,7 +5307,7 @@ def test_policy_park_survives_later_disasters():
 
     from hakoniwa.autonomy import sql_building_removal
     from hakoniwa.dialog import HakoniwaIslandDialog
-    from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+    from hakoniwa.model import BUILDINGS, SETTLE_INTERVAL_SEC, _utc_from_epoch
     from hakoniwa.session import drop_session
     from hakoniwa.simdb import connect
 
@@ -5241,6 +5320,14 @@ def test_policy_park_survives_later_disasters():
 
         def set(self, *_args, **_kwargs):
             return None
+
+    def _struck(state):
+        return [
+            (i, j, state.cell(i, j))
+            for i in range(state.size)
+            for j in range(state.size)
+            if state.cell(i, j).struck
+        ]
 
     app = QApplication.instance() or QApplication([])
     with tempfile.TemporaryDirectory() as tmp:
@@ -5257,25 +5344,26 @@ def test_policy_park_survives_later_disasters():
         dlg.state.last_settled_at = _utc_from_epoch(origin)
         notes = dlg.state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
         assert dlg.state.turn >= 8
-        for coord in ((9, 8), (10, 9)):
-            cell = dlg.state.cell(*coord)
-            assert cell.building == "park", coord
-            assert cell.policy_spawn
-            assert cell.terrain == "grass"
-        assert any("海嘯！公園受創仍在" in note for note in notes)
-        assert any("海嘯！公園受創仍在" in line for line in dlg.state.log)
-        dlg._refresh_ui()
-        _show_map(dlg)
-        assert _center_matches_building(dlg.map, 9, 8, "park")
-        assert _center_matches_building(dlg.map, 10, 9, "park")
-        dlg._on_cell_clicked(9, 8)
-        assert "公園" in dlg.sel_label.text()
-        assert "海嘯襲擊，建築仍在" in dlg.sel_label.text()
-        # The simulated clock is years behind. Stamp it current so reopen
-        # shows this island instead of catching up another week of hours.
-        import time
-
-        dlg.state.last_settled_at = _utc_from_epoch(int(time.time()))
+        spawned = [
+            (i, j, dlg.state.cell(i, j))
+            for i in range(dlg.state.size)
+            for j in range(dlg.state.size)
+            if dlg.state.cell(i, j).policy_spawn
+        ]
+        assert spawned, sorted(dlg.state.codex)
+        # The hour's map disaster struck something the policy placed, and that
+        # building is still standing.
+        struck = _struck(dlg.state)
+        assert struck, notes
+        si, sj, scell = struck[0]
+        assert scell.building, (si, sj)
+        label = BUILDINGS[scell.building]["label"]
+        assert any(f"{label}受創仍在" in note for note in notes)
+        assert any(f"{label}受創仍在" in line for line in dlg.state.log)
+        # Reopen shows the same buildings on the same cells.
+        kept = [(i, j, cell.building) for i, j, cell in spawned if cell.building]
+        assert kept
+        dlg.state.last_settled_at = _utc_from_epoch(int(__import__("time").time()))
         dlg.session._save()
         drop_session(dlg.session.save_path)
         dlg.close()
@@ -5284,17 +5372,15 @@ def test_policy_park_survives_later_disasters():
         again.show()
         app.processEvents()
         again.hud.set_tile_info_visible(True)
-        assert again.state.cell(9, 8).building == "park"
-        assert again.state.cell(10, 9).building == "park"
-        again._refresh_ui()
-        _show_map(again)
-        assert _center_matches_building(again.map, 9, 8, "park")
-        again._on_cell_clicked(9, 8)
-        assert "海嘯襲擊，建築仍在" in again.sel_label.text()
+        for i, j, kind in kept:
+            assert again.state.cell(i, j).building == kind, (i, j)
+        assert again.state.cell(si, sj).struck == scell.struck
+        again._on_cell_clicked(si, sj)
+        assert "建築仍在" in again.sel_label.text()
         drop_session(again.session.save_path)
         again.close()
 
-    # A negative building row is the only SQL order that takes the park down.
+    # A negative building row is the only SQL order that takes one down.
     con = connect()
     con.execute(
         "INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES ('gale', 'building', -1)"
@@ -5321,7 +5407,7 @@ def test_policy_park_survives_later_disasters():
             "DELETE FROM disaster_effects WHERE disaster_id = 'gale' AND stat = 'building'"
         )
     app.processEvents()
-    print("policy park survives later disasters OK")
+    print("policy building survives later disasters OK")
 
 
 def test_policy_park_survives_monster():
@@ -5418,11 +5504,15 @@ def test_history_keeps_hour_two_strike():
         assert not dlg.log_view.isHidden()
         text = dlg.log_view.toPlainText()
         hour2 = _hour2(text)
-        assert "強風" in hour2
+        # The hour-2 direction line is one of the SQL disaster names.
+        from hakoniwa.simdb import disasters
+
+        labels = [str(row["label"]) for row in disasters()]
+        assert any(label in hour2 for label in labels), hour2
         assert "回合 2→3：秘書維護" in text
         assert "回合 2→3：勞動" not in text
         assert any(line.startswith("回合 9→10：方向：") for line in text.splitlines())
-        assert "海嘯！公園受創仍在" in text
+        assert "受創仍在" in text
         dlg.session._save()
         drop_session(dlg.session.save_path)
         dlg.close()
@@ -5434,7 +5524,7 @@ def test_history_keeps_hour_two_strike():
         again._refresh_ui()
         kept = _hour2(again.log_view.toPlainText())
         assert kept == hour2
-        assert "海嘯！公園受創仍在" in again.log_view.toPlainText()
+        assert "受創仍在" in again.log_view.toPlainText()
         again.hud.set_log_visible(False)
         assert again.log_view.isHidden()
         again.hud.set_log_visible(True)
@@ -5468,26 +5558,39 @@ def test_different_disaster_marks_stay():
     origin = 1_700_000_000
     state.last_settled_at = _utc_from_epoch(origin)
     state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
-    rumor = disaster_visual("rumor")
-    blight = disaster_visual("blight")
-    gale = disaster_visual("gale")
-    rumor_rgb = (int(rumor["mark_r"]), int(rumor["mark_g"]), int(rumor["mark_b"]))
-    blight_rgb = (int(blight["mark_r"]), int(blight["mark_g"]), int(blight["mark_b"]))
-    gale_rgb = (int(gale["mark_r"]), int(gale["mark_g"]), int(gale["mark_b"]))
-    # Hour 1's rumor scar is still on its cell. A monster may be standing
-    # there, so the two open scars are what the map center shows.
-    assert state.cell(8, 9).mark == "rumor"
-    assert state.cell(8, 9).mark_color == rumor_rgb
-    assert state.cell(9, 9).mark == "blight"
-    assert state.cell(8, 10).mark == "gale"
-    assert blight_rgb != gale_rgb
+
+    def _scars(island):
+        found = {}
+        for i in range(island.size):
+            for j in range(island.size):
+                cell = island.cell(i, j)
+                if not cell.mark:
+                    continue
+                found.setdefault(cell.mark, []).append((i, j, cell))
+        return found
+
+    scars = _scars(state)
+    # Different disasters leave different marks, and none is painted over.
+    assert len(scars) >= 2, {k: len(v) for k, v in scars.items()}
+    colors = {}
+    for mark, places in scars.items():
+        visual = disaster_visual(mark)
+        colors[mark] = (
+            int(visual["mark_r"]),
+            int(visual["mark_g"]),
+            int(visual["mark_b"]),
+        )
+    assert len(set(colors.values())) == len(colors)
 
     def _paint(island) -> None:
         widget = HakoniwaMapWidget(island)
         widget.resize(900, 700)
         widget.repaint()
-        assert _center_matches_rgb(widget, 9, 9, blight_rgb)
-        assert _center_matches_rgb(widget, 8, 10, gale_rgb)
+        for mark, places in _scars(island).items():
+            for i, j, cell in places:
+                if island.monster_at(i, j) is not None:
+                    continue
+                assert _center_matches_rgb(widget, i, j, colors[mark])
 
     _paint(state)
     with tempfile.TemporaryDirectory() as tmp:
@@ -5495,11 +5598,11 @@ def test_different_disaster_marks_stay():
         save_island(state, path)
         loaded = load_island(path)
     assert loaded is not None
-    assert loaded.cell(8, 9).mark == "rumor"
-    assert loaded.cell(9, 9).mark == "blight"
-    assert loaded.cell(8, 10).mark == "gale"
-    assert loaded.cell(9, 9).mark_color == blight_rgb
-    assert loaded.cell(8, 10).mark_color == gale_rgb
+    kept = _scars(loaded)
+    assert set(kept) == set(scars)
+    for mark, places in kept.items():
+        for i, j, cell in places:
+            assert cell.mark_color == colors[mark], (mark, i, j)
     _paint(loaded)
     app.processEvents()
     print("different disaster marks stay OK")
@@ -5547,22 +5650,55 @@ def test_monster_covers_scar_until_she_leaves():
         dlg.state.last_settled_at = _utc_from_epoch(origin)
         dlg.state.settle_due(origin + 9 * SETTLE_INTERVAL_SEC)
         dlg.state.last_settled_at = _utc_from_epoch(int(time.time()))
-        assert any(m.label() == "伊諾拉" and (m.i, m.j) == (8, 9) for m in dlg.state.monsters)
-        assert dlg.state.cell(8, 9).mark == "rumor"
+        # Place 伊諾拉 on a scar deterministically. Which cell she wanders to
+        # depends on the hour's rolls, so pin her instead of relying on them.
+        from hakoniwa.model import Monster
+
+        scar = next(
+            (
+                (i, j)
+                for i in range(dlg.state.size)
+                for j in range(dlg.state.size)
+                if dlg.state.cell(i, j).mark
+            ),
+            None,
+        )
+        assert scar is not None, "the hours left no scar to stand on"
+        scar_mark = dlg.state.cell(*scar).mark
+        other = next(
+            (
+                (i, j)
+                for i in range(dlg.state.size)
+                for j in range(dlg.state.size)
+                if (i, j) != scar
+                and dlg.state.is_land(i, j)
+                and not dlg.state.cell(i, j).mark
+            ),
+            None,
+        )
+        assert other is not None
+        si, sj = scar
+        dlg.state.monsters = [Monster(i=si, j=sj)]
+        assert dlg.state.cell(si, sj).mark == scar_mark
+        scar_visual = disaster_visual(scar_mark)
+        scar_label = str(scar_visual["label"])
         dlg.hud.set_tile_info_visible(True)
-        dlg._on_cell_clicked(8, 9)
+        dlg._on_cell_clicked(si, sj)
         app.processEvents()
         text = dlg.sel_label.text()
         assert "伊諾拉" in text
-        assert "災害：地震謠言" in text
+        assert f"災害：{scar_label}" in text
         assert dlg.sel_label.isVisible()
         assert dlg.sel_label.height() + 1 >= dlg.sel_label.sizeHint().height()
-        rumor = disaster_visual("rumor")
-        rumor_rgb = (int(rumor["mark_r"]), int(rumor["mark_g"]), int(rumor["mark_b"]))
+        rumor_rgb = (
+            int(scar_visual["mark_r"]),
+            int(scar_visual["mark_g"]),
+            int(scar_visual["mark_b"]),
+        )
         monster_rgb = tuple(MONSTERS["inora"]["color"])
         _show_map(dlg)
-        assert _center_matches_rgb(dlg.map, 8, 9, monster_rgb)
-        assert not _center_matches_rgb(dlg.map, 8, 9, rumor_rgb)
+        assert _center_matches_rgb(dlg.map, si, sj, monster_rgb)
+        assert not _center_matches_rgb(dlg.map, si, sj, rumor_rgb)
 
         original_random = random.random
         random.random = lambda: 0.0  # type: ignore[assignment]
@@ -5570,13 +5706,13 @@ def test_monster_covers_scar_until_she_leaves():
             dlg.state._advance_monsters()
         finally:
             random.random = original_random  # type: ignore[assignment]
-        assert not any((m.i, m.j) == (8, 9) for m in dlg.state.monsters)
-        assert dlg.state.cell(8, 9).mark == "rumor"
+        assert not any((m.i, m.j) == (si, sj) for m in dlg.state.monsters)
+        assert dlg.state.cell(si, sj).mark == scar_mark
         dlg.map.update()
-        assert _center_matches_rgb(dlg.map, 8, 9, rumor_rgb)
-        dlg._on_cell_clicked(8, 9)
+        assert _center_matches_rgb(dlg.map, si, sj, rumor_rgb)
+        dlg._on_cell_clicked(si, sj)
         after = dlg.sel_label.text()
-        assert "災害：地震謠言" in after
+        assert f"災害：{scar_label}" in after
         assert "伊諾拉" not in after
         drop_session(dlg.session.save_path)
         dlg.close()
@@ -5634,8 +5770,9 @@ def test_blight_cannot_drive_food_negative():
             assert dlg.hud._marquee_enabled
             assert dlg.state.set_direction("econ_01", "") == "ok"
             now = int(time.time())
-            # Fresh island has no farm yet, so 蟲害 is what spends the last food.
-            dlg.state.food = 20
+            # Island self-supply (+28) and the hour's meals (−20) leave 8,
+            # so 蟲害 is what spends the last of the food.
+            dlg.state.food = 2
             dlg.state.last_settled_at = _utc_from_epoch(now - SETTLE_INTERVAL_SEC)
             dlg.session.tick(now)
             assert dlg.state.food == 0
@@ -5701,7 +5838,9 @@ def test_direction_line_matches_reel():
             app.processEvents()
             assert dlg.state.set_direction("econ_01", "") == "ok"
             now = int(time.time())
-            dlg.state.food = 20
+            # 0 food + island self-supply 28 + 秘書 +2 − meals 20 = 10 left
+            # when 蟲害's 12 lands, so only 10 of it can be spent.
+            dlg.state.food = 0
             dlg.state.last_settled_at = _utc_from_epoch(now - SETTLE_INTERVAL_SEC)
             dlg.session.tick(now)
             assert dlg.stats._odometers["food"].value() == dlg.state.food == 0
@@ -5710,7 +5849,8 @@ def test_direction_line_matches_reel():
                 line for line in history.splitlines() if "方向：自由港市" in line
             )
             assert "糧食 -12" not in hour_line
-            assert _signed_stat(hour_line, "糧食") == -2
+            # 蟲害 asked for 12 but only 10 was left when it applied.
+            assert _signed_stat(hour_line, "糧食") == -10
 
             dlg.state.funds = 1
             dlg.state.food = 8
@@ -5794,7 +5934,9 @@ def test_history_explains_food_drop():
             dlg.show()
             app.processEvents()
             assert dlg.state.set_direction("econ_01", "") == "ok"
-            start_food = 20
+            # 0 + 島上自給 28 + 秘書 2 − 消耗 20 = 10 left when 蟲害's 12 lands,
+            # so the meter stops at 0 and the kept lines still add up.
+            start_food = 0
             dlg.state.food = start_food
             now = int(time.time())
             dlg.state.last_settled_at = _utc_from_epoch(now - SETTLE_INTERVAL_SEC)
@@ -5897,6 +6039,149 @@ def test_history_explains_population():
         dlg.close()
     app.processEvents()
     print("history explains population OK")
+
+
+def test_long_unattended_run():
+    """Many headless hours: meters sane, no crash, codex and history grow."""
+    import random
+
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    hours = 168
+    origin = 1_700_000_000
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        early_codex = 0
+        early_history = 0
+        repeated = 0
+        previous = None
+        for hour in range(1, hours + 1):
+            notes = state.settle_due(origin + hour * SETTLE_INTERVAL_SEC)
+            assert state.funds >= 0, pair
+            assert state.food >= 0, pair
+            assert 0 <= state.population <= 20000, pair
+            assert notes, (pair, hour)
+            if tuple(notes) == previous:
+                repeated += 1
+            previous = tuple(notes)
+            if hour == 6:
+                early_codex = len(state.codex)
+                early_history = len(state.history)
+        assert repeated < hours // 10, (pair, repeated)
+        # The codex keeps filling well past the first few hours. It may reach
+        # the whole pool for that axis pair, which is the healthy end state.
+        assert len(state.codex) > early_codex, (pair, len(state.codex), early_codex)
+        assert len(state.codex) >= 8, (pair, sorted(state.codex))
+        assert len(state.history) > early_history, pair
+        # A week of hours must not wipe the island out.
+        assert state.population > 0, pair
+        assert state.land_count() > 7, pair
+    print("long unattended run stays sane OK")
+
+
+def test_sql_content_coverage():
+    """Every policy, building, axis, and disaster actually reaches the player."""
+    from hakoniwa.simdb import (
+        axes,
+        connect,
+        disaster_visual,
+        disasters,
+        effects,
+        policies,
+        spawn_rules,
+    )
+
+    visible = {"funds", "food", "people"}
+    dead = []
+    for row in policies():
+        touched = {stat for stat, _amount in effects(str(row["id"]))}
+        if not (touched & visible):
+            dead.append(str(row["id"]))
+    assert not dead, dead
+
+    rules = list(spawn_rules())
+    reachable = {str(rule["building_id"]) for rule in rules}
+    auto = {
+        str(row["id"])
+        for row in connect().execute(
+            "SELECT id FROM buildings WHERE auto_pool = 1"
+        )
+    }
+    assert not (auto - reachable), sorted(auto - reachable)
+
+    per_axis = {}
+    for rule in rules:
+        axis = str(rule["axis_id"])
+        per_axis.setdefault(axis, set()).add(str(rule["building_id"]))
+    for row in axes():
+        axis = str(row["id"])
+        assert len(per_axis.get(axis, set())) >= 2, (axis, per_axis.get(axis))
+
+    seen_marks = set()
+    for row in disasters():
+        visual = disaster_visual(str(row["id"]))
+        assert visual is not None
+        color = (
+            int(visual["mark_r"]),
+            int(visual["mark_g"]),
+            int(visual["mark_b"]),
+        )
+        assert color not in seen_marks, (row["id"], color)
+        seen_marks.add(color)
+        hit = connect().execute(
+            "SELECT COUNT(*) FROM disaster_effects WHERE disaster_id = ?",
+            (str(row["id"]),),
+        ).fetchone()[0]
+        assert hit >= 1, row["id"]
+
+    print("sql content coverage OK")
+
+
+def test_every_policy_is_visible_to_the_player():
+    """Each of the 100 policies alone changes what the player can see."""
+    import random
+
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.simdb import policies
+
+    origin = 1_700_000_000
+    hours = 4
+
+    def signature(policy_id: str):
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        if policy_id:
+            assert state.set_direction(policy_id, "") == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + hours * SETTLE_INTERVAL_SEC)
+        built = tuple(
+            sorted(c.building for row in state.cells for c in row if c.building)
+        )
+        marks = tuple(sorted(c.mark for row in state.cells for c in row if c.mark))
+        return (state.funds, state.food, state.population, built, marks)
+
+    baseline = signature("")
+    seen = {}
+    for row in policies():
+        pid = str(row["id"])
+        sig = signature(pid)
+        assert sig != baseline, f"{pid} changes nothing the player can see"
+        assert sig not in seen, f"{pid} looks the same as {seen.get(sig)}"
+        seen[sig] = pid
+    print("every policy is visible OK")
 
 
 def test_odometer_status_seen_skip():
@@ -6259,6 +6544,9 @@ def main():
     test_direction_line_matches_reel()
     test_history_explains_food_drop()
     test_history_explains_population()
+    test_long_unattended_run()
+    test_sql_content_coverage()
+    test_every_policy_is_visible_to_the_player()
     test_oblique_preview_png_if_possible()
     test_server_api_if_available()
     print("hakoniwa smoke_test: OK")
