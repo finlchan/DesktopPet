@@ -22,6 +22,11 @@ if not exist "hakoniwa\sql\hakoniwa_sim.sql" (
     pause
     exit /b 1
 )
+if not exist "hakoniwa\sql\advisor_content.sql" (
+    echo ERROR: hakoniwa\sql\advisor_content.sql missing. The advisor and achievement pages need it.
+    pause
+    exit /b 1
+)
 if not exist "hakoniwa\standalone.py" (
     echo ERROR: hakoniwa\standalone.py missing. That is the standalone entry point.
     pause

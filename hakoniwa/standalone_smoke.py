@@ -28,7 +28,15 @@ def test_build_paths_bundle_the_sim_sql() -> None:
         text = _read(rel)
         assert "hakoniwa\\sql;hakoniwa/sql" in text, f"{rel} does not bundle hakoniwa\\sql"
     # The folder ships whole, so the advisor／achievement content goes with it.
+    # Both build paths also assert the file exists, so a tree that lost it fails
+    # the build instead of shipping an EXE with two empty island pages.
     assert (ROOT / "hakoniwa" / "sql" / "advisor_content.sql").is_file()
+    for rel in (
+        "build_hakoniwa_exe.bat",
+        ".github/workflows/build-hakoniwa-standalone.yml",
+    ):
+        text = _read(rel)
+        assert "advisor_content.sql" in text, f"{rel} does not guard advisor_content.sql"
     print("standalone build paths bundle the sim SQL OK")
 
 

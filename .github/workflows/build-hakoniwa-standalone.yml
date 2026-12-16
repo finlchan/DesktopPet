@@ -49,6 +49,10 @@ jobs:
             echo ERROR: hakoniwa\sql\hakoniwa_sim.sql missing. The idle sim cannot ship without it.
             exit /b 1
           )
+          if not exist "hakoniwa\sql\advisor_content.sql" (
+            echo ERROR: hakoniwa\sql\advisor_content.sql missing. The 秘書助理 and 成就 pages need it.
+            exit /b 1
+          )
           if not exist "hakoniwa\assets\ocean-background.png" (
             echo ERROR: hakoniwa\assets missing.
             exit /b 1
@@ -101,6 +105,9 @@ jobs:
           names = [n.replace("\\", "/") for n in CArchiveReader("dist/HakoniwaIsland.exe").toc]
           wanted = [
               "hakoniwa/sql/hakoniwa_sim.sql",
+              # The 秘書助理／成就 content is a second SQL source; a bundle with
+              # only the sim SQL comes up with those two pages empty.
+              "hakoniwa/sql/advisor_content.sql",
               "hakoniwa/assets/ocean-background.png",
           ]
           missing = [p for p in wanted if p not in names]
