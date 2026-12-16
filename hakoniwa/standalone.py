@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 APP_NAME = "箱庭島 Hakoniwa Island"
 WINDOW_TITLE = "箱庭島／Hakoniwa Island"
 # Standalone release version (YYMMDD.NN). Not Desktop Pet's APP_VERSION.
-ISLAND_VERSION = "261215.01"
+ISLAND_VERSION = "261216.01"
 CONFIG_NAME = "hakoniwa_island_config.json"
 
 # Only these keys belong to the island. Nothing from Desktop Pet is read.
