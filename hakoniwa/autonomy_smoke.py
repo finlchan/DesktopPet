@@ -370,6 +370,8 @@ def test_autonomous_turn() -> None:
         _test_autonomous_turn()
         _test_monster_stomp_costs()
         _test_a_week_of_monster_stomps_all_cost()
+        _test_monster_kinds_are_sql_driven()
+        _test_stomp_food_budget()
         _test_seasons_turn_the_island()
         _test_new_content_is_visible()
     finally:
@@ -876,6 +878,212 @@ def _test_new_content_is_visible() -> None:
     history = "\n".join(state.history)
     assert "鹽害" in history or "離島潮" in history, history[-400:]
     print("new content reaches the player OK")
+
+
+def _test_monster_kinds_are_sql_driven() -> None:
+    """Four kinds, each with its own behaviour, all read from the tables."""
+    from hakoniwa import monster_cost as mc
+    from hakoniwa.model import MONSTERS, IslandState, Monster
+    from hakoniwa.simdb import (
+        connect,
+        monster_rows,
+        monster_stomp_scale,
+    )
+
+    rows = list(monster_rows())
+    assert len(rows) >= 4, len(rows)
+    ids = [str(row["id"]) for row in rows]
+    assert len(set(ids)) == len(ids), ids
+    # The fallback dict `model.MONSTERS` exists only for a tree without SQL, but
+    # every SQL row must be paintable, so the key sets have to agree.
+    assert set(ids) == set(MONSTERS), (set(ids) ^ set(MONSTERS))
+
+    labels = set()
+    colors = set()
+    glyphs = set()
+    behaviours = set()
+    for row in rows:
+        kind = str(row["id"])
+        label = str(row["label"])
+        assert label and label not in labels, label
+        labels.add(label)
+        color = (int(row["color_r"]), int(row["color_g"]), int(row["color_b"]))
+        assert color not in colors, (kind, color)
+        colors.add(color)
+        glyphs.add(str(row["glyph"]))
+        behaviours.add((int(row["move_bp"]), int(row["dwell_turns"])))
+        assert str(row["blurb"]), kind
+
+        monster = Monster(kind=kind)
+        assert monster.label() == label
+        assert monster.color() == color
+        assert monster.glyph() == str(row["glyph"])
+        assert monster.move_bp() == int(row["move_bp"])
+        assert monster.dwell_turns() == int(row["dwell_turns"])
+        assert monster.blurb() == str(row["blurb"])
+    # Each kind looks different and moves differently.
+    assert len(glyphs) >= 3, glyphs
+    assert len(behaviours) >= 3, behaviours
+
+    # Their stomp profiles differ, and every kind leaves a real cost.
+    profiles = {}
+    for kind in ids:
+        profiles[kind] = tuple(
+            monster_stomp_scale(kind, stat) for stat in ("funds", "food", "level")
+        )
+        assert monster_stomp_scale(kind, "funds") > 0, kind
+    assert len(set(profiles.values())) >= 3, profiles
+    # A food-only kind and a facility-levelling kind exist and are opposites.
+    food_only = [
+        k for k, p in profiles.items() if p[1] > p[0] and p[2] == 0
+    ]
+    level_hitters = [k for k, p in profiles.items() if p[2] > 10000]
+    assert food_only, profiles
+    assert level_hitters, profiles
+
+    # A stomp by each kind costs something, and the profiles show up in what.
+    for kind in ids:
+        state = IslandState.new_game()
+        state.funds = 4000
+        state.food = 4000
+        spot = next(
+            (i, j)
+            for i in range(state.size)
+            for j in range(state.size)
+            if state.can_place_building(i, j, "park")
+        )
+        cell = state.cell(*spot)
+        cell.building = "park"
+        cell.policy_spawn = True
+        cell.level = 3
+        notes = state._stomp_cell(spot[0], spot[1], Monster(kind=kind, i=spot[0], j=spot[1]))
+        assert any("踐踏" in note for note in notes), (kind, notes)
+        assert state.funds < 4000, (kind, "no funds cost")
+        assert state.cell(*spot).building == "park", kind
+
+    # A loiterer hits funds harder than the plain one; a gleaner hits food harder.
+    plain = monster_stomp_scale("inora", "funds")
+    heavy = max(monster_stomp_scale(kind, "funds") for kind in ids)
+    assert heavy > plain * 2, (plain, heavy)
+
+    # The mix widens with population, and the early island only sees the first
+    # kind: everything comes from min_turn / min_pop / spawn_weight.
+    early = IslandState.new_game()
+    early.turn = 1
+    early.population = 0
+    assert mc.spawnable_kinds(early) == []
+    grown = IslandState.new_game()
+    grown.turn = 20
+    grown.population = 900
+    unlocked = {kind for kind, _weight in mc.spawnable_kinds(grown)}
+    assert len(unlocked) >= 3, unlocked
+    seen = set()
+    for turn in range(1, 200):
+        probe = IslandState.new_game()
+        probe.turn = turn
+        probe.population = 900
+        seen.add(mc.pick_kind(mc._kind_rng(11, turn), probe))
+    assert len(seen) >= 3, seen
+
+    # A kind that walks slower stays put more often, and a dwell leaves on time.
+    stayer = IslandState.new_game()
+    stayer.turn = 20
+    stayer.population = 900
+    spot = next(
+        (i, j)
+        for i in range(stayer.size)
+        for j in range(stayer.size)
+        if stayer.is_land(i, j)
+    )
+    slow = Monster(kind="loiterer", i=spot[0], j=spot[1])
+    stayer.monsters = [slow]
+    start = (slow.i, slow.j)
+    random.seed(0)
+    for _ in range(3):
+        stayer._advance_monsters()
+    assert (slow.i, slow.j) == start, "a move_bp = 0 kind must not wander"
+    notes = []
+    for _ in range(slow.dwell_turns() + 2):
+        if not stayer.monsters:
+            break
+        notes = stayer._advance_monsters()
+    assert not stayer.monsters, "a dwell kind must leave after its stay"
+    assert any("待滿" in note for note in notes), notes
+
+    # The kinds are the table's: a fourth row added to SQL becomes a new kind.
+    live = connect()
+    live.execute(
+        """
+        UPDATE monsters SET label = '測試怪', color_r = 1, color_g = 2, color_b = 3
+        WHERE id = 'inora'
+        """
+    )
+    try:
+        renamed = Monster(kind="inora")
+        assert renamed.label() == "測試怪", renamed.label()
+        assert renamed.color() == (1, 2, 3), renamed.color()
+    finally:
+        live.execute(
+            """
+            UPDATE monsters SET label = '伊諾拉', color_r = 70, color_g = 200,
+                   color_b = 90
+            WHERE id = 'inora'
+            """
+        )
+    assert Monster(kind="inora").label() == "伊諾拉"
+    print(f"monster kinds are SQL-driven OK ({len(ids)} kinds)")
+
+
+def _test_stomp_food_budget() -> None:
+    """The two food-starved pairs stay at their old starvation level, and no
+    stomp is ever free."""
+    from hakoniwa.simdb import connect, monster_stomp_effects
+
+    # The food rows are intentionally the smallest ones: most late-game cells
+    # are bare land, and the food meter is the tight one on these pairs.
+    rows = {int(row["id"]): row for row in monster_stomp_effects()}
+    for rid in (2, 5, 7):
+        assert int(rows[rid]["amount"]) <= 3, (rid, int(rows[rid]["amount"]))
+    assert int(rows[7]["amount"]) == 1, "a stomp on bare land eats the least"
+
+    pairs = (("mil_04", "fai_03"), ("fai_01", "mil_02"))
+    original = IslandState._stomp_cell
+    totals = {"stomps": 0, "free": 0}
+
+    def probe(self, i, j, monster):
+        before = (self.funds, self.food, self.population)
+        notes = original(self, i, j, monster)
+        after = (self.funds, self.food, self.population)
+        totals["stomps"] += 1
+        if before == after:
+            totals["free"] += 1
+        return notes
+
+    IslandState._stomp_cell = probe
+    try:
+        for pair in pairs:
+            random.seed(0)
+            state = IslandState.new_game()
+            state.sim_seed = 11
+            assert state.set_direction(*pair) == "ok"
+            state.last_settled_at = _utc_from_epoch(1_700_000_000)
+            starved = 0
+            for hour in range(1, 169):
+                notes = state.settle_due(1_700_000_000 + hour * SETTLE_INTERVAL_SEC)
+                if any("糧食不足" in note for note in notes):
+                    starved += 1
+            # Before the food rows were trimmed these two pairs starved for
+            # seven hours each; four is the old, accepted level.
+            assert starved <= 4, (pair, starved)
+            assert state.population > 0, pair
+            assert state.funds >= 0 and state.food >= 0, pair
+    finally:
+        IslandState._stomp_cell = original
+    assert totals["free"] == 0, totals
+    print(
+        f"stomp food budget leaves the starved pairs alone OK "
+        f"({totals['stomps']} stomps, {totals['free']} free)"
+    )
 
 
 def _demo() -> None:

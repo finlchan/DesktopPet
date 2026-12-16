@@ -321,6 +321,27 @@ MONSTER_MAX_CHANCE = 0.45
 MONSTER_REWARD = 30     # 殘骸換資金 stub
 MAX_MONSTERS = 1        # v1: one color-block 怪獸 at a time
 
+
+def _monster_gates() -> Tuple[int, int]:
+    """(min_turn, min_pop) before any monster may appear.
+
+    The earliest gate across the ``monsters`` rows, so adding a late monster
+    never delays the first appearance; falls back to the module defaults when
+    the SQL cannot be read.
+    """
+    try:
+        from .simdb import monster_rows
+
+        rows = list(monster_rows())
+    except Exception:  # noqa: BLE001 - a missing SQL must not stop the sim
+        return MONSTER_MIN_TURN, MONSTER_MIN_POP
+    if not rows:
+        return MONSTER_MIN_TURN, MONSTER_MIN_POP
+    return (
+        min(int(row["min_turn"]) for row in rows),
+        min(int(row["min_pop"]) for row in rows),
+    )
+
 # Settlement evolution (catalog 村／町／都市 as buildings; pop thresholds scaled).
 # Catalog: 平地 near farm/settlement → 村 ~20%/turn; 村→町@3000, 町→都市@10000.
 # Not placeable from the build menu — spawn／upgrade only (cost 0).
@@ -617,10 +638,33 @@ BUILDINGS = {
 }
 
 # Monsters as solid color-block placeholders (squares on map; art later).
+# These entries are the fallback for a tree whose SQL cannot be read (and the
+# key list ``user_art`` uses for filename slots). The live numbers — label,
+# colour, glyph, HP, how far she wanders, how long she stays, and how hard she
+# hits each meter — all come from ``monsters`` / ``monster_stomp_mods``.
 MONSTERS = {
     "inora": {
         "label": "伊諾拉",
         "color": (70, 200, 90),  # 綠怪色塊
+        "glyph": "square",
+        "hp": 1,
+    },
+    "gleaner": {
+        "label": "拾穗鬼",
+        "color": (214, 168, 40),
+        "glyph": "diamond",
+        "hp": 1,
+    },
+    "wrecker": {
+        "label": "拆屋魔",
+        "color": (168, 92, 178),
+        "glyph": "ring",
+        "hp": 1,
+    },
+    "loiterer": {
+        "label": "滯留靈",
+        "color": (96, 148, 196),
+        "glyph": "tri",
         "hp": 1,
     },
 }
@@ -1309,23 +1353,67 @@ class GuestbookEntry:
 
 @dataclass
 class Monster:
-    """Color-block 怪獸 placeholder on a land cell (user art later)."""
+    """Color-block 怪獸 placeholder on a land cell (user art later).
+
+    ``kind`` names a row in the SQL ``monsters`` table. Everything the player
+    can see about her — label, colour, block glyph, HP, how often she walks,
+    how many turns she stays, and how hard she hits each meter — is read from
+    that table (``monster_cost``), falling back to ``MONSTERS`` only when the
+    SQL cannot be read at all.
+    """
 
     kind: str = "inora"
     i: int = 0
     j: int = 0
     hp: int = 1
+    # Turns she has already been on the map. A kind with dwell_turns > 0
+    # leaves once this reaches that number.
+    turns_on_map: int = 0
+
+    def _meta(self) -> Dict[str, Any]:
+        return MONSTERS.get(self.kind) or MONSTERS["inora"]
 
     def label(self) -> str:
-        meta = MONSTERS.get(self.kind) or MONSTERS["inora"]
-        return str(meta["label"])
+        from .monster_cost import kind_label
+
+        return kind_label(self.kind, str(self._meta()["label"]))
 
     def color(self) -> Tuple[int, int, int]:
-        meta = MONSTERS.get(self.kind) or MONSTERS["inora"]
-        return tuple(meta["color"])  # type: ignore[return-value]
+        from .monster_cost import kind_color
+
+        found = kind_color(self.kind)
+        if found is not None:
+            return found
+        return tuple(self._meta()["color"])  # type: ignore[return-value]
+
+    def glyph(self) -> str:
+        from .monster_cost import kind_glyph
+
+        return kind_glyph(self.kind)
+
+    def blurb(self) -> str:
+        from .monster_cost import kind_blurb
+
+        return kind_blurb(self.kind)
+
+    def move_bp(self) -> int:
+        from .monster_cost import kind_move_bp
+
+        return kind_move_bp(self.kind)
+
+    def dwell_turns(self) -> int:
+        from .monster_cost import kind_dwell_turns
+
+        return kind_dwell_turns(self.kind)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"kind": self.kind, "i": self.i, "j": self.j, "hp": self.hp}
+        return {
+            "kind": self.kind,
+            "i": self.i,
+            "j": self.j,
+            "hp": self.hp,
+            "turns": int(self.turns_on_map),
+        }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> Optional["Monster"]:
@@ -1338,11 +1426,12 @@ class Monster:
             i = int(data.get("i"))
             j = int(data.get("j"))
             hp = int(data.get("hp") if data.get("hp") is not None else MONSTERS[kind]["hp"])
+            turns = int(data.get("turns") or 0)
         except (TypeError, ValueError):
             return None
         if hp <= 0:
             return None
-        return cls(kind=kind, i=i, j=j, hp=hp)
+        return cls(kind=kind, i=i, j=j, hp=hp, turns_on_map=max(0, turns))
 
 
 # One autonomous sim turn per hour. The player does not press a key to advance.
@@ -3090,7 +3179,14 @@ class IslandState:
         j: Optional[int] = None,
         kind: str = "inora",
     ) -> Optional[Monster]:
-        """Place a color-block monster on land (tests / forced events)."""
+        """Place a color-block monster on land (tests / forced events).
+
+        ``kind`` names a row in the SQL ``monsters`` table. The hourly spawn
+        rolls the kind first (``_maybe_spawn_monster``), so forcing one by hand
+        stays predictable for tests and the log still names whoever it is.
+        """
+        from .monster_cost import kind_hp
+
         if len(self.monsters) >= MAX_MONSTERS:
             return None
         if kind not in MONSTERS:
@@ -3102,16 +3198,19 @@ class IslandState:
             i, j = random.choice(land)
         if not self.is_land(i, j) or self.monster_at(i, j) is not None:
             return None
-        meta = MONSTERS[kind]
-        m = Monster(kind=kind, i=i, j=j, hp=int(meta["hp"]))
+        m = Monster(kind=kind, i=i, j=j, hp=kind_hp(kind, int(MONSTERS[kind]["hp"])))
         self.monsters.append(m)
+        blurb = m.blurb()
         self._log(
             f"回合 {self.turn}：怪獸出現！{m.label()} 色塊於 ({i},{j})"
+            + (f"（{blurb}）" if blurb else "")
         )
         return m
 
     def _monster_spawn_chance(self) -> float:
-        if self.population < MONSTER_MIN_POP or self.turn < MONSTER_MIN_TURN:
+        """Hourly chance a monster appears, from the constants table."""
+        min_turn, min_pop = _monster_gates()
+        if self.population < min_pop or self.turn < min_turn:
             return 0.0
         if len(self.monsters) >= MAX_MONSTERS:
             return 0.0
@@ -3146,7 +3245,7 @@ class IslandState:
         """
         from .monster_cost import apply_stomp_cost, cost_text
 
-        landed = apply_stomp_cost(self, c, target)
+        landed = apply_stomp_cost(self, c, target, monster.kind)
         text = cost_text(landed)
         if not text:
             return []
@@ -3252,7 +3351,14 @@ class IslandState:
         return notes
 
     def _advance_monsters(self) -> List[str]:
-        """Existing monsters move to a random land neighbor (or stay) and stomp."""
+        """Existing monsters move, stomp, and leave when their stay is over.
+
+        How far she wanders (``move_bp``) and how many turns she stays
+        (``dwell_turns``) both come from the ``monsters`` row, so a slow
+        wrecker and a quick gleaner behave differently without any branch here.
+        """
+        from .monster_cost import kind_move_bp
+
         notes: List[str] = []
         for m in list(self.monsters):
             opts = [
@@ -3260,17 +3366,26 @@ class IslandState:
                 for ni, nj in neighbors(m.i, m.j, self.size)
                 if self.is_land(ni, nj) and self.monster_at(ni, nj) is None
             ]
-            if opts and random.random() < 0.75:
+            move_bp = kind_move_bp(m.kind)
+            if opts and move_bp > 0 and random.random() * 10000 < move_bp:
                 ni, nj = random.choice(opts)
                 m.i, m.j = ni, nj
             notes.extend(self._stomp_cell(m.i, m.j, m))
+            m.turns_on_map += 1
+            stay = m.dwell_turns()
+            if stay > 0 and m.turns_on_map >= stay:
+                self.monsters = [x for x in self.monsters if x is not m]
+                notes.append(f"{m.label()}待滿 {stay} 回合離島 ({m.i},{m.j})")
         return notes
 
     def _maybe_spawn_monster(self) -> List[str]:
         chance = self._monster_spawn_chance()
         if chance <= 0 or random.random() >= chance:
             return []
-        m = self.spawn_monster()
+        from .monster_cost import _kind_rng, pick_kind
+
+        kind = pick_kind(_kind_rng(int(self.sim_seed), int(self.turn)), self)
+        m = self.spawn_monster(kind=kind)
         if m is None:
             return []
         # spawn_monster already logged; surface a short note for the turn dialog.

@@ -442,6 +442,46 @@ def season_disaster_delta(season_id: str, disaster_id: str) -> int:
     return int(row["chance_delta_bp"]) if row is not None else 0
 
 
+def monster_rows() -> List[sqlite3.Row]:
+    """Every monster kind the tables define, in spawn-weight order."""
+    return _rows(
+        """
+        SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+        FROM monsters
+        ORDER BY spawn_weight DESC, id
+        """
+    )
+
+
+def monster_row(monster_id: str) -> Optional[sqlite3.Row]:
+    if not monster_id:
+        return None
+    return connect().execute(
+        """
+        SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+        FROM monsters
+        WHERE id = ?
+        """,
+        (monster_id,),
+    ).fetchone()
+
+
+def monster_stomp_scale(monster_id: str, stat: str) -> int:
+    """One monster's multiplier (bp) on one loss. 10000 = as written in the table."""
+    if not monster_id or not stat:
+        return 10000
+    row = connect().execute(
+        """
+        SELECT scale_bp FROM monster_stomp_mods
+        WHERE monster_id = ? AND stat = ?
+        """,
+        (monster_id, stat),
+    ).fetchone()
+    return int(row["scale_bp"]) if row is not None else 10000
+
+
 def effect_summary(pid: str) -> str:
     """One short line of the stored amounts, for the direction picker."""
     labels = {

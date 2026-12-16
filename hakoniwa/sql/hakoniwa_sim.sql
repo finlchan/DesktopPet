@@ -149,6 +149,35 @@ CREATE TABLE monster_stomp_effects (
   chance_bp INTEGER NOT NULL DEFAULT 10000
 );
 
+-- 怪獸種類。每一隻的行為都在這張表上：走動機率、滯留回合、色塊顏色與形狀，
+-- 以及 monster_stomp_mods 裡的踐踏倍率。程式不認識任何一種怪獸的名字。
+CREATE TABLE monsters (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  color_r INTEGER NOT NULL,
+  color_g INTEGER NOT NULL,
+  color_b INTEGER NOT NULL,
+  glyph TEXT NOT NULL DEFAULT 'square',
+  hp INTEGER NOT NULL DEFAULT 1,
+  -- 每回合走到相鄰一格的機率（萬分比）。0 = 站著不動。
+  move_bp INTEGER NOT NULL DEFAULT 7500,
+  -- 滯留回合數：>0 時她待這麼多回合就走（0 = 一直留著）。
+  dwell_turns INTEGER NOT NULL DEFAULT 0,
+  spawn_weight INTEGER NOT NULL DEFAULT 1,
+  min_turn INTEGER NOT NULL DEFAULT 3,
+  min_pop INTEGER NOT NULL DEFAULT 150,
+  blurb TEXT NOT NULL
+);
+
+-- 每種怪獸對每種損失的倍率（10000 = 原樣，0 = 完全不碰）。
+-- funds／food 乘在損失量上；level 乘在「掉一級」的機率上。
+CREATE TABLE monster_stomp_mods (
+  monster_id TEXT NOT NULL REFERENCES monsters(id),
+  stat TEXT NOT NULL,
+  scale_bp INTEGER NOT NULL,
+  PRIMARY KEY (monster_id, stat)
+);
+
 -- 季節循環：每 hours 小時換一季，一輪剛好一週。food_bp／funds_bp 是
 -- 每格陸地基本產出的倍率（10000＝不變），disaster_chance_bp 加減該季的
 -- 每小時災害機率。
@@ -1032,14 +1061,16 @@ INSERT INTO monster_stomp_effects (
 ) VALUES
   -- 方針建築：受創仍在，但修繕要錢、糧食被糟蹋，運氣不好還會掉一級。
   (1, 'facility', 'funds', 8, 1700, 220, 3, 400, 1500, 10000),
-  (2, 'facility', 'food', 4, 1000, 140, 2, 180, 1000, 10000),
+  (2, 'facility', 'food', 3, 500, 80, 1, 120, 600, 10000),
   (3, 'facility', 'level', 1, 0, 0, 1, 1, 10000, 7000),
   -- 非方針建築：會被踩毀（程式原有的路徑），另外還有清運與修地的支出。
   (4, 'plain', 'funds', 5, 1300, 160, 2, 240, 1200, 10000),
-  (5, 'plain', 'food', 3, 900, 110, 2, 160, 900, 10000),
+  (5, 'plain', 'food', 2, 500, 60, 1, 100, 500, 10000),
   -- 空地：地表被踏過，莊稼與稅收都受損；沒有建築可拆也一樣有代價。
+  -- 後期島上大部分是空地，踏空地的糧食刻意壓到最低（原本 3/1000/100 會把
+  -- 糧倉吃光），資金仍是實質損失。
   (6, 'land', 'funds', 3, 1000, 110, 1, 160, 800, 10000),
-  (7, 'land', 'food', 3, 1000, 100, 1, 150, 800, 10000),
+  (7, 'land', 'food', 1, 200, 20, 1, 40, 300, 10000),
   -- 紀念碑屹立不搖，但每次踩踏都要花錢清理與修補。
   (8, 'monument', 'funds', 2, 800, 90, 1, 100, 600, 10000),
   -- 防衛設施擋下來的踐踏：省下大筆損失，仍要付一筆修繕費。
@@ -1047,6 +1078,39 @@ INSERT INTO monster_stomp_effects (
 
 -- 季節循環：四段共 168 小時，剛好一週。第一段（春）維持原本數字，
 -- 所以短局與既有量測不受影響；夏／秋／冬才把基本產出與災害機率推開。
+-- 怪獸種類。每一隻的行為都在這張表上：走動機率、滯留回合、色塊顏色與形狀，
+-- 以及 monster_stomp_mods 裡的踐踏倍率。程式不認識任何一種怪獸的名字。
+INSERT INTO monsters (
+  id, label, color_r, color_g, color_b, glyph, hp, move_bp, dwell_turns,
+  spawn_weight, min_turn, min_pop, blurb
+) VALUES
+  ('inora', '伊諾拉', 70, 200, 90, 'square', 1, 7500, 12, 30, 3, 150,
+   '一般的怪獸：走得勤、什麼都踩，待十二個回合就走'),
+  ('gleaner', '拾穗鬼', 214, 168, 40, 'diamond', 1, 9000, 6, 26, 4, 200,
+   '只吃糧食的怪：跑得快，資金幾乎不碰，糧食吃得凶，待六個回合'),
+  ('wrecker', '拆屋魔', 168, 92, 178, 'ring', 1, 4000, 5, 24, 5, 220,
+   '專拆設施的怪：走得慢，待五個回合就走，專打設施等級'),
+  ('loiterer', '滯留靈', 96, 148, 196, 'tri', 1, 0, 7, 20, 6, 250,
+   '不肯走的怪：站著不動，待七個回合，資金損失特別重');
+
+-- 每種怪獸對每種損失的倍率（10000 = 原樣，0 = 完全不碰）。
+-- funds／food 乘在損失量上；level 乘在「掉一級」的機率上。
+-- 每一隻都留一點資金倍率：連紀念碑與被防衛擋下的踐踏都要付修繕費，
+-- 否則會出現「這隻怪踩了卻什麼都沒掉」的零損失踐踏。
+INSERT INTO monster_stomp_mods (monster_id, stat, scale_bp) VALUES
+  ('inora', 'funds', 10000),
+  ('inora', 'food', 10000),
+  ('inora', 'level', 10000),
+  ('gleaner', 'funds', 2000),
+  ('gleaner', 'food', 15000),
+  ('gleaner', 'level', 0),
+  ('wrecker', 'funds', 1500),
+  ('wrecker', 'food', 500),
+  ('wrecker', 'level', 25000),
+  ('loiterer', 'funds', 30000),
+  ('loiterer', 'food', 4000),
+  ('loiterer', 'level', 5000);
+
 INSERT INTO seasons (id, label, sort, hours, food_bp, funds_bp, disaster_chance_bp, blurb) VALUES
   ('spring', '春', 1, 42, 10000, 10000, 0, '產出與災害機率維持原樣'),
   ('summer', '夏', 2, 42, 10800, 11000, 200, '產出最好，但海象差、災害也比較多'),
@@ -1101,5 +1165,8 @@ INSERT INTO sim_constants (key, value) VALUES
   -- 基本稅收：每格陸地每回合的資金。沒有工場的組合也撐得住維護費。
   ('funds_per_land', '6'),
   -- 人口成長只在這一回合有糧食盈餘時發生，成長量上限＝盈餘。
-  ('pop_growth_min_surplus', '1');
+  ('pop_growth_min_surplus', '1'),
+  -- 每一次踐踏的最少資金支出。怪獸自己的倍率再低（例如拾穗鬼幾乎不碰資金），
+  -- 也要留下這一筆，否則會出現「踩了卻什麼都沒掉」的零損失踐踏。
+  ('monster_stomp_min_funds', '1');
 

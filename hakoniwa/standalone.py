@@ -168,6 +168,7 @@ def run_selftest(report_path: Path | None = None) -> int:
             "spawn_rules",
             "disasters",
             "monster_stomp_effects",
+            "monsters",
             "seasons",
         ):
             count = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]

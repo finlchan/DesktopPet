@@ -2940,6 +2940,10 @@ class HakoniwaIslandDialog(QDialog):
         b = BUILDINGS[c.building]["label"] if c.building else "（無）"
         m = self.state.monster_at(i, j)
         mline = f"\n怪獸：{m.label()}（色塊）" if m is not None else ""
+        if m is not None:
+            blurb = m.blurb()
+            if blurb:
+                mline += f"\n　{blurb}"
         hints = []
         if m is not None:
             hints.append("可發射飛彈")

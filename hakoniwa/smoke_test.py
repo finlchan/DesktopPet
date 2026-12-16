@@ -6123,6 +6123,81 @@ def _food_deltas(text: str):
     return found
 
 
+def test_monster_kinds_look_different_on_the_map():
+    """Two kinds paint different marks at the cell, and 方格資訊 names who."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import IslandState, Monster
+    from hakoniwa.simdb import monster_rows
+    from hakoniwa.view import HakoniwaMapWidget
+
+    app = QApplication.instance() or QApplication([])
+    rows = list(monster_rows())
+    assert len(rows) >= 4, len(rows)
+    state = IslandState.new_game()
+    spot = next(
+        (i, j)
+        for i in range(state.size)
+        for j in range(state.size)
+        if state.is_land(i, j)
+    )
+
+    class _Cfg:
+        def __init__(self, path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    import tempfile
+    from pathlib import Path
+
+    # Each kind's own colour must reach the cell centre, so the block is not
+    # the same one painted repeatedly under a different name.
+    seen = set()
+    for row in rows:
+        kind = str(row["id"])
+        rgb = (int(row["color_r"]), int(row["color_g"]), int(row["color_b"]))
+        probe = IslandState.new_game()
+        probe.monsters = [Monster(kind=kind, i=spot[0], j=spot[1])]
+        widget = HakoniwaMapWidget(probe)
+        widget.resize(900, 700)
+        widget.repaint()
+        assert _center_matches_rgb(widget, spot[0], spot[1], rgb), kind
+        seen.add(rgb)
+    assert len(seen) == len(rows), seen
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        for row in rows:
+            kind = str(row["id"])
+            label = str(row["label"])
+            blurb = str(row["blurb"])
+            dlg.state.monsters = [Monster(kind=kind, i=spot[0], j=spot[1])]
+            dlg._on_cell_clicked(spot[0], spot[1])
+            text = dlg.sel_label.text()
+            assert f"怪獸：{label}" in text, (kind, text)
+            assert blurb in text, (kind, text)
+        dlg.state.monsters = []
+        from hakoniwa.session import drop_session
+
+        drop_session(dlg.session.save_path)
+        dlg.close()
+    app.processEvents()
+    print("monster kinds look different on the map OK")
+
+
 def test_history_explains_food_drop():
     """消耗糧食 stays beside the 方向 line, and together they match the reel."""
     import os
@@ -6542,11 +6617,27 @@ def test_late_buildings_deepen_the_codex():
         listed = {key for _name, keys in codex_tree_categories() for key in keys}
         assert late <= listed, late - listed
         free = next(
-            (i, j)
-            for i in range(state.size)
-            for j in range(state.size)
-            if state.cell(i, j).terrain == "grass" and not state.cell(i, j).building
+            (
+                (i, j)
+                for i in range(state.size)
+                for j in range(state.size)
+                if state.cell(i, j).terrain == "grass"
+                and not state.cell(i, j).building
+                and state.monster_at(i, j) is None
+            ),
+            None,
         )
+        if free is None:
+            # A healthy late island can fill every plot; clear one for the
+            # placement check instead of failing on a full map.
+            free = next(
+                (i, j)
+                for i in range(state.size)
+                for j in range(state.size)
+                if state.cell(i, j).terrain == "grass"
+            )
+            state.cell(*free).building = None
+            state.monsters = []
         for kind in SPAWN_ONLY_BUILDINGS:
             assert not state.can_place_building(free[0], free[1], kind), kind
             assert state.can_place_building(free[0], free[1], kind, for_spawn=True), kind
@@ -7438,6 +7529,7 @@ def main():
     test_monster_stomp_costs_land_on_the_cell()
     test_new_disaster_marks_paint()
     test_season_shows_in_the_profile()
+    test_monster_kinds_look_different_on_the_map()
     test_history_keeps_an_early_strike()
     test_different_disaster_marks_stay()
     test_monster_covers_scar_until_she_leaves()
