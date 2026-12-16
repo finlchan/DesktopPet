@@ -6723,6 +6723,25 @@ def test_info_advisor_achievement_pages():
         assert "建議：" in page, page
         assert "{" not in page, page
 
+        # 顧問養成: the level is on the page, and a week of duty raises it.
+        from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+
+        assert "Lv.1" in page and "見習" in page, page
+        state.last_settled_at = _utc_from_epoch(1_700_000_000)
+        state.settle_due(1_700_000_000 + 40 * SETTLE_INTERVAL_SEC)
+        dlg.hud.refresh_island_profile(state)
+        page = dlg.hud.secretary_page_text()
+        assert "Lv.3" in page, page
+        assert "任職 40 小時" in page, page
+        assert "加成 ×1.22" in page, page
+        assert "再任職" in page or "最高" in page, page
+        # The roster shows each advisor's own level, carried across switches.
+        assert "米菈 Lv.3" in page, page
+        assert "瑟蕾娜 Lv.1" in page, page
+        # Events are counted on the page once they have happened.
+        if state.advisor_event_log:
+            assert f"累計顧問事件 {len(state.advisor_event_log)} 次" in page, page
+
         # 成就頁: met / unmet, the bonus each one gives, and what it unlocks.
         state.achievements.extend(["turn_24", "codex_8"])
         dlg.hud.refresh_island_profile(state)

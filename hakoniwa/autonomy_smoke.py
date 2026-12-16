@@ -668,6 +668,118 @@ def _test_advisor_history_reconciles() -> None:
         )
 
 
+def _test_advisor_seniority() -> None:
+    """Duty turns raise the advisor's own bonus, and switching keeps the progress."""
+    from hakoniwa.advisor import bonus_bp, duty_turns, level_for_duty, level_text
+
+    # The ladder itself is SQL: more duty, bigger scale, a cap at the top.
+    from hakoniwa.simdb import advisor_levels
+
+    rows = list(advisor_levels())
+    assert len(rows) >= 3, len(rows)
+    duty = [int(row["duty_turns"]) for row in rows]
+    scale = [int(row["scale_bp"]) for row in rows]
+    assert duty == sorted(duty) and duty[0] == 0, duty
+    assert scale == sorted(scale) and scale[0] == 10000, scale
+    assert scale[-1] > scale[0], scale
+    assert level_for_duty(0) is not None
+    assert int(level_for_duty(10**6)["level"]) == int(rows[-1]["level"])
+
+    # A fresh advisor starts at Lv.1; a week of duty is several levels higher.
+    short, _ = _run_hours("mira", ("econ_01", "saf_01"), hours=6)
+    long, _ = _run_hours("mira", ("econ_01", "saf_01"), hours=168)
+    assert duty_turns(short) == 6, duty_turns(short)
+    assert duty_turns(long) == 168, duty_turns(long)
+    assert "Lv.1" in level_text(short), level_text(short)
+    assert "Lv.5" in level_text(long), level_text(long)
+    # The bonus really grows with the level: same advisor, a bigger percent
+    # after a week on duty.
+    from hakoniwa.advisor import advisor_only_bp
+
+    assert advisor_only_bp(long).get("food", 0) > advisor_only_bp(short).get("food", 0), (
+        advisor_only_bp(short),
+        advisor_only_bp(long),
+    )
+
+    # The history names the growth, so the player can see where it came from.
+    assert any("顧問成長" in line for line in long.history)
+    assert any("Lv.2" in line for line in long.history if "顧問成長" in line)
+
+    # Switching away and back keeps the seniority: the level is per advisor.
+    from hakoniwa.advisor import advisor_only_bp
+
+    fresh = IslandState.new_game()
+    fresh.sim_seed = 11
+    assert fresh.set_direction("econ_01", "saf_01") == "ok"
+    fresh.appoint_advisor("mira")
+    origin = 1_700_000_000
+    fresh.last_settled_at = _utc_from_epoch(origin)
+    fresh.settle_due(origin + 40 * SETTLE_INTERVAL_SEC)
+    assert duty_turns(fresh, "mira") == 40
+    mira_before = advisor_only_bp(fresh)
+    assert mira_before.get("food", 0) > 900, mira_before
+    assert fresh.appoint_advisor("serena")
+    assert duty_turns(fresh, "mira") == 40, duty_turns(fresh, "mira")
+    assert duty_turns(fresh, "serena") == 0
+    fresh.settle_due(_parse_utc_iso(fresh.last_settled_at) + 20 * SETTLE_INTERVAL_SEC)
+    assert duty_turns(fresh, "serena") == 20
+    assert duty_turns(fresh, "mira") == 40
+    assert fresh.appoint_advisor("mira")
+    assert duty_turns(fresh, "mira") == 40
+    assert advisor_only_bp(fresh) == mira_before, (
+        advisor_only_bp(fresh),
+        mira_before,
+    )
+    # The page shows her level and how far the next rung is.
+    from hakoniwa.advisor import next_level_text
+
+    assert "Lv." in level_text(fresh)
+    assert "小時" in next_level_text(fresh) or "最高" in next_level_text(fresh), (
+        next_level_text(fresh)
+    )
+
+
+def _test_advisor_events() -> None:
+    """Occasional SQL events show up several times a week and log their outcome."""
+    from hakoniwa.advisor import apply_event, roll_event
+    from hakoniwa.simdb import advisor_events
+
+    rows = list(advisor_events())
+    assert len(rows) >= 8, len(rows)
+    assert any(int(row["funds"]) or int(row["food"]) for row in rows)
+    assert any(str(row["advisor_id"]) for row in rows), "no advisor-specific event"
+    assert any(int(row["chance_bp"]) > 0 for row in rows)
+
+    # A week with an advisor sees several events; no advisor means none.
+    state, _advice = _run_hours("gan", ("econ_01", "saf_01"))
+    logged = [line for line in state.history if "顧問事件" in line]
+    assert len(logged) >= 4, len(logged)
+    assert len(set(state.advisor_event_log)) >= 2, state.advisor_event_log
+    # Every event line is kept in 歷史記錄 and names its own title.
+    titles = {str(row["title"]) for row in rows}
+    for line in logged:
+        assert any(title in line for title in titles), line
+
+    quiet, _advice = _run_hours("", ("econ_01", "saf_01"))
+    assert not [line for line in quiet.history if "顧問事件" in line]
+
+    # The event RNG is the per-hour one: the same island rolls the same event.
+    probe = IslandState.new_game()
+    probe.sim_seed = 11
+    probe.turn = 40
+    probe.appoint_advisor("gan")
+    first = roll_event(probe)
+    again = roll_event(IslandState.from_dict(probe.to_dict()))
+    assert (first or {}).get("id") == (again or {}).get("id")
+
+    # An event's own numbers reach the meters and the line states them.
+    before_funds = probe.funds
+    line = apply_event(probe, {"id": 1, "title": "提案", "text": "測試", "funds": 3, "food": 0, "score": 0})
+    assert probe.funds == before_funds + 3, (before_funds, probe.funds)
+    assert "資金 +3" in line, line
+    assert "顧問事件" in line
+
+
 def _test_advisor_and_achievements() -> None:
     from hakoniwa.achievements import earned_bonus_bp
     from hakoniwa.advisor import bonus_bp
@@ -677,6 +789,8 @@ def _test_advisor_and_achievements() -> None:
     _test_advice_follows_the_island()
     _test_achievements_grow_and_unlock_buildings()
     _test_advisor_history_reconciles()
+    _test_advisor_seniority()
+    _test_advisor_events()
 
     # A save keeps the advisor, her advice, and the achievements.
     pair = ("econ_01", "saf_01")

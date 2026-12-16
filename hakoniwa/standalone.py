@@ -171,7 +171,7 @@ def run_selftest(report_path: Path | None = None) -> int:
         # The advisor／achievement content lives in its own SQL file. If a build
         # ships only hakoniwa_sim.sql, these tables are missing and the island
         # pages would come up empty, so this check belongs with the EXE test.
-        for table in ("advisors", "advisor_advice", "achievements"):
+        for table in ("advisors", "advisor_advice", "achievements", "advisor_levels", "advisor_events"):
             try:
                 count = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             except Exception:

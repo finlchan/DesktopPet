@@ -1457,7 +1457,7 @@ _HISTORY_MARKS = (
     "旱魃",
     "疫病",
     "景氣低迷",
-    # 顧問加成、顧問建議、以及資料驅動成就的達成一覽。
+    # 顧問加成、顧問建議、顧問養成與事件、以及資料驅動成就的達成一覽。
     "顧問",
     "建議：",
     "成就",
@@ -1506,6 +1506,12 @@ class IslandState:
     # 上一個整點顧問說的那句建議（key = advisor_advice.id）。畫面顯示用。
     advisor_advice_key: str = ""
     advisor_advice_text: str = ""
+    # 顧問養成：每位顧問累積的任職回合（advisor id → turns）。換人不歸零。
+    advisor_duty: Dict[str, int] = field(default_factory=dict)
+    # 已發生的顧問事件 id（統計與畫面顯示用）。
+    advisor_event_log: List[int] = field(default_factory=list)
+    # 顧問事件帶來的分數（存量，直接加在島分數上）。
+    advisor_score: int = 0
     # 近期災害發生的回合，顧問與成就都用它判斷「災害頻繁」。
     disaster_turns: List[int] = field(default_factory=list)
     research: Dict[str, int] = field(default_factory=dict)
@@ -1926,10 +1932,12 @@ class IslandState:
             bank_deposit=self.bank_deposit,
         )
         base = total + self.achievement_score() + self._building_table_score()
+        # 顧問事件帶來的分數（存量）先加進來，再套顧問與成就的百分比。
+        base += int(getattr(self, "advisor_score", 0) or 0)
         # 顧問與成就的分數加成：與資金／糧食同一條 SQL 百分比路徑，取整。
         from .advisor import bonus_bp, basis_points
 
-        return base + basis_points(base, bonus_bp(self).get("score", 0))
+        return max(0, base + basis_points(base, bonus_bp(self).get("score", 0)))
 
     def tourist_appearance(self, i: int, j: int) -> Tuple[str, Optional[str]]:
 
@@ -2664,6 +2672,15 @@ class IslandState:
         self.disaster_turns.append(int(turn))
         if len(self.disaster_turns) > 200:
             self.disaster_turns = self.disaster_turns[-200:]
+
+    def note_advisor_event(self, event_id: int) -> None:
+        """Remember which advisor events have already happened."""
+        event_id = int(event_id or 0)
+        if event_id <= 0:
+            return
+        self.advisor_event_log.append(event_id)
+        if len(self.advisor_event_log) > 200:
+            self.advisor_event_log = self.advisor_event_log[-200:]
 
     def can_place_building(self, i: int, j: int, kind: str, for_spawn: bool = False) -> bool:
         """Whether ``kind`` can be placed at (i,j) ignoring funds.
@@ -4049,6 +4066,9 @@ class IslandState:
             "advisor": self.advisor_id,
             "advisor_advice_key": self.advisor_advice_key,
             "advisor_advice_text": self.advisor_advice_text,
+            "advisor_duty": {str(k): int(v) for k, v in self.advisor_duty.items()},
+            "advisor_event_log": [int(x) for x in self.advisor_event_log[-200:]],
+            "advisor_score": int(self.advisor_score),
             "disaster_turns": [int(t) for t in self.disaster_turns[-200:]],
             "research": {key: int(value) for key, value in self.research.items()},
             "dialogue_dismissed": self.dialogue_dismissed,
@@ -4100,6 +4120,26 @@ class IslandState:
         raw_advisor = str(data.get("advisor") or "")
         raw_advice_key = str(data.get("advisor_advice_key") or "")
         raw_advice_text = str(data.get("advisor_advice_text") or "")
+        raw_advisor_duty: Dict[str, int] = {}
+        raw_duty = data.get("advisor_duty")
+        if isinstance(raw_duty, dict):
+            for key, value in raw_duty.items():
+                try:
+                    raw_advisor_duty[str(key)] = max(0, int(value))
+                except (TypeError, ValueError):
+                    continue
+        raw_event_log: List[int] = []
+        raw_event_ids = data.get("advisor_event_log")
+        if isinstance(raw_event_ids, list):
+            for item in raw_event_ids:
+                try:
+                    raw_event_log.append(int(item))
+                except (TypeError, ValueError):
+                    continue
+        try:
+            raw_advisor_score = int(data.get("advisor_score") or 0)
+        except (TypeError, ValueError):
+            raw_advisor_score = 0
         raw_disaster_turns: List[int] = []
         for item in data.get("disaster_turns") or []:
             try:
@@ -4151,6 +4191,9 @@ class IslandState:
             advisor_id=raw_advisor,
             advisor_advice_key=raw_advice_key,
             advisor_advice_text=raw_advice_text,
+            advisor_duty=raw_advisor_duty,
+            advisor_event_log=raw_event_log,
+            advisor_score=raw_advisor_score,
             disaster_turns=raw_disaster_turns,
             research=raw_research,
             dialogue_dismissed=raw_dismissed,

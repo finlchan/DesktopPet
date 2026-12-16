@@ -435,6 +435,29 @@ def advisor_advice() -> List[sqlite3.Row]:
     )
 
 
+def advisor_levels() -> List[sqlite3.Row]:
+    """Seniority ladder: duty turns needed, and the bonus scale at each level."""
+    return _rows(
+        """
+        SELECT level, duty_turns, scale_bp, label
+        FROM advisor_levels
+        ORDER BY level
+        """
+    )
+
+
+def advisor_events() -> List[sqlite3.Row]:
+    """Occasional advisor events, with their condition, chance, and effect."""
+    return _rows(
+        """
+        SELECT id, advisor_id, metric, cmp, threshold, chance_bp, weight,
+               title, text, funds, food, score
+        FROM advisor_events
+        ORDER BY id
+        """
+    )
+
+
 # ------------------------------------------------------------- 成就（資料驅動）
 
 

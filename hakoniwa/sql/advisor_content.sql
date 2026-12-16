@@ -94,6 +94,81 @@ CREATE TABLE achievement_unlocks (
 -- 指派／更換顧問的交接費（資金）。最初版免費，之後要收費改這一個常數。
 INSERT INTO sim_constants (key, value) VALUES ('advisor_switch_cost', '0');
 
+-- 顧問養成：任職回合累積成熟練度，等級把顧問自己的加成按 scale_bp 放大。
+-- 熟練度記在島上（每位顧問各一份），換人不會歸零，換回來就看得出來。
+CREATE TABLE advisor_levels (
+  level INTEGER PRIMARY KEY,
+  -- 升到這一級需要的累積任職回合（含）。
+  duty_turns INTEGER NOT NULL,
+  -- 加成倍率：10000 = 表上的原值，11500 = +15%。
+  scale_bp INTEGER NOT NULL,
+  -- 玩家看到的一句話。
+  label TEXT NOT NULL
+);
+INSERT INTO advisor_levels (level, duty_turns, scale_bp, label) VALUES
+  (1, 0, 10000, '見習'),
+  (2, 12, 11000, '上手'),
+  (3, 36, 12200, '熟手'),
+  (4, 72, 13600, '老練'),
+  (5, 120, 15200, '首席');
+
+-- 顧問事件：每小時擲一次。條件與建議語句同一套 metric／cmp，另有機率與權重。
+-- 事件只寫一行日誌，並可小幅改動資金／糧食／分數；玩家看到的是那一行。
+CREATE TABLE advisor_events (
+  id INTEGER PRIMARY KEY,
+  -- '' = 任何顧問都可能遇到；有值代表該顧問專屬。
+  advisor_id TEXT NOT NULL DEFAULT '',
+  metric TEXT NOT NULL,
+  cmp TEXT NOT NULL,
+  threshold INTEGER NOT NULL DEFAULT 0,
+  -- 這一小時擲中的機率（萬分比）。
+  chance_bp INTEGER NOT NULL,
+  weight INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL,
+  funds INTEGER NOT NULL DEFAULT 0,
+  food INTEGER NOT NULL DEFAULT 0,
+  -- 分數是存量，直接加在島分數上（不經轉輪，所以不必對帳）。
+  score INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT INTO advisor_events (
+  id, advisor_id, metric, cmp, threshold, chance_bp, weight, title, text,
+  funds, food, score
+) VALUES
+  -- 顧問提案（好的小事）。文案不提數字：實際收支由程式接在句尾，
+  -- 這樣歷史記錄才對得上轉輪。
+  (1, '', 'turn', 'ge', 4, 260, 4, '提案',
+   '{advisor} 提案：把倉庫的存量重新對過一遍，省下一些。', 3, 0, 0),
+  (2, '', 'turn', 'ge', 6, 220, 4, '突發靈感',
+   '{advisor} 忽然想到一種新配法，這小時的產出更順了。', 2, 2, 0),
+  (3, '', 'land', 'ge', 9, 200, 3, '巡田',
+   '{advisor} 巡了一圈，抓出幾處浪費。', 0, 4, 0),
+  (4, '', 'codex', 'ge', 5, 160, 3, '考察',
+   '{advisor} 去看了島上幾座設施，寫了一份考察筆記。', 0, 0, 12),
+  (5, '', 'funds', 'gt', 2000, 180, 3, '調度',
+   '{advisor} 把閒置資金挪去週轉。', 5, 0, 0),
+  (6, '', 'disasters', 'ge', 2, 200, 3, '安撫',
+   '{advisor} 連夜安撫受災的居民，島上沒有亂起來。', 0, 0, 8),
+  -- 離職風險（壞的小事）
+  (7, '', 'food', 'lt', 400, 220, 3, '倦勤',
+   '{advisor} 看著見底的糧倉，語氣有點疲。', 0, -2, 0),
+  (8, '', 'funds', 'lt', 500, 200, 3, '抱怨',
+   '{advisor} 抱怨經費太少，這小時的帳對得特別慢。', -2, 0, 0),
+  (9, '', 'turn', 'ge', 24, 120, 2, '倦怠',
+   '{advisor} 連續任職太久了，說想休一天；士氣小跌。', 0, 0, -10),
+  -- 顧問專屬
+  (10, 'serena', 'funds', 'gt', 1500, 240, 4, '理財',
+   '瑟蕾娜 把幾筆稅收提前收了回來。', 6, 0, 0),
+  (11, 'mira', 'food', 'gt', 300, 240, 4, '輪作',
+   '米菈 換了一輪作物，田裡的收成好了一點。', 0, 6, 0),
+  (12, 'shione', 'land', 'ge', 7, 240, 4, '潮汐',
+   '潮音 算準潮汐，漁獲多了一些。', 2, 4, 0),
+  (13, 'akari', 'population', 'ge', 200, 240, 4, '帶團',
+   '燈里 帶了一團訪客繞島，講得比我預期好。', 0, 0, 15),
+  (14, 'gan', 'disasters', 'ge', 1, 240, 4, '整備',
+   '磐 把防波堤再檢查一次，這小時安穩了點。', 0, 0, 10);
+
 INSERT INTO advisors (
   id, name, title, quip, blurb,
   color_r, color_g, color_b, accent_r, accent_g, accent_b, sort

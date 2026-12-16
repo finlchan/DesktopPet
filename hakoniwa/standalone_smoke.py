@@ -157,6 +157,8 @@ def test_selftest_takes_a_real_turn() -> None:
         # pages come up empty in a frozen EXE.
         assert "advisors=" in text and "advisor_advice=" in text, text
         assert "achievements=" in text, text
+        # 顧問養成與顧問事件的表也要在。
+        assert "advisor_levels=" in text and "advisor_events=" in text, text
     print("self-test takes a real idle turn OK")
 
 

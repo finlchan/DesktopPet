@@ -1383,11 +1383,13 @@ class HakoniwaMapHud(QWidget):
         head_text = QVBoxLayout()
         self._adv_name = self._secretary_label("", "hakoniwaSecretaryTitle")
         self._adv_effect = self._secretary_label("", "hakoniwaSecretaryGood")
+        self._adv_level = self._secretary_label("", "hakoniwaSecretaryValue")
         self._adv_quip = self._secretary_label("", "hakoniwaSecretaryBody")
         self._adv_art = self._secretary_label(
             "2D 動態角色佔位（正式素材後補）", "hakoniwaSecretaryBody"
         )
         head_text.addWidget(self._adv_name)
+        head_text.addWidget(self._adv_level)
         head_text.addWidget(self._adv_effect)
         head_text.addWidget(self._adv_quip)
         head_text.addWidget(self._adv_art)
@@ -1601,13 +1603,18 @@ class HakoniwaMapHud(QWidget):
         self._sec_expand.setEnabled(state.secretary_slots < 12)
 
     def _sync_advisor_panel(self, state: IslandState) -> None:
-        """秘書助理頁：顧問池、目前加成、還有她這個小時的建議。"""
+        """秘書助理頁：顧問池、等級、目前加成、最近事件與這小時的建議。"""
         from .advisor import (
             advisor_pool,
             advisor_row,
+            advice_now,
             bonus_bp,
             cost_to_appoint,
+            duty_turns,
             effect_text,
+            level_for_duty,
+            level_text,
+            next_level_text,
             palette,
         )
 
@@ -1615,12 +1622,18 @@ class HakoniwaMapHud(QWidget):
         if row is None:
             self._adv_figure.set_from_palette((120, 120, 130), (58, 58, 68))
             self._adv_name.setText("尚未指派顧問")
+            self._adv_level.setText("")
             self._adv_effect.setText("指派顧問後才會有加成")
             self._adv_quip.setText("點下方任一位顧問指派；交接費 0 資金。")
         else:
             self._adv_figure.set_from_palette(*palette(str(row["id"])))
             self._adv_name.setText(f"{str(row['name'])} · {str(row['title'])}")
-            self._adv_effect.setText(f"加成：{effect_text(str(row['id']))}（每回合結算）")
+            self._adv_level.setText(f"{level_text(state)}　{next_level_text(state)}")
+            level = level_for_duty(duty_turns(state))
+            scale = int(level["scale_bp"]) / 10000 if level is not None else 1.0
+            self._adv_effect.setText(
+                f"加成：{effect_text(str(row['id']))}（Lv 放大 ×{scale:.2f}，每回合結算）"
+            )
             self._adv_quip.setText(f"口頭禪：{str(row['quip'])}")
         totals = bonus_bp(state)
         if totals:
@@ -1633,9 +1646,10 @@ class HakoniwaMapHud(QWidget):
         else:
             self._adv_totals.setText("顧問＋成就合計：無加成")
         if row is not None:
-            from .advisor import advice_now
-
-            self._adv_advice.setText(f"建議：{advice_now(state)}")
+            events = len(getattr(state, "advisor_event_log", []) or [])
+            self._adv_advice.setText(
+                f"建議：{advice_now(state)}（累計顧問事件 {events} 次）"
+            )
         else:
             self._adv_advice.setText("建議：指派顧問後，每個整點會依島上狀況給一句建議。")
 
@@ -1647,18 +1661,21 @@ class HakoniwaMapHud(QWidget):
         switch_cost = cost_to_appoint()
         for member in advisor_pool():
             aid = str(member["id"])
+            level = level_for_duty(duty_turns(state, aid))
+            lv = f"Lv.{int(level['level'])}" if level is not None else "Lv.—"
             if aid == state.advisor_id:
-                label = f"{str(member['name'])} 就任中"
+                label = f"{str(member['name'])} {lv}\n就任中"
             elif self._adv_switch_armed == aid:
-                label = f"{str(member['name'])} 確認更換"
+                label = f"{str(member['name'])} {lv}\n確認更換"
             else:
-                label = f"{str(member['name'])}\n{effect_text(aid)}"
+                label = f"{str(member['name'])} {lv}\n{effect_text(aid)}"
             btn = self._secretary_button(label)
             btn.setCheckable(True)
             btn.setChecked(aid == state.advisor_id)
             tip = f"{str(member['quip'])}（{str(member['blurb'])}）"
             if switch_cost:
                 tip += f"　交接費 {switch_cost}"
+            tip += f"　任職 {duty_turns(state, aid)} 小時"
             btn.setToolTip(tip)
             btn.clicked.connect(lambda _checked=False, key=aid: self._pick_advisor(key))
             self._adv_roster_row.addWidget(btn)
@@ -1669,6 +1686,7 @@ class HakoniwaMapHud(QWidget):
         parts = [
             "秘書助理／顧問",
             self._adv_name.text(),
+            self._adv_level.text(),
             self._adv_effect.text(),
             self._adv_quip.text(),
             self._adv_art.text(),
