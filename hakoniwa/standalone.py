@@ -176,6 +176,19 @@ def run_selftest(report_path: Path | None = None) -> int:
             if count <= 0:
                 note(f"FAIL empty table {table}")
                 return 3
+        # The advisor／achievement content lives in its own SQL file. If a build
+        # ships only hakoniwa_sim.sql, these tables are missing and the island
+        # pages would come up empty, so this check belongs with the EXE test.
+        for table in ("advisors", "advisor_advice", "achievements", "advisor_levels", "advisor_events"):
+            try:
+                count = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            except Exception:
+                note(f"FAIL missing table {table} ({simdb.ADVISOR_SQL_REPO_PATH})")
+                return 6
+            note(f"{table}={count}")
+            if count <= 0:
+                note(f"FAIL empty table {table}")
+                return 6
 
         random.seed(0)
         state = IslandState.new_game()

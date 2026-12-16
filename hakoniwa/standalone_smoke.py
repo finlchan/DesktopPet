@@ -27,6 +27,8 @@ def test_build_paths_bundle_the_sim_sql() -> None:
     for rel in ("build_hakoniwa_exe.bat", ".github/workflows/build-hakoniwa-standalone.yml"):
         text = _read(rel)
         assert "hakoniwa\\sql;hakoniwa/sql" in text, f"{rel} does not bundle hakoniwa\\sql"
+    # The folder ships whole, so the advisor／achievement content goes with it.
+    assert (ROOT / "hakoniwa" / "sql" / "advisor_content.sql").is_file()
     print("standalone build paths bundle the sim SQL OK")
 
 
@@ -161,6 +163,18 @@ def test_selftest_takes_a_real_turn() -> None:
             assert f"{table}=" in text, f"{table} missing from the self-test report"
             count = int(text.split(f"{table}=", 1)[1].splitlines()[0])
             assert count >= floor, (table, count)
+        # The 秘書助理／成就 content SQL must be bundled too, or those two
+        # pages come up empty in a frozen EXE.
+        for table in (
+            "advisors",
+            "advisor_advice",
+            "achievements",
+            "advisor_levels",
+            "advisor_events",
+        ):
+            assert f"{table}=" in text, f"{table} missing from the self-test report"
+            count = int(text.split(f"{table}=", 1)[1].splitlines()[0])
+            assert count > 0, (table, count)
     print("self-test takes a real idle turn OK")
 
 

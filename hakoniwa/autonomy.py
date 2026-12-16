@@ -224,10 +224,13 @@ def _eligible_rules(
 
 
 def _rule_weight(state, rule) -> int:
-    """SQL weight plus whatever the primary axis's buildings add for this axis."""
+    """SQL weight plus what the primary axis's buildings and earned achievements add."""
     base = int(rule["weight"])
     axis = str(rule["axis_id"])
     bonus_bp = _cross_axis_bonus(state, axis, "spawn")
+    from .achievements import spawn_weight_bonus_bp
+
+    bonus_bp += spawn_weight_bonus_bp(state, str(rule["building_id"]))
     if not bonus_bp:
         return max(0, base)
     return max(0, base + base * bonus_bp // 10000)
@@ -698,4 +701,7 @@ def run_autonomous_turn(state) -> List[str]:
     if food_hit < 0 and int(state.food) == 0 and disaster:
         name = disaster.split("（", 1)[0]
         lines.append(f"警報：{name}，糧食見底")
+    if disaster:
+        # 顧問與「災害頻繁」類的成就都看這份記錄。
+        state.note_disaster(int(state.turn))
     return lines

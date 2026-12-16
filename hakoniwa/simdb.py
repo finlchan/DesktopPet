@@ -14,6 +14,11 @@ from typing import Dict, List, Optional, Sequence, Tuple
 SQL_PATH = Path(__file__).resolve().parent / "sql" / "hakoniwa_sim.sql"
 # Repo-relative path recorded in the PR and in sim_constants.sql_path.
 SQL_REPO_PATH = "hakoniwa/sql/hakoniwa_sim.sql"
+# 島資訊三頁的顧問與成就內容。載在 hakoniwa_sim.sql 之後、同一個記憶體
+# SQLite，所以兩邊的表與 sim_constants 可以互相引用；主要的 id 與文案都
+# 留在 SQL，程式只負責解釋。
+ADVISOR_SQL_PATH = Path(__file__).resolve().parent / "sql" / "advisor_content.sql"
+ADVISOR_SQL_REPO_PATH = "hakoniwa/sql/advisor_content.sql"
 
 # One in-memory database shared by every thread that reads it (the hourly
 # server settles on a worker thread; the UI reads on the main thread). Each
@@ -43,13 +48,21 @@ def reset_cache() -> None:
 
 
 def _load_root() -> str:
-    """Build the shared in-memory database once per process."""
+    """Build the shared in-memory database once per process.
+
+    ``hakoniwa_sim.sql`` creates the turn tables; ``advisor_content.sql`` is
+    loaded straight after it in the same memory database, so the advisor pool,
+    the advice lines, and the extra achievements live in SQL too and can read
+    ``sim_constants``. Missing advisor file only disables that layer.
+    """
     script = SQL_PATH.read_text(encoding="utf-8")
     _GENERATION[0] += 1
     uri = f"file:hakoniwa_sim_{_GENERATION[0]}?mode=memory&cache=shared"
     root = sqlite3.connect(uri, uri=True, check_same_thread=False)
     root.row_factory = sqlite3.Row
     root.executescript(script)
+    if ADVISOR_SQL_PATH.is_file():
+        root.executescript(ADVISOR_SQL_PATH.read_text(encoding="utf-8"))
     root.commit()
     _CACHE["root"] = root
     _CACHE["uri"] = uri
@@ -496,3 +509,146 @@ def effect_summary(pid: str) -> str:
         sign = f"+{amount}" if amount > 0 else str(amount)
         parts.append(f"{name}{sign}")
     return "、".join(parts)
+
+
+# ------------------------------------------------------------- 顧問（秘書助理）
+# 全部來自 advisor_content.sql。程式只解釋 stat／cmp；文案與數值都在 SQL。
+
+
+def advisors() -> List[sqlite3.Row]:
+    return _rows(
+        """
+        SELECT id, name, title, quip, blurb,
+               color_r, color_g, color_b, accent_r, accent_g, accent_b
+        FROM advisors
+        ORDER BY sort, id
+        """
+    )
+
+
+def advisor_row(advisor_id: str) -> Optional[sqlite3.Row]:
+    if not advisor_id:
+        return None
+    return connect().execute(
+        """
+        SELECT id, name, title, quip, blurb,
+               color_r, color_g, color_b, accent_r, accent_g, accent_b
+        FROM advisors
+        WHERE id = ?
+        """,
+        (advisor_id,),
+    ).fetchone()
+
+
+def advisor_effects(advisor_id: str) -> List[Effect]:
+    """Basis-point bonuses for one advisor: funds／food／score."""
+    if not advisor_id:
+        return []
+    rows = _rows(
+        """
+        SELECT stat, bp FROM advisor_effects
+        WHERE advisor_id = ?
+        ORDER BY stat
+        """,
+        (advisor_id,),
+    )
+    return [(str(row["stat"]), int(row["bp"])) for row in rows]
+
+
+def advisor_advice() -> List[sqlite3.Row]:
+    """Every advice line with its condition, priority, and weight."""
+    return _rows(
+        """
+        SELECT id, advisor_id, metric, cmp, threshold,
+               metric_b, cmp_b, threshold_b, priority, weight, text
+        FROM advisor_advice
+        ORDER BY priority DESC, id
+        """
+    )
+
+
+def advisor_levels() -> List[sqlite3.Row]:
+    """Seniority ladder: duty turns needed, and the bonus scale at each level."""
+    return _rows(
+        """
+        SELECT level, duty_turns, scale_bp, label
+        FROM advisor_levels
+        ORDER BY level
+        """
+    )
+
+
+def advisor_events() -> List[sqlite3.Row]:
+    """Occasional advisor events, with their condition, chance, and effect."""
+    return _rows(
+        """
+        SELECT id, advisor_id, metric, cmp, threshold, chance_bp, weight,
+               title, text, funds, food, score
+        FROM advisor_events
+        ORDER BY id
+        """
+    )
+
+
+# ------------------------------------------------------------- 成就（資料驅動）
+
+
+def achievement_rows() -> List[sqlite3.Row]:
+    """SQL-defined achievements. The four original ones stay in model."""
+    return _rows(
+        """
+        SELECT id, label, blurb, metric, cmp, arg, threshold, points,
+               funds_bp, food_bp, score_bp
+        FROM achievements
+        ORDER BY sort, id
+        """
+    )
+
+
+def achievement_effects(achievement_id: str) -> List[Effect]:
+    """Per-turn bonus of one achievement, as (stat, basis points)."""
+    if not achievement_id:
+        return []
+    row = connect().execute(
+        "SELECT funds_bp, food_bp, score_bp FROM achievements WHERE id = ?",
+        (achievement_id,),
+    ).fetchone()
+    if row is None:
+        # Original achievements live in model.py and carry no percent bonus.
+        return []
+    out: List[Effect] = []
+    for stat in ("funds", "food", "score"):
+        bp = int(row[f"{stat}_bp"])
+        if bp:
+            out.append((stat, bp))
+    return out
+
+
+def achievement_unlocks(achievement_id: str) -> List[sqlite3.Row]:
+    if not achievement_id:
+        return []
+    return _rows(
+        """
+        SELECT achievement_id, building_id, kind, amount_bp
+        FROM achievement_unlocks
+        WHERE achievement_id = ?
+        ORDER BY building_id, kind
+        """,
+        (achievement_id,),
+    )
+
+
+def achievement_spawn_weight_bp(building_id: str, earned: Sequence[str]) -> int:
+    """Extra spawn weight (bp) earned achievements give one building."""
+    if not building_id or not earned:
+        return 0
+    marks = ",".join("?" for _ in earned)
+    rows = _rows(
+        f"""
+        SELECT amount_bp FROM achievement_unlocks
+        WHERE building_id = ? AND kind = 'spawn_weight'
+          AND achievement_id IN ({marks})
+        """,
+        (building_id, *earned),
+    )
+    return sum(int(row["amount_bp"]) for row in rows)

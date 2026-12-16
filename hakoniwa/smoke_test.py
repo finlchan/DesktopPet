@@ -6613,9 +6613,16 @@ def test_late_buildings_deepen_the_codex():
         assert early[400] >= early[72], (pair, early)
         late = set(state.codex) & SPAWN_ONLY_BUILDINGS
         assert len(late) >= 2, (pair, sorted(state.codex))
-        # The 圖鑑 shows them, and they are never hand-placeable.
+        # The 圖鑑 shows them, and they are hand-placeable only once an earned
+        # achievement unlocks that specific building (成就解鎖建築).
         listed = {key for _name, keys in codex_tree_categories() for key in keys}
         assert late <= listed, late - listed
+        unlocked = {
+            kind for kind in SPAWN_ONLY_BUILDINGS if state.achievement_unlocks(kind)
+        }
+        assert unlocked, sorted(state.codex)
+        for kind in SPAWN_ONLY_BUILDINGS:
+            assert state.placement_hard_locked(kind) == (kind not in unlocked), kind
         free = next(
             (
                 (i, j)
@@ -6639,8 +6646,26 @@ def test_late_buildings_deepen_the_codex():
             state.cell(*free).building = None
             state.monsters = []
         for kind in SPAWN_ONLY_BUILDINGS:
+            if kind in unlocked:
+                continue
             assert not state.can_place_building(free[0], free[1], kind), kind
             assert state.can_place_building(free[0], free[1], kind, for_spawn=True), kind
+
+    # A locked 晚期建築 cannot go down by hand even on an empty plot; one an
+    # achievement unlocked can, and pays the SQL build cost.
+    fresh = IslandState.new_game()
+    fresh.funds = 99999
+    spot = next(
+        (i, j)
+        for i in range(fresh.size)
+        for j in range(fresh.size)
+        if fresh.cell(i, j).terrain == "grass" and not fresh.cell(i, j).building
+    )
+    for kind in SPAWN_ONLY_BUILDINGS:
+        if fresh.achievement_unlocks(kind):
+            continue
+        assert not fresh.can_place_building(spot[0], spot[1], kind), kind
+        assert fresh.can_place_building(spot[0], spot[1], kind, for_spawn=True), kind
 
     # A fresh island cannot reach them: the SQL thresholds hold them back.
     from hakoniwa.simdb import spawn_rules
@@ -6895,6 +6920,105 @@ def test_policy_page_shows_cross_axis_effects():
         dlg.close()
     app.processEvents()
     print("policy page shows cross-axis effects OK")
+
+
+def test_info_advisor_achievement_pages():
+    """秘書助理／成就 pages: pick an advisor, show her bonus, and list unlocks."""
+    import os
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_pet  # noqa: F401
+    from hakoniwa.advisor import advisor_pool, effect_text
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.session import drop_session
+
+    class _Cfg:
+        def __init__(self, path: Path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    app = QApplication.instance() or QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        state = dlg.state
+
+        # 秘書助理 page: the whole pool, each with its own bonus line.
+        dlg.hud.refresh_island_profile(state)
+        dlg.hud.show_island_profile_page("secretary")
+        page = dlg.hud.secretary_page_text()
+        assert "秘書助理／顧問" in page, page
+        for row in advisor_pool():
+            assert str(row["name"]) in page, row["id"]
+            assert effect_text(str(row["id"])) in page, row["id"]
+        assert "尚未指派顧問" in page, page
+
+        # Appointing one puts her figure on screen and her quip in the card.
+        notice = state.appoint_advisor("mira")
+        assert "就任" in notice, notice
+        dlg.hud.refresh_island_profile(state)
+        page = dlg.hud.secretary_page_text()
+        assert "米菈" in page and "農務顧問" in page, page
+        assert "糧食 +9%" in page or "糧食 +9%" in page, page
+        assert "土不會騙人" in page, page
+        assert "就任中" in page, page
+        assert dlg.hud._adv_figure is not None
+        # 2D placeholder keeps animating (a frame change is enough proof).
+        first = dlg.hud._adv_figure._phase
+        dlg.hud._adv_figure._tick()
+        assert dlg.hud._adv_figure._phase != first
+
+        # The advice line is on the page before the first settle.
+        assert "建議：" in page, page
+        assert "{" not in page, page
+
+        # 顧問養成: the level is on the page, and a week of duty raises it.
+        from hakoniwa.model import SETTLE_INTERVAL_SEC, _utc_from_epoch
+
+        assert "Lv.1" in page and "見習" in page, page
+        state.last_settled_at = _utc_from_epoch(1_700_000_000)
+        state.settle_due(1_700_000_000 + 40 * SETTLE_INTERVAL_SEC)
+        dlg.hud.refresh_island_profile(state)
+        page = dlg.hud.secretary_page_text()
+        assert "Lv.3" in page, page
+        assert "任職 40 小時" in page, page
+        assert "加成 ×1.22" in page, page
+        assert "再任職" in page or "最高" in page, page
+        # The roster shows each advisor's own level, carried across switches.
+        assert "米菈 Lv.3" in page, page
+        assert "瑟蕾娜 Lv.1" in page, page
+        # Events are counted on the page once they have happened.
+        if state.advisor_event_log:
+            assert f"累計顧問事件 {len(state.advisor_event_log)} 次" in page, page
+
+        # 成就頁: met / unmet, the bonus each one gives, and what it unlocks.
+        state.achievements.extend(["turn_24", "codex_8"])
+        dlg.hud.refresh_island_profile(state)
+        dlg.hud.show_island_profile_page("achievements")
+        page = dlg.hud.island_profile_body.text()
+        assert "已達成" in page and "未達成" in page, page
+        assert "一晝夜：已達成" in page, page
+        assert "博覽島：已達成" in page, page
+        assert "每回合 資金 +1%" in page, page
+        assert "海堤：已解鎖，可自行建設" in page, page
+        assert "雙社 達成後" in page, page
+        assert "成就百分比加成" in page, page
+
+        drop_session(dlg.session.save_path)
+        dlg.close()
+    app.processEvents()
+    print("info advisor / achievement pages OK")
 
 
 def test_codex_unseen_rows_say_how_to_get_them():
@@ -7546,6 +7670,7 @@ def main():
     test_cross_axis_changes_long_run_outcomes()
     test_cell_info_names_the_axis()
     test_policy_page_shows_cross_axis_effects()
+    test_info_advisor_achievement_pages()
     test_codex_unseen_rows_say_how_to_get_them()
     test_late_buildings_do_something()
     test_all_policies_survive_a_long_run()
