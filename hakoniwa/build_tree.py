@@ -120,6 +120,9 @@ EFFECT_BLURBS: Dict[str, Tuple[str, ...]] = {
     "town": ("住居建築；人口自然演進（非點選建造）",),
     "city": ("住居建築；人口自然演進（非點選建造）",),
     "onsen_village": ("溫泉山旁的平地自然出現（與村同族，不可直接建設）",),
+    "solar_farm": ("晚期：資金與糧食同時產出",),
+    "metro": ("晚期：人口與稅收同時往上",),
+    "sky_port": ("晚期：觀光收入最高的一層",),
 }
 
 
@@ -203,6 +206,9 @@ _BASE_CATEGORIES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "nursery",
             "bell_tower",
             "tide_gate",
+            "solar_farm",
+            "metro",
+            "sky_port",
         ),
     ),
 )

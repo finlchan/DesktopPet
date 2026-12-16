@@ -350,6 +350,138 @@ def disaster_mods(disaster_id: str) -> List[Tuple[str, int]]:
     return [(str(row["axis_id"]), int(row["chance_delta_bp"])) for row in rows]
 
 
+def monster_stomp_effects() -> List[sqlite3.Row]:
+    """Every stomp cost the tables define, in a stable order."""
+    return _rows(
+        """
+        SELECT id, target, stat, amount, scale_bp_per_land,
+               scale_bp_per_building, floor_abs, cap_abs, cap_share_bp,
+               chance_bp
+        FROM monster_stomp_effects
+        ORDER BY id
+        """
+    )
+
+
+def monster_stomp_amount(
+    row, land_count: int, building_count: int, current: int = 0
+) -> int:
+    """One stomp cost as this island feels it.
+
+    The row's amount is written for the starting seven cells and no buildings.
+    Both the island's size and how built-up it is raise it, so a late island
+    pays far more than a fresh one. ``floor_abs`` keeps a stomp from being
+    nothing at the bottom end, ``cap_abs`` stops it from being absurd at the
+    top, and ``cap_share_bp`` limits it to a share of the meter it is spending,
+    so one bad hour can never empty a meter.
+    """
+    amount = abs(int(row["amount"]))
+    if amount <= 0:
+        return 0
+    extra_land = max(0, int(land_count) - BASELINE_LAND)
+    grown = 10000 + int(row["scale_bp_per_land"]) * extra_land
+    grown += int(row["scale_bp_per_building"]) * max(0, int(building_count))
+    scaled = (amount * grown + 5000) // 10000
+    floor = int(row["floor_abs"])
+    cap = int(row["cap_abs"])
+    if cap > 0:
+        scaled = min(scaled, cap)
+    share = int(row["cap_share_bp"]) if "cap_share_bp" in row.keys() else 10000
+    if share > 0 and int(current) > 0:
+        scaled = min(scaled, max(floor, int(current) * share // 10000))
+    return max(floor, scaled)
+
+
+def season_cycle() -> List[sqlite3.Row]:
+    """The four seasons in order, each with how many hours it lasts."""
+    return _rows(
+        """
+        SELECT id, label, sort, hours, food_bp, funds_bp,
+               disaster_chance_bp, blurb
+        FROM seasons
+        ORDER BY sort, id
+        """
+    )
+
+
+def season_index(turn: int) -> int:
+    """Which season a turn falls in. The cycle repeats forever."""
+    rows = season_cycle()
+    if not rows:
+        return 0
+    total = sum(max(1, int(row["hours"])) for row in rows)
+    if total <= 0:
+        return 0
+    offset = (max(1, int(turn)) - 1) % total
+    for index, row in enumerate(rows):
+        span = max(1, int(row["hours"]))
+        if offset < span:
+            return index
+        offset -= span
+    return len(rows) - 1
+
+
+def season_for_turn(turn: int):
+    rows = season_cycle()
+    if not rows:
+        return None
+    return rows[season_index(turn) % len(rows)]
+
+
+def season_disaster_delta(season_id: str, disaster_id: str) -> int:
+    """Extra chance (bp) one season gives one disaster."""
+    if not season_id or not disaster_id:
+        return 0
+    row = connect().execute(
+        """
+        SELECT chance_delta_bp FROM season_disaster_mods
+        WHERE season_id = ? AND disaster_id = ?
+        """,
+        (season_id, disaster_id),
+    ).fetchone()
+    return int(row["chance_delta_bp"]) if row is not None else 0
+
+
+def monster_rows() -> List[sqlite3.Row]:
+    """Every monster kind the tables define, in spawn-weight order."""
+    return _rows(
+        """
+        SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+        FROM monsters
+        ORDER BY spawn_weight DESC, id
+        """
+    )
+
+
+def monster_row(monster_id: str) -> Optional[sqlite3.Row]:
+    if not monster_id:
+        return None
+    return connect().execute(
+        """
+        SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+        FROM monsters
+        WHERE id = ?
+        """,
+        (monster_id,),
+    ).fetchone()
+
+
+def monster_stomp_scale(monster_id: str, stat: str) -> int:
+    """One monster's multiplier (bp) on one loss. 10000 = as written in the table."""
+    if not monster_id or not stat:
+        return 10000
+    row = connect().execute(
+        """
+        SELECT scale_bp FROM monster_stomp_mods
+        WHERE monster_id = ? AND stat = ?
+        """,
+        (monster_id, stat),
+    ).fetchone()
+    return int(row["scale_bp"]) if row is not None else 10000
+
+
 def effect_summary(pid: str) -> str:
     """One short line of the stored amounts, for the direction picker."""
     labels = {

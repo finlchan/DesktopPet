@@ -27,6 +27,11 @@ from .simdb import (
     policy_row,
     spawn_rules,
 )
+from .season import (
+    change_note as season_change_note,
+    disaster_chance_delta as season_delta,
+    disaster_weight_delta as season_disaster_weight,
+)
 
 STATS = ("funds", "food", "people", "military")
 # Upper bound on self-reclaimed land so a long run cannot fill the whole grid.
@@ -442,6 +447,7 @@ def _adjusted_chance(state, row, axes: Set[str]) -> int:
             mentions_secondary = True
     if mentions_secondary:
         chance += _cross_axis_bonus(state, secondary_axis, "disaster")
+    chance += season_disaster_weight(state, str(row["id"]))
     return max(0, chance)
 
 
@@ -537,12 +543,14 @@ def _disaster_strike_chance_bp(state) -> int:
 
     One number from SQL: a low base at the starting size, rising with land so
     a bigger island has more to lose, capped so it never becomes constant.
+    The season shifts it a little, so a week has a rhythm instead of a flat
+    dice roll.
     """
     base = constant_int("disaster_chance_bp", 0)
     per_land = constant_int("disaster_chance_land_bp", 0)
     cap = constant_int("disaster_chance_cap_bp", 10000)
     extra = max(0, int(state.land_count()) - BASELINE_LAND)
-    return min(cap, base + per_land * extra)
+    return min(cap, max(0, base + per_land * extra + season_delta(state)))
 
 
 def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
@@ -681,6 +689,11 @@ def run_autonomous_turn(state) -> List[str]:
     if upgraded:
         line += f"；{upgraded}"
     lines = [line]
+    # A new season starts on this hour: say so once, so a week's log shows the
+    # cycle instead of the yields quietly changing.
+    season_note = season_change_note(state)
+    if season_note:
+        lines.append(season_note)
     # A disaster that spends the last of the food stays at 0 and is announced.
     if food_hit < 0 and int(state.food) == 0 and disaster:
         name = disaster.split("（", 1)[0]

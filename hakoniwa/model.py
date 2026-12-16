@@ -187,6 +187,9 @@ SPAWN_ONLY_BUILDINGS = frozenset(
         "nursery",
         "bell_tower",
         "tide_gate",
+        "solar_farm",
+        "metro",
+        "sky_port",
     }
 )
 # Catalog（變體）: 養殖場只能建在淺灘.
@@ -317,6 +320,27 @@ MONSTER_CHANCE_PER_LAND = 0.01
 MONSTER_MAX_CHANCE = 0.45
 MONSTER_REWARD = 30     # 殘骸換資金 stub
 MAX_MONSTERS = 1        # v1: one color-block 怪獸 at a time
+
+
+def _monster_gates() -> Tuple[int, int]:
+    """(min_turn, min_pop) before any monster may appear.
+
+    The earliest gate across the ``monsters`` rows, so adding a late monster
+    never delays the first appearance; falls back to the module defaults when
+    the SQL cannot be read.
+    """
+    try:
+        from .simdb import monster_rows
+
+        rows = list(monster_rows())
+    except Exception:  # noqa: BLE001 - a missing SQL must not stop the sim
+        return MONSTER_MIN_TURN, MONSTER_MIN_POP
+    if not rows:
+        return MONSTER_MIN_TURN, MONSTER_MIN_POP
+    return (
+        min(int(row["min_turn"]) for row in rows),
+        min(int(row["min_pop"]) for row in rows),
+    )
 
 # Settlement evolution (catalog 村／町／都市 as buildings; pop thresholds scaled).
 # Catalog: 平地 near farm/settlement → 村 ~20%/turn; 村→町@3000, 町→都市@10000.
@@ -594,13 +618,53 @@ BUILDINGS = {
         "color": (84, 132, 142),
         "cost": 0,
     },
+    # 第三層：最晚出現的一批，要等第二層的先在島上。
+    "solar_farm": {
+        "label": "太陽能農場",
+        "color": (196, 186, 74),
+        "cost": 0,
+    },
+    "metro": {
+        "label": "地下鐵",
+        "color": (96, 100, 112),
+        "cost": 0,
+    },
+    "sky_port": {
+        "label": "空中港",
+        "color": (120, 172, 208),
+        "cost": 0,
+        "tall": True,
+    },
 }
 
 # Monsters as solid color-block placeholders (squares on map; art later).
+# These entries are the fallback for a tree whose SQL cannot be read (and the
+# key list ``user_art`` uses for filename slots). The live numbers — label,
+# colour, glyph, HP, how far she wanders, how long she stays, and how hard she
+# hits each meter — all come from ``monsters`` / ``monster_stomp_mods``.
 MONSTERS = {
     "inora": {
         "label": "伊諾拉",
         "color": (70, 200, 90),  # 綠怪色塊
+        "glyph": "square",
+        "hp": 1,
+    },
+    "gleaner": {
+        "label": "拾穗鬼",
+        "color": (214, 168, 40),
+        "glyph": "diamond",
+        "hp": 1,
+    },
+    "wrecker": {
+        "label": "拆屋魔",
+        "color": (168, 92, 178),
+        "glyph": "ring",
+        "hp": 1,
+    },
+    "loiterer": {
+        "label": "滯留靈",
+        "color": (96, 148, 196),
+        "glyph": "tri",
         "hp": 1,
     },
 }
@@ -1175,6 +1239,8 @@ class Cell:
     # Axis whose spawn rule placed it ('' for anything placed by hand).
     spawn_axis: str = ""
     struck: str = ""
+    # 最近一次踐踏實際扣掉的數字（資金／糧食／設施等級），方格資訊會顯示。
+    struck_cost: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -1196,6 +1262,8 @@ class Cell:
             data["level"] = int(self.level)
         if self.struck:
             data["struck"] = self.struck
+        if self.struck_cost:
+            data["struck_cost"] = self.struck_cost
         return data
 
     @classmethod
@@ -1244,6 +1312,7 @@ class Cell:
             spawn_axis=str(data.get("spawn_axis") or ""),
             level=_parse_level(data.get("level")),
             struck=str(data.get("struck") or ""),
+            struck_cost=str(data.get("struck_cost") or ""),
         )
 
 
@@ -1284,23 +1353,67 @@ class GuestbookEntry:
 
 @dataclass
 class Monster:
-    """Color-block 怪獸 placeholder on a land cell (user art later)."""
+    """Color-block 怪獸 placeholder on a land cell (user art later).
+
+    ``kind`` names a row in the SQL ``monsters`` table. Everything the player
+    can see about her — label, colour, block glyph, HP, how often she walks,
+    how many turns she stays, and how hard she hits each meter — is read from
+    that table (``monster_cost``), falling back to ``MONSTERS`` only when the
+    SQL cannot be read at all.
+    """
 
     kind: str = "inora"
     i: int = 0
     j: int = 0
     hp: int = 1
+    # Turns she has already been on the map. A kind with dwell_turns > 0
+    # leaves once this reaches that number.
+    turns_on_map: int = 0
+
+    def _meta(self) -> Dict[str, Any]:
+        return MONSTERS.get(self.kind) or MONSTERS["inora"]
 
     def label(self) -> str:
-        meta = MONSTERS.get(self.kind) or MONSTERS["inora"]
-        return str(meta["label"])
+        from .monster_cost import kind_label
+
+        return kind_label(self.kind, str(self._meta()["label"]))
 
     def color(self) -> Tuple[int, int, int]:
-        meta = MONSTERS.get(self.kind) or MONSTERS["inora"]
-        return tuple(meta["color"])  # type: ignore[return-value]
+        from .monster_cost import kind_color
+
+        found = kind_color(self.kind)
+        if found is not None:
+            return found
+        return tuple(self._meta()["color"])  # type: ignore[return-value]
+
+    def glyph(self) -> str:
+        from .monster_cost import kind_glyph
+
+        return kind_glyph(self.kind)
+
+    def blurb(self) -> str:
+        from .monster_cost import kind_blurb
+
+        return kind_blurb(self.kind)
+
+    def move_bp(self) -> int:
+        from .monster_cost import kind_move_bp
+
+        return kind_move_bp(self.kind)
+
+    def dwell_turns(self) -> int:
+        from .monster_cost import kind_dwell_turns
+
+        return kind_dwell_turns(self.kind)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"kind": self.kind, "i": self.i, "j": self.j, "hp": self.hp}
+        return {
+            "kind": self.kind,
+            "i": self.i,
+            "j": self.j,
+            "hp": self.hp,
+            "turns": int(self.turns_on_map),
+        }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> Optional["Monster"]:
@@ -1313,11 +1426,12 @@ class Monster:
             i = int(data.get("i"))
             j = int(data.get("j"))
             hp = int(data.get("hp") if data.get("hp") is not None else MONSTERS[kind]["hp"])
+            turns = int(data.get("turns") or 0)
         except (TypeError, ValueError):
             return None
         if hp <= 0:
             return None
-        return cls(kind=kind, i=i, j=j, hp=hp)
+        return cls(kind=kind, i=i, j=j, hp=hp, turns_on_map=max(0, turns))
 
 
 # One autonomous sim turn per hour. The player does not press a key to advance.
@@ -1431,6 +1545,8 @@ _HISTORY_MARKS = (
     "海嘯",
     "噴火",
     "受創仍在",
+    "踐踏",
+    "季節轉為",
     "蟲害",
     "強風",
     "小潮汛",
@@ -1438,6 +1554,8 @@ _HISTORY_MARKS = (
     "旱魃",
     "疫病",
     "景氣低迷",
+    "鹽害",
+    "離島潮",
 )
 
 
@@ -3061,7 +3179,14 @@ class IslandState:
         j: Optional[int] = None,
         kind: str = "inora",
     ) -> Optional[Monster]:
-        """Place a color-block monster on land (tests / forced events)."""
+        """Place a color-block monster on land (tests / forced events).
+
+        ``kind`` names a row in the SQL ``monsters`` table. The hourly spawn
+        rolls the kind first (``_maybe_spawn_monster``), so forcing one by hand
+        stays predictable for tests and the log still names whoever it is.
+        """
+        from .monster_cost import kind_hp
+
         if len(self.monsters) >= MAX_MONSTERS:
             return None
         if kind not in MONSTERS:
@@ -3073,16 +3198,19 @@ class IslandState:
             i, j = random.choice(land)
         if not self.is_land(i, j) or self.monster_at(i, j) is not None:
             return None
-        meta = MONSTERS[kind]
-        m = Monster(kind=kind, i=i, j=j, hp=int(meta["hp"]))
+        m = Monster(kind=kind, i=i, j=j, hp=kind_hp(kind, int(MONSTERS[kind]["hp"])))
         self.monsters.append(m)
+        blurb = m.blurb()
         self._log(
             f"回合 {self.turn}：怪獸出現！{m.label()} 色塊於 ({i},{j})"
+            + (f"（{blurb}）" if blurb else "")
         )
         return m
 
     def _monster_spawn_chance(self) -> float:
-        if self.population < MONSTER_MIN_POP or self.turn < MONSTER_MIN_TURN:
+        """Hourly chance a monster appears, from the constants table."""
+        min_turn, min_pop = _monster_gates()
+        if self.population < min_pop or self.turn < min_turn:
             return 0.0
         if len(self.monsters) >= MAX_MONSTERS:
             return 0.0
@@ -3107,11 +3235,41 @@ class IslandState:
         open_land = [(x, y) for x, y in land if not self.protected_by_defense(x, y)]
         return open_land if open_land else land
 
+    def _stomp_cost(self, c, i: int, j: int, monster: Monster, target: str) -> List[str]:
+        """Charge the SQL stomp cost for one footfall and describe it.
+
+        A stomp always costs something: the tables give every target at least
+        one guaranteed row, and the amount grows with the island's size and how
+        much is already built on it. Returns the note to log, or nothing when
+        the tables would not land a single point (an island already at zero).
+        """
+        from .monster_cost import apply_stomp_cost, cost_text
+
+        landed = apply_stomp_cost(self, c, target, monster.kind)
+        text = cost_text(landed)
+        if not text:
+            return []
+        if c.building:
+            # Only a building that is still standing can show it later.
+            c.struck_cost = text
+        return [f"{monster.label()}踐踏 ({i},{j})；{text}"]
+
     def _stomp_cell(self, i: int, j: int, monster: Monster) -> List[str]:
         """Monster steps onto a land cell: clear building, land → 荒地.
 
         防衛設施：踩到則自爆清怪；周圍 2 格則有機率減免踩踏傷害。
+        每一次踩踏都照 ``monster_stomp_effects`` 扣實質損失：方針建築不會被
+        拆，但要付修繕費、糧食被糟蹋、運氣不好掉一級。
         """
+        from .monster_cost import (
+            TARGET_FACILITY,
+            TARGET_LAND,
+            TARGET_MONUMENT,
+            TARGET_PLAIN,
+            TARGET_SAVED,
+            target_for_cell,
+        )
+
         notes: List[str] = []
         c = self.cell(i, j)
 
@@ -3125,6 +3283,7 @@ class IslandState:
             notes.append(
                 f"{monster.label()}踩到防衛設施！自爆清除 ({i},{j})"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_PLAIN))
             return notes
 
         # 紙糊假設施：踩毀但不自爆清怪（嚇阻無效）.
@@ -3136,6 +3295,7 @@ class IslandState:
             notes.append(
                 f"{monster.label()}踩穿紙糊假設施 ({i},{j}) — 毫無防衛效果"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_PLAIN))
             return notes
 
         # Catalog: 紀念碑抗怪獸踩踏（建物保留；格仍可被踏平為荒地以外的情況除外）.
@@ -3144,6 +3304,7 @@ class IslandState:
             notes.append(
                 f"{monster.label()}踩上{blabel} ({i},{j}) — 紀念碑屹立不搖"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_MONUMENT))
             return notes
 
         # Near defense: chance to shrug off stomp damage (simple nearby mitigation).
@@ -3151,14 +3312,25 @@ class IslandState:
             notes.append(
                 f"防衛設施減免傷害：{monster.label()}於 ({i},{j}) 未能毀壞"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_SAVED))
             return notes
 
         held = self._policy_hold_note(c, i, j, "怪獸")
         if held:
             notes.append(held)
+            notes.extend(
+                self._stomp_cost(
+                    c,
+                    i,
+                    j,
+                    monster,
+                    target_for_cell(c, c.policy_spawn, c.building in MONSTER_PROOF_BUILDINGS),
+                )
+            )
             return notes
 
-        if c.building is not None:
+        had_building = c.building is not None
+        if had_building:
             blabel = BUILDINGS[c.building]["label"]
             c.building = None
             notes.append(f"{monster.label()}踩毀{blabel} ({i},{j})")
@@ -3170,11 +3342,23 @@ class IslandState:
             c.trees = 0
             notes.append(f"{monster.label()}踏平 {prev}→荒地 ({i},{j})")
         elif not notes:
-            notes.append(f"{monster.label()}停留於 ({i},{j})")
+            notes.append(f"{monster.label()}踏過 ({i},{j})")
+        notes.extend(
+            self._stomp_cost(
+                c, i, j, monster, TARGET_PLAIN if had_building else TARGET_LAND
+            )
+        )
         return notes
 
     def _advance_monsters(self) -> List[str]:
-        """Existing monsters move to a random land neighbor (or stay) and stomp."""
+        """Existing monsters move, stomp, and leave when their stay is over.
+
+        How far she wanders (``move_bp``) and how many turns she stays
+        (``dwell_turns``) both come from the ``monsters`` row, so a slow
+        wrecker and a quick gleaner behave differently without any branch here.
+        """
+        from .monster_cost import kind_move_bp
+
         notes: List[str] = []
         for m in list(self.monsters):
             opts = [
@@ -3182,17 +3366,26 @@ class IslandState:
                 for ni, nj in neighbors(m.i, m.j, self.size)
                 if self.is_land(ni, nj) and self.monster_at(ni, nj) is None
             ]
-            if opts and random.random() < 0.75:
+            move_bp = kind_move_bp(m.kind)
+            if opts and move_bp > 0 and random.random() * 10000 < move_bp:
                 ni, nj = random.choice(opts)
                 m.i, m.j = ni, nj
             notes.extend(self._stomp_cell(m.i, m.j, m))
+            m.turns_on_map += 1
+            stay = m.dwell_turns()
+            if stay > 0 and m.turns_on_map >= stay:
+                self.monsters = [x for x in self.monsters if x is not m]
+                notes.append(f"{m.label()}待滿 {stay} 回合離島 ({m.i},{m.j})")
         return notes
 
     def _maybe_spawn_monster(self) -> List[str]:
         chance = self._monster_spawn_chance()
         if chance <= 0 or random.random() >= chance:
             return []
-        m = self.spawn_monster()
+        from .monster_cost import _kind_rng, pick_kind
+
+        kind = pick_kind(_kind_rng(int(self.sim_seed), int(self.turn)), self)
+        m = self.spawn_monster(kind=kind)
         if m is None:
             return []
         # spawn_monster already logged; surface a short note for the turn dialog.
@@ -3625,6 +3818,10 @@ class IslandState:
         from .simdb import constant_int
 
         land_tax = constant_int("funds_per_land", 0) * self.land_count()
+        # 季節循環：每格基本產出的倍率由 seasons 表決定（春＝不變）。
+        from .season import scaled_yield as season_yield
+
+        land_tax = season_yield(self, land_tax, "funds")
         funds_gain += land_tax
         # 晚期建築的被動產出（來自 buildings 表；舊建築這兩欄都是 0）.
         late_funds, late_food = self._building_table_yields()
@@ -3641,6 +3838,7 @@ class IslandState:
         from .simdb import constant_int
 
         self_food = constant_int("food_per_land", 0) * self.land_count()
+        self_food = season_yield(self, self_food, "food")
         food_gain += self_food
         food_gain += late_food
         food_need = max(0, (self.population // 500) * FOOD_PER_500_POP)

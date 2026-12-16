@@ -127,6 +127,79 @@ CREATE TABLE sim_constants (
   value TEXT NOT NULL
 );
 
+-- 怪獸踐踏的代價。每次踐踏都必須留下實質損失，但方針建築不會被拆掉。
+-- target：facility（方針長出的建築）／plain（非方針建築）／land（空地或荒地）
+--         ／monument（抗踩的紀念物）。
+-- stat：funds／food 是量表損失（正數＝被吃掉多少）；
+--       level 打掉一級設施等級；building 為負數時拆除非方針建築。
+-- amount 是 7 格、且島上沒有其他建築時的基準量。
+-- 損失同時隨「島的規模」（scale_bp_per_land，每多一格陸地）與「發展程度」
+-- （scale_bp_per_building，每多一座設施）放大，後期才不會變成蚊子叮。
+-- floor_abs 保證最小損失，cap_abs 讓一次踐踏不會把量表一次歸零。
+CREATE TABLE monster_stomp_effects (
+  id INTEGER PRIMARY KEY,
+  target TEXT NOT NULL,
+  stat TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  scale_bp_per_land INTEGER NOT NULL DEFAULT 0,
+  scale_bp_per_building INTEGER NOT NULL DEFAULT 0,
+  floor_abs INTEGER NOT NULL DEFAULT 1,
+  cap_abs INTEGER NOT NULL DEFAULT 0,
+  cap_share_bp INTEGER NOT NULL DEFAULT 10000,
+  chance_bp INTEGER NOT NULL DEFAULT 10000
+);
+
+-- 怪獸種類。每一隻的行為都在這張表上：走動機率、滯留回合、色塊顏色與形狀，
+-- 以及 monster_stomp_mods 裡的踐踏倍率。程式不認識任何一種怪獸的名字。
+CREATE TABLE monsters (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  color_r INTEGER NOT NULL,
+  color_g INTEGER NOT NULL,
+  color_b INTEGER NOT NULL,
+  glyph TEXT NOT NULL DEFAULT 'square',
+  hp INTEGER NOT NULL DEFAULT 1,
+  -- 每回合走到相鄰一格的機率（萬分比）。0 = 站著不動。
+  move_bp INTEGER NOT NULL DEFAULT 7500,
+  -- 滯留回合數：>0 時她待這麼多回合就走（0 = 一直留著）。
+  dwell_turns INTEGER NOT NULL DEFAULT 0,
+  spawn_weight INTEGER NOT NULL DEFAULT 1,
+  min_turn INTEGER NOT NULL DEFAULT 3,
+  min_pop INTEGER NOT NULL DEFAULT 150,
+  blurb TEXT NOT NULL
+);
+
+-- 每種怪獸對每種損失的倍率（10000 = 原樣，0 = 完全不碰）。
+-- funds／food 乘在損失量上；level 乘在「掉一級」的機率上。
+CREATE TABLE monster_stomp_mods (
+  monster_id TEXT NOT NULL REFERENCES monsters(id),
+  stat TEXT NOT NULL,
+  scale_bp INTEGER NOT NULL,
+  PRIMARY KEY (monster_id, stat)
+);
+
+-- 季節循環：每 hours 小時換一季，一輪剛好一週。food_bp／funds_bp 是
+-- 每格陸地基本產出的倍率（10000＝不變），disaster_chance_bp 加減該季的
+-- 每小時災害機率。
+CREATE TABLE seasons (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  sort INTEGER NOT NULL,
+  hours INTEGER NOT NULL,
+  food_bp INTEGER NOT NULL DEFAULT 10000,
+  funds_bp INTEGER NOT NULL DEFAULT 10000,
+  disaster_chance_bp INTEGER NOT NULL DEFAULT 0,
+  blurb TEXT NOT NULL
+);
+
+-- 季節讓某些災害更容易或更不容易抽到（權重加減，萬分比）。
+CREATE TABLE season_disaster_mods (
+  season_id TEXT NOT NULL REFERENCES seasons(id),
+  disaster_id TEXT NOT NULL REFERENCES disasters(id),
+  chance_delta_bp INTEGER NOT NULL,
+  PRIMARY KEY (season_id, disaster_id)
+);
+
 INSERT INTO axes (id, label, sort) VALUES
   ('econ', '經濟', 1),
   ('mil', '軍事', 2),
@@ -558,7 +631,11 @@ INSERT INTO buildings (id, label, category, blurb, auto_pool) VALUES
   ('bathhouse', '澡堂', '民生', '植物園之後的澡堂，安穩更高。', 1),
   ('nursery', '育兒所', '民生', '診療所之後的育兒所，人口再上一層。', 1),
   ('bell_tower', '鐘樓', '観光', '參拜會館之後的鐘樓，信仰與文化都更旺。', 1),
-  ('tide_gate', '潮門', '港湾', '水門之後的潮門，臨海防線拉長。', 1);
+  ('tide_gate', '潮門', '港湾', '水門之後的潮門，臨海防線拉長。', 1),
+  -- 第三層：最晚才出現的一批，要等第二層的設施先在島上。
+  ('solar_farm', '太陽能農場', '生産', '工業團地之後的太陽能農場，資金與糧食都同時產。', 1),
+  ('metro', '地下鐵', '住居', '育兒所之後的地下鐵，人口與稅收一起往上。', 1),
+  ('sky_port', '空中港', '観光', '大船塢之後的空中門戶，觀光收入最高的一層。', 1);
 
 -- 晚期建築的被動產出與島分數（每回合；分數計入島分數）。
 UPDATE buildings SET funds_per_turn = 12, food_per_turn = 6, score = 260
@@ -658,6 +735,18 @@ UPDATE buildings SET build_cost = 1045 WHERE id = 'bathhouse';
 UPDATE buildings SET build_cost = 2530 WHERE id = 'nursery';
 UPDATE buildings SET build_cost = 2365 WHERE id = 'bell_tower';
 UPDATE buildings SET build_cost = 1925 WHERE id = 'tide_gate';
+-- 第三層建築：最貴的一層，只有大島才付得起。
+UPDATE buildings SET build_cost = 2600 WHERE id = 'solar_farm';
+UPDATE buildings SET build_cost = 2400 WHERE id = 'metro';
+UPDATE buildings SET build_cost = 2900 WHERE id = 'sky_port';
+
+-- 第三層建築的產出、分數與維持費。
+UPDATE buildings SET funds_per_turn = 24, food_per_turn = 12, score = 420,
+  upkeep_per_turn = 11 WHERE id = 'solar_farm';
+UPDATE buildings SET funds_per_turn = 18, food_per_turn = 6, score = 400,
+  upkeep_per_turn = 9 WHERE id = 'metro';
+UPDATE buildings SET funds_per_turn = 30, food_per_turn = 4, score = 520,
+  upkeep_per_turn = 13 WHERE id = 'sky_port';
 
 INSERT INTO spawn_rules (
   id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
@@ -871,6 +960,19 @@ INSERT INTO spawn_rules (
   (86, 'bell_tower', 'fai', 10, 3400, 58, 1300, 'pilgrim_hall', 1, 8000, 30),
   (87, 'tide_gate', 'saf', 10, 3400, 56, 1200, 'floodgate', 1, 8000, 30);
 
+-- 第三層後期建築：要等第二層的先出現，所以這是一週之外才看得到的內容。
+-- 只給三個軸（生産／人口／觀光），免得每個軸都長同一套。
+INSERT INTO spawn_rules (
+  id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
+  requires_building, max_count, min_funds, min_land
+) VALUES
+  (88, 'solar_farm', 'econ', 12, 4200, 52, 1200, 'industrial_park', 1, 5000, 28),
+  (89, 'solar_farm', 'sci', 10, 3800, 56, 1200, 'industrial_park', 1, 5000, 28),
+  (90, 'metro', 'pop', 12, 4200, 50, 1200, 'nursery', 1, 5000, 28),
+  (91, 'metro', 'wel', 10, 3800, 54, 1200, 'nursery', 1, 5000, 28),
+  (92, 'sky_port', 'trd', 12, 4200, 54, 1200, 'dockyard', 1, 5200, 30),
+  (93, 'sky_port', 'cul', 10, 3800, 58, 1200, 'opera_house', 1, 5200, 30);
+
 INSERT INTO disasters (id, label, chance_bp, severity_bp_per_land, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
   ('blight', '蟲害', 1800, 350, 'blight', 120, 90, 30, 'circle'),
   ('gale', '強風', 1600, 300, 'gale', 230, 230, 240, 'bar'),
@@ -879,7 +981,10 @@ INSERT INTO disasters (id, label, chance_bp, severity_bp_per_land, mark, mark_r,
   ('unrest', '騷動', 1400, 320, 'unrest', 170, 50, 40, 'square'),
   ('drought', '旱魃', 1100, 330, 'drought', 190, 160, 60, 'bar'),
   ('plague', '疫病', 900, 380, 'plague', 120, 180, 120, 'ring'),
-  ('slump', '景氣低迷', 1300, 300, 'slump', 90, 90, 100, 'square');
+  ('slump', '景氣低迷', 1300, 300, 'slump', 90, 90, 100, 'square'),
+  -- 新災：鹽害只打臨海大島的糧食，離島潮直接吃人口，兩者都有自己的印。
+  ('salting', '鹽害', 1000, 420, 'salting', 150, 120, 200, 'cross'),
+  ('exodus', '離島潮', 700, 360, 'exodus', 200, 120, 60, 'tri');
 
 -- stat: funds, food, people, military, or building.
 -- building with a negative amount removes one SQL-placed building.
@@ -897,7 +1002,11 @@ INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES
   ('drought', 'people', -2),
   ('plague', 'people', -6),
   ('plague', 'food', -3),
-  ('slump', 'funds', -10);
+  ('slump', 'funds', -10),
+  ('salting', 'food', -14),
+  ('salting', 'funds', -5),
+  ('exodus', 'people', -9),
+  ('exodus', 'funds', -6);
 
 INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('blight', 'saf', -1000),
@@ -929,7 +1038,99 @@ INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('slump', 'saf', -600),
   ('slump', 'econ', 5000),
   ('slump', 'trd', 4000),
-  ('slump', 'cul', 3000);
+  ('slump', 'cul', 3000),
+  -- 鹽害：臨海／貿易／擴張的島比較容易吃到，防災壓低。
+  ('salting', 'saf', -1100),
+  ('salting', 'trd', 5000),
+  ('salting', 'exp', 3500),
+  ('salting', 'econ', 2000),
+  -- 離島潮：人口／福利取向的島更容易走人，軍事與防災壓低。
+  ('exodus', 'saf', -700),
+  ('exodus', 'mil', -900),
+  ('exodus', 'pop', 4500),
+  ('exodus', 'wel', 4000),
+  ('exodus', 'cul', 2500);
+
+-- 怪獸踐踏的代價：每一個 target 都至少有一列 chance_bp = 10000 的保證損失，
+-- 所以每次踐踏都會真的扣到東西，方針建築仍然不會被拆（只有 level 與 funds／
+-- food 會動）。amount 是 7 格、無其他設施時的基準量，之後隨島的規模與發展
+-- 程度放大：60 格、34 座設施的島，設施踐踏一次約是基準的 15 倍。
+INSERT INTO monster_stomp_effects (
+  id, target, stat, amount, scale_bp_per_land, scale_bp_per_building,
+  floor_abs, cap_abs, cap_share_bp, chance_bp
+) VALUES
+  -- 方針建築：受創仍在，但修繕要錢、糧食被糟蹋，運氣不好還會掉一級。
+  (1, 'facility', 'funds', 8, 1700, 220, 3, 400, 1500, 10000),
+  (2, 'facility', 'food', 3, 500, 80, 1, 120, 600, 10000),
+  (3, 'facility', 'level', 1, 0, 0, 1, 1, 10000, 7000),
+  -- 非方針建築：會被踩毀（程式原有的路徑），另外還有清運與修地的支出。
+  (4, 'plain', 'funds', 5, 1300, 160, 2, 240, 1200, 10000),
+  (5, 'plain', 'food', 2, 500, 60, 1, 100, 500, 10000),
+  -- 空地：地表被踏過，莊稼與稅收都受損；沒有建築可拆也一樣有代價。
+  -- 後期島上大部分是空地，踏空地的糧食刻意壓到最低（原本 3/1000/100 會把
+  -- 糧倉吃光），資金仍是實質損失。
+  (6, 'land', 'funds', 3, 1000, 110, 1, 160, 800, 10000),
+  (7, 'land', 'food', 1, 200, 20, 1, 40, 300, 10000),
+  -- 紀念碑屹立不搖，但每次踩踏都要花錢清理與修補。
+  (8, 'monument', 'funds', 2, 800, 90, 1, 100, 600, 10000),
+  -- 防衛設施擋下來的踐踏：省下大筆損失，仍要付一筆修繕費。
+  (9, 'saved', 'funds', 1, 600, 70, 1, 80, 500, 10000);
+
+-- 季節循環：四段共 168 小時，剛好一週。第一段（春）維持原本數字，
+-- 所以短局與既有量測不受影響；夏／秋／冬才把基本產出與災害機率推開。
+-- 怪獸種類。每一隻的行為都在這張表上：走動機率、滯留回合、色塊顏色與形狀，
+-- 以及 monster_stomp_mods 裡的踐踏倍率。程式不認識任何一種怪獸的名字。
+INSERT INTO monsters (
+  id, label, color_r, color_g, color_b, glyph, hp, move_bp, dwell_turns,
+  spawn_weight, min_turn, min_pop, blurb
+) VALUES
+  ('inora', '伊諾拉', 70, 200, 90, 'square', 1, 7500, 12, 30, 3, 150,
+   '一般的怪獸：走得勤、什麼都踩，待十二個回合就走'),
+  ('gleaner', '拾穗鬼', 214, 168, 40, 'diamond', 1, 9000, 6, 26, 4, 200,
+   '只吃糧食的怪：跑得快，資金幾乎不碰，糧食吃得凶，待六個回合'),
+  ('wrecker', '拆屋魔', 168, 92, 178, 'ring', 1, 4000, 5, 24, 5, 220,
+   '專拆設施的怪：走得慢，待五個回合就走，專打設施等級'),
+  ('loiterer', '滯留靈', 96, 148, 196, 'tri', 1, 0, 7, 20, 6, 250,
+   '不肯走的怪：站著不動，待七個回合，資金損失特別重');
+
+-- 每種怪獸對每種損失的倍率（10000 = 原樣，0 = 完全不碰）。
+-- funds／food 乘在損失量上；level 乘在「掉一級」的機率上。
+-- 每一隻都留一點資金倍率：連紀念碑與被防衛擋下的踐踏都要付修繕費，
+-- 否則會出現「這隻怪踩了卻什麼都沒掉」的零損失踐踏。
+INSERT INTO monster_stomp_mods (monster_id, stat, scale_bp) VALUES
+  ('inora', 'funds', 10000),
+  ('inora', 'food', 10000),
+  ('inora', 'level', 10000),
+  ('gleaner', 'funds', 2000),
+  ('gleaner', 'food', 15000),
+  ('gleaner', 'level', 0),
+  ('wrecker', 'funds', 1500),
+  ('wrecker', 'food', 500),
+  ('wrecker', 'level', 25000),
+  ('loiterer', 'funds', 30000),
+  ('loiterer', 'food', 4000),
+  ('loiterer', 'level', 5000);
+
+INSERT INTO seasons (id, label, sort, hours, food_bp, funds_bp, disaster_chance_bp, blurb) VALUES
+  ('spring', '春', 1, 42, 10000, 10000, 0, '產出與災害機率維持原樣'),
+  ('summer', '夏', 2, 42, 10800, 11000, 200, '產出最好，但海象差、災害也比較多'),
+  ('autumn', '秋', 3, 42, 12000, 9800, -150, '收成最好，稅收略減，災害比較少'),
+  ('winter', '冬', 4, 42, 8500, 8800, 100, '產出最低，疫病與旱魃更容易來');
+
+INSERT INTO season_disaster_mods (season_id, disaster_id, chance_delta_bp) VALUES
+  ('summer', 'tide', 900),
+  ('summer', 'gale', 700),
+  ('summer', 'drought', 500),
+  ('summer', 'blight', 300),
+  ('autumn', 'blight', 500),
+  ('autumn', 'gale', 300),
+  ('autumn', 'salting', 400),
+  ('winter', 'plague', 800),
+  ('winter', 'drought', 400),
+  ('winter', 'exodus', 300),
+  ('winter', 'blight', -400),
+  ('winter', 'tide', -500),
+  ('spring', 'salting', -200);
 
 INSERT INTO sim_constants (key, value) VALUES
   ('secondary_percent', '50'),
@@ -964,5 +1165,8 @@ INSERT INTO sim_constants (key, value) VALUES
   -- 基本稅收：每格陸地每回合的資金。沒有工場的組合也撐得住維護費。
   ('funds_per_land', '6'),
   -- 人口成長只在這一回合有糧食盈餘時發生，成長量上限＝盈餘。
-  ('pop_growth_min_surplus', '1');
+  ('pop_growth_min_surplus', '1'),
+  -- 每一次踐踏的最少資金支出。怪獸自己的倍率再低（例如拾穗鬼幾乎不碰資金），
+  -- 也要留下這一筆，否則會出現「踩了卻什麼都沒掉」的零損失踐踏。
+  ('monster_stomp_min_funds', '1');
 

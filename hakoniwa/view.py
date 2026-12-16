@@ -230,6 +230,39 @@ class HakoniwaMapWidget(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPixmap(dest, pix, QRectF(content))
 
+    def _paint_monster_block(self, painter: QPainter, monster, rect: QRectF, cx: float, cy: float) -> None:
+        """Color block for one monster, shaped by the kind's ``glyph`` column.
+
+        ``square`` is the original block, so the long-standing colour-at-centre
+        check keeps holding; the other shapes let a wrecker or a loiterer be
+        told apart at a glance without any art.
+        """
+        color = QColor(*monster.color())
+        painter.setBrush(QBrush(color))
+        painter.setPen(QPen(QColor(20, 20, 20, 220), 1.4))
+        half = rect.width() / 2.0
+        glyph = monster.glyph()
+        if glyph == "diamond":
+            painter.drawPolygon(QPolygonF([
+                QPointF(cx, cy - half),
+                QPointF(cx + half, cy),
+                QPointF(cx, cy + half),
+                QPointF(cx - half, cy),
+            ]))
+        elif glyph in ("ring", "disc"):
+            # A filled disc. An outline ring leaves the dark stroke on the cell
+            # centre, so the block no longer reads as one colour when sampled
+            # there (and the kind becomes ambiguous at a glance).
+            painter.drawEllipse(QPointF(cx, cy), half * 0.92, half * 0.92)
+        elif glyph == "tri":
+            painter.drawPolygon(QPolygonF([
+                QPointF(cx, cy - half),
+                QPointF(cx + half, cy + half * 0.85),
+                QPointF(cx - half, cy + half * 0.85),
+            ]))
+        else:
+            painter.drawRect(rect)
+
     def _paint_disaster_mark(self, painter: QPainter, cell, cx: float, cy: float) -> None:
         """SQL disaster scar. Shape and color are stored on the cell."""
         if not cell.mark or len(cell.mark_color) != 3:
@@ -254,6 +287,18 @@ class HakoniwaMapWidget(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(color, max(3.0, radius * 0.45)))
             painter.drawEllipse(QPointF(cx, cy), radius, radius)
+        elif shape == "cross":
+            half = radius * 1.2
+            width = max(3.0, radius * 0.45)
+            painter.setPen(QPen(color, width))
+            painter.drawLine(QPointF(cx - half, cy - half), QPointF(cx + half, cy + half))
+            painter.drawLine(QPointF(cx - half, cy + half), QPointF(cx + half, cy - half))
+        elif shape == "tri":
+            painter.drawPolygon(QPolygonF([
+                QPointF(cx, cy - radius),
+                QPointF(cx + radius, cy + radius * 0.8),
+                QPointF(cx - radius, cy + radius * 0.8),
+            ]))
         else:
             painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
@@ -329,9 +374,11 @@ class HakoniwaMapWidget(QWidget):
                     painter.setPen(QPen(QColor(20, 20, 20, 220), 1.4))
                     painter.drawRect(rect)
                 else:
-                    painter.setBrush(QBrush(QColor(*monster.color())))
-                    painter.setPen(QPen(QColor(20, 20, 20, 220), 1.4))
-                    painter.drawRect(rect)
+                    # Color block shaped by the kind's ``glyph`` column, so two
+                    # monsters standing side by side read as different creatures.
+                    self._paint_monster_block(
+                        painter, monster, rect, cx, cy - self.cell * 0.06
+                    )
 
             if self.selected == (i, j):
                 painter.setBrush(Qt.BrushStyle.NoBrush)

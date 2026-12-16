@@ -1059,6 +1059,9 @@ class HakoniwaMapHud(QWidget):
             f"資金：{state.funds}",
             f"糧食：{state.food}",
         ]
+        from .season import season_line
+
+        identity.append(season_line(state))
         balances = [
             f"每回合資金收支：{_format_signed(funds_delta)}",
             f"每回合糧食收支：{_format_signed(food_delta)}",
@@ -2003,6 +2006,9 @@ def _cell_struck_line(cell) -> str:
     struck = str(getattr(cell, "struck", "") or "")
     if not struck or not getattr(cell, "building", None):
         return ""
+    cost = str(getattr(cell, "struck_cost", "") or "")
+    if cost:
+        return f"\n{struck}襲擊（{cost}），建築仍在"
     return f"\n{struck}襲擊，建築仍在"
 
 
@@ -2934,6 +2940,10 @@ class HakoniwaIslandDialog(QDialog):
         b = BUILDINGS[c.building]["label"] if c.building else "（無）"
         m = self.state.monster_at(i, j)
         mline = f"\n怪獸：{m.label()}（色塊）" if m is not None else ""
+        if m is not None:
+            blurb = m.blurb()
+            if blurb:
+                mline += f"\n　{blurb}"
         hints = []
         if m is not None:
             hints.append("可發射飛彈")
