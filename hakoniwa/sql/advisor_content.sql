@@ -93,8 +93,6 @@ CREATE TABLE achievement_unlocks (
 
 -- 指派／更換顧問的交接費（資金）。最初版免費，之後要收費改這一個常數。
 INSERT INTO sim_constants (key, value) VALUES ('advisor_switch_cost', '0');
--- 建議語句在歷史記錄裡保留多少行（不影響其他收支行）。
-INSERT INTO sim_constants (key, value) VALUES ('advisor_advice_keep', '240');
 
 INSERT INTO advisors (
   id, name, title, quip, blurb,
