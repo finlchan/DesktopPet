@@ -2318,7 +2318,7 @@ class IslandState:
         self.advisor_id = str(row["id"])
         self.advisor_advice_key = ""
         self.advisor_advice_text = ""
-        return f"{str(row['name'])} 就任{str(row['title'])}：「{str(row['quip'])}」"
+        return f"{str(row['name'])} 就任{str(row['title'])}：{str(row['quip'])}"
 
     def has_chris_level(self, level: int) -> bool:
         return any(

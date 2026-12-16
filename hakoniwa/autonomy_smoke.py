@@ -601,6 +601,73 @@ def _test_achievements_grow_and_unlock_buildings() -> None:
     assert label_of(kind)
 
 
+def _test_advisor_history_reconciles() -> None:
+    """A week of advisor and achievement bonuses still adds up to the reels."""
+    import re
+
+    sign = {"+": 1, "-": -1, "\u2212": -1}
+
+    def posted(text: str, word: str) -> int:
+        return sum(
+            sign[m.group(1)] * int(m.group(2))
+            for m in re.finditer(word + r"\s*([+\-\u2212])(\d+)", text)
+        )
+
+    cash_words = (
+        "資金",
+        "產資",
+        "秘書維護",
+        "秘書政務效率",
+        "觀光收入",
+        "填海造陸",
+        "資金超上限捨棄",
+    )
+    for pair in (("econ_01", "saf_01"), ("cul_01", "wel_04")):
+        state, _advice = _run_hours("gan", pair)
+        assert any("顧問加成" in line for line in state.history), pair
+        assert any("成就加成" in line for line in state.history), pair
+        food = sum(
+            posted(line, "糧食") + posted(line, "產糧") for line in state.history
+        )
+        stub = sum(
+            int(m.group(1))
+            for line in state.history
+            for m in re.finditer(r"人口 stub \+(\d+)", line)
+        )
+        starved = sum(
+            int(m.group(1))
+            for line in state.history
+            for m in re.finditer(r"人口 −(\d+)", line)
+        )
+        people = sum(
+            posted(line, "人口") for line in state.history if "方向：" in line
+        )
+        cash = 0
+        for line in state.history:
+            if "銀行緩衝存款" in line:
+                continue
+            words = (
+                ("資金超上限捨棄",)
+                if "資金超上限捨棄" in line
+                else tuple(w for w in cash_words if w != "資金超上限捨棄")
+            )
+            for word in words:
+                cash += posted(line, word)
+        # The meters were started at the fresh island's values, so the sum of
+        # the posted lines has to land exactly on them.
+        start = IslandState.new_game()
+        assert start.food + food == state.food, (pair, start.food + food, state.food)
+        assert (
+            start.population + stub - starved + people == state.population
+        ), (pair, state.population)
+        start_cash = start.funds + start.bank_deposit
+        assert start_cash + cash == state.funds + state.bank_deposit, (
+            pair,
+            start_cash + cash,
+            state.funds + state.bank_deposit,
+        )
+
+
 def _test_advisor_and_achievements() -> None:
     from hakoniwa.achievements import earned_bonus_bp
     from hakoniwa.advisor import bonus_bp
@@ -609,6 +676,7 @@ def _test_advisor_and_achievements() -> None:
     _test_advisor_bonus_reaches_the_settlement()
     _test_advice_follows_the_island()
     _test_achievements_grow_and_unlock_buildings()
+    _test_advisor_history_reconciles()
 
     # A save keeps the advisor, her advice, and the achievements.
     pair = ("econ_01", "saf_01")
