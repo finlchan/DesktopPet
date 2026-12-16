@@ -187,6 +187,9 @@ SPAWN_ONLY_BUILDINGS = frozenset(
         "nursery",
         "bell_tower",
         "tide_gate",
+        "solar_farm",
+        "metro",
+        "sky_port",
     }
 )
 # Catalog（變體）: 養殖場只能建在淺灘.
@@ -593,6 +596,23 @@ BUILDINGS = {
         "label": "潮門",
         "color": (84, 132, 142),
         "cost": 0,
+    },
+    # 第三層：最晚出現的一批，要等第二層的先在島上。
+    "solar_farm": {
+        "label": "太陽能農場",
+        "color": (196, 186, 74),
+        "cost": 0,
+    },
+    "metro": {
+        "label": "地下鐵",
+        "color": (96, 100, 112),
+        "cost": 0,
+    },
+    "sky_port": {
+        "label": "空中港",
+        "color": (120, 172, 208),
+        "cost": 0,
+        "tall": True,
     },
 }
 
@@ -1175,6 +1195,8 @@ class Cell:
     # Axis whose spawn rule placed it ('' for anything placed by hand).
     spawn_axis: str = ""
     struck: str = ""
+    # 最近一次踐踏實際扣掉的數字（資金／糧食／設施等級），方格資訊會顯示。
+    struck_cost: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -1196,6 +1218,8 @@ class Cell:
             data["level"] = int(self.level)
         if self.struck:
             data["struck"] = self.struck
+        if self.struck_cost:
+            data["struck_cost"] = self.struck_cost
         return data
 
     @classmethod
@@ -1244,6 +1268,7 @@ class Cell:
             spawn_axis=str(data.get("spawn_axis") or ""),
             level=_parse_level(data.get("level")),
             struck=str(data.get("struck") or ""),
+            struck_cost=str(data.get("struck_cost") or ""),
         )
 
 
@@ -1431,6 +1456,8 @@ _HISTORY_MARKS = (
     "海嘯",
     "噴火",
     "受創仍在",
+    "踐踏",
+    "季節轉為",
     "蟲害",
     "強風",
     "小潮汛",
@@ -1438,6 +1465,8 @@ _HISTORY_MARKS = (
     "旱魃",
     "疫病",
     "景氣低迷",
+    "鹽害",
+    "離島潮",
 )
 
 
@@ -3107,11 +3136,41 @@ class IslandState:
         open_land = [(x, y) for x, y in land if not self.protected_by_defense(x, y)]
         return open_land if open_land else land
 
+    def _stomp_cost(self, c, i: int, j: int, monster: Monster, target: str) -> List[str]:
+        """Charge the SQL stomp cost for one footfall and describe it.
+
+        A stomp always costs something: the tables give every target at least
+        one guaranteed row, and the amount grows with the island's size and how
+        much is already built on it. Returns the note to log, or nothing when
+        the tables would not land a single point (an island already at zero).
+        """
+        from .monster_cost import apply_stomp_cost, cost_text
+
+        landed = apply_stomp_cost(self, c, target)
+        text = cost_text(landed)
+        if not text:
+            return []
+        if c.building:
+            # Only a building that is still standing can show it later.
+            c.struck_cost = text
+        return [f"{monster.label()}踐踏 ({i},{j})；{text}"]
+
     def _stomp_cell(self, i: int, j: int, monster: Monster) -> List[str]:
         """Monster steps onto a land cell: clear building, land → 荒地.
 
         防衛設施：踩到則自爆清怪；周圍 2 格則有機率減免踩踏傷害。
+        每一次踩踏都照 ``monster_stomp_effects`` 扣實質損失：方針建築不會被
+        拆，但要付修繕費、糧食被糟蹋、運氣不好掉一級。
         """
+        from .monster_cost import (
+            TARGET_FACILITY,
+            TARGET_LAND,
+            TARGET_MONUMENT,
+            TARGET_PLAIN,
+            TARGET_SAVED,
+            target_for_cell,
+        )
+
         notes: List[str] = []
         c = self.cell(i, j)
 
@@ -3125,6 +3184,7 @@ class IslandState:
             notes.append(
                 f"{monster.label()}踩到防衛設施！自爆清除 ({i},{j})"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_PLAIN))
             return notes
 
         # 紙糊假設施：踩毀但不自爆清怪（嚇阻無效）.
@@ -3136,6 +3196,7 @@ class IslandState:
             notes.append(
                 f"{monster.label()}踩穿紙糊假設施 ({i},{j}) — 毫無防衛效果"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_PLAIN))
             return notes
 
         # Catalog: 紀念碑抗怪獸踩踏（建物保留；格仍可被踏平為荒地以外的情況除外）.
@@ -3144,6 +3205,7 @@ class IslandState:
             notes.append(
                 f"{monster.label()}踩上{blabel} ({i},{j}) — 紀念碑屹立不搖"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_MONUMENT))
             return notes
 
         # Near defense: chance to shrug off stomp damage (simple nearby mitigation).
@@ -3151,14 +3213,25 @@ class IslandState:
             notes.append(
                 f"防衛設施減免傷害：{monster.label()}於 ({i},{j}) 未能毀壞"
             )
+            notes.extend(self._stomp_cost(c, i, j, monster, TARGET_SAVED))
             return notes
 
         held = self._policy_hold_note(c, i, j, "怪獸")
         if held:
             notes.append(held)
+            notes.extend(
+                self._stomp_cost(
+                    c,
+                    i,
+                    j,
+                    monster,
+                    target_for_cell(c, c.policy_spawn, c.building in MONSTER_PROOF_BUILDINGS),
+                )
+            )
             return notes
 
-        if c.building is not None:
+        had_building = c.building is not None
+        if had_building:
             blabel = BUILDINGS[c.building]["label"]
             c.building = None
             notes.append(f"{monster.label()}踩毀{blabel} ({i},{j})")
@@ -3170,7 +3243,12 @@ class IslandState:
             c.trees = 0
             notes.append(f"{monster.label()}踏平 {prev}→荒地 ({i},{j})")
         elif not notes:
-            notes.append(f"{monster.label()}停留於 ({i},{j})")
+            notes.append(f"{monster.label()}踏過 ({i},{j})")
+        notes.extend(
+            self._stomp_cost(
+                c, i, j, monster, TARGET_PLAIN if had_building else TARGET_LAND
+            )
+        )
         return notes
 
     def _advance_monsters(self) -> List[str]:
@@ -3625,6 +3703,10 @@ class IslandState:
         from .simdb import constant_int
 
         land_tax = constant_int("funds_per_land", 0) * self.land_count()
+        # 季節循環：每格基本產出的倍率由 seasons 表決定（春＝不變）。
+        from .season import scaled_yield as season_yield
+
+        land_tax = season_yield(self, land_tax, "funds")
         funds_gain += land_tax
         # 晚期建築的被動產出（來自 buildings 表；舊建築這兩欄都是 0）.
         late_funds, late_food = self._building_table_yields()
@@ -3641,6 +3723,7 @@ class IslandState:
         from .simdb import constant_int
 
         self_food = constant_int("food_per_land", 0) * self.land_count()
+        self_food = season_yield(self, self_food, "food")
         food_gain += self_food
         food_gain += late_food
         food_need = max(0, (self.population // 500) * FOOD_PER_500_POP)

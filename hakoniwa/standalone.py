@@ -162,7 +162,14 @@ def run_selftest(report_path: Path | None = None) -> int:
             note("FAIL missing idle sim SQL")
             return 2
         con = simdb.connect()
-        for table in ("axes", "policies", "spawn_rules", "disasters"):
+        for table in (
+            "axes",
+            "policies",
+            "spawn_rules",
+            "disasters",
+            "monster_stomp_effects",
+            "seasons",
+        ):
             count = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             note(f"{table}={count}")
             if count <= 0:

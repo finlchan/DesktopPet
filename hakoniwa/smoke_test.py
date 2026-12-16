@@ -5457,11 +5457,16 @@ def test_policy_park_survives_monster():
     state.cell(pi, pj).policy_spawn = True
     state.cell(fi, fj).building = "farm"
     monster = Monster(i=pi, j=pj)
+    state.funds = 3000
+    state.food = 3000
     notes = state._stomp_cell(pi, pj, monster)
     assert state.cell(pi, pj).building == "park"
     assert state.cell(pi, pj).terrain == "grass"
     assert state.cell(pi, pj).struck == "怪獸"
     assert any("怪獸！公園受創仍在" in note for note in notes)
+    # 受創仍在 is no longer free: the stomp costs funds and food, from SQL.
+    assert state.funds < 3000 and state.food < 3000
+    assert any("踐踏" in note for note in notes), notes
     notes = state._stomp_cell(fi, fj, Monster(i=fi, j=fj))
     assert state.cell(fi, fj).building is None
     assert any("踩毀" in note for note in notes)
@@ -5472,6 +5477,159 @@ def test_policy_park_survives_monster():
     assert _center_matches_building(widget, pi, pj, "park")
     app.processEvents()
     print("policy park survives a monster OK")
+
+
+def test_monster_stomp_costs_land_on_the_cell():
+    """方格資訊 shows the loss a stomp actually landed, and the park stays."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.dialog import HakoniwaIslandDialog
+    from hakoniwa.model import Monster
+    from hakoniwa.view import HakoniwaMapWidget
+
+    app = QApplication.instance() or QApplication([])
+
+    class _Cfg:
+        def __init__(self, path) -> None:
+            self.config_path = path
+
+        def get(self, *_args, **_kwargs):
+            return ""
+
+        def set(self, *_args, **_kwargs):
+            return None
+
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        dlg = HakoniwaIslandDialog(_Cfg(cfg_path), None)
+        dlg.show()
+        app.processEvents()
+        state = dlg.state
+        spots = [
+            (i, j)
+            for i in range(state.size)
+            for j in range(state.size)
+            if state.can_place_building(i, j, "park")
+        ]
+        assert spots, "no plot for the park"
+        pi, pj = spots[0]
+        state.cell(pi, pj).building = "park"
+        state.cell(pi, pj).policy_spawn = True
+        state.cell(pi, pj).level = 1
+        state.funds = 4000
+        state.food = 4000
+        funds_before = state.funds
+        food_before = state.food
+        notes = state._stomp_cell(pi, pj, Monster(i=pi, j=pj))
+        # The direction's building is still there, and the loss is real.
+        assert state.cell(pi, pj).building == "park"
+        assert any("受創仍在" in note for note in notes), notes
+        assert state.funds < funds_before
+        assert state.food < food_before
+        cost = state.cell(pi, pj).struck_cost
+        assert "資金 -" in cost, cost
+        dlg._on_cell_clicked(pi, pj)
+        label = dlg.sel_label.text()
+        assert "建築仍在" in label, label
+        assert "資金 -" in label, label
+        assert "襲擊" in label
+        # The map still paints the park, not a crater.
+        widget = HakoniwaMapWidget(state)
+        widget.resize(900, 700)
+        widget.repaint()
+        assert _center_matches_building(widget, pi, pj, "park")
+        from hakoniwa.session import drop_session
+
+        drop_session(dlg.session.save_path)
+        dlg.close()
+    app.processEvents()
+    print("monster stomp cost shows on the cell OK")
+
+
+def test_new_disaster_marks_paint():
+    """鹽害 draws a cross and 離島潮 a triangle, each in its own color."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.autonomy import stamp_sql_disaster
+    from hakoniwa.model import IslandState
+    from hakoniwa.simdb import disaster_visual
+    from hakoniwa.view import HakoniwaMapWidget
+
+    app = QApplication.instance() or QApplication([])
+    for disaster_id, label, shape in (
+        ("salting", "鹽害", "cross"),
+        ("exodus", "離島潮", "tri"),
+    ):
+        state = IslandState.new_game()
+        visual = disaster_visual(disaster_id)
+        assert str(visual["label"]) == label
+        assert str(visual["mark_shape"]) == shape
+        assert stamp_sql_disaster(state, disaster_id) == label
+        spot = next(
+            (
+                (i, j, state.cell(i, j))
+                for i in range(state.size)
+                for j in range(state.size)
+                if state.cell(i, j).mark
+            ),
+            None,
+        )
+        assert spot is not None, disaster_id
+        rgb = (
+            int(visual["mark_r"]),
+            int(visual["mark_g"]),
+            int(visual["mark_b"]),
+        )
+        assert spot[2].mark_color == rgb
+        widget = HakoniwaMapWidget(state)
+        widget.resize(900, 700)
+        widget.repaint()
+        # The mark sits at the cell center, so its own color is painted there.
+        assert _center_matches_rgb(widget, spot[0], spot[1], rgb), disaster_id
+    app.processEvents()
+    print("new disaster marks paint OK")
+
+
+def test_season_shows_in_the_profile():
+    """資訊 → 基本資料 names the season, and a week's log records the changes."""
+    import os
+    import random
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from hakoniwa.model import SETTLE_INTERVAL_SEC, IslandState, _utc_from_epoch
+    from hakoniwa.season import season_line
+
+    app = QApplication.instance() or QApplication([])
+    state = IslandState.new_game()
+    line = season_line(state)
+    assert line.startswith("季節："), line
+    assert "小時" in line
+
+    random.seed(0)
+    lived = IslandState.new_game()
+    lived.sim_seed = 11
+    assert lived.set_direction("econ_01", "saf_01") == "ok"
+    lived.last_settled_at = _utc_from_epoch(1_700_000_000)
+    lived.settle_due(1_700_000_000 + 168 * SETTLE_INTERVAL_SEC)
+    changes = [row for row in lived.history if "季節轉為" in row]
+    assert len(changes) >= 3, changes
+    # The season line follows the island's clock, not the wall clock.
+    lived.turn = 85
+    assert "季節：秋" in season_line(lived)
+    app.processEvents()
+    print("season shows in the profile OK")
 
 
 def test_history_keeps_an_early_strike():
@@ -7277,6 +7435,9 @@ def main():
     test_disaster_mark_names_the_cell()
     test_policy_park_survives_later_disasters()
     test_policy_park_survives_monster()
+    test_monster_stomp_costs_land_on_the_cell()
+    test_new_disaster_marks_paint()
+    test_season_shows_in_the_profile()
     test_history_keeps_an_early_strike()
     test_different_disaster_marks_stay()
     test_monster_covers_scar_until_she_leaves()

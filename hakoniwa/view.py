@@ -254,6 +254,18 @@ class HakoniwaMapWidget(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(color, max(3.0, radius * 0.45)))
             painter.drawEllipse(QPointF(cx, cy), radius, radius)
+        elif shape == "cross":
+            half = radius * 1.2
+            width = max(3.0, radius * 0.45)
+            painter.setPen(QPen(color, width))
+            painter.drawLine(QPointF(cx - half, cy - half), QPointF(cx + half, cy + half))
+            painter.drawLine(QPointF(cx - half, cy + half), QPointF(cx + half, cy - half))
+        elif shape == "tri":
+            painter.drawPolygon(QPolygonF([
+                QPointF(cx, cy - radius),
+                QPointF(cx + radius, cy + radius * 0.8),
+                QPointF(cx - radius, cy + radius * 0.8),
+            ]))
         else:
             painter.drawEllipse(QPointF(cx, cy), radius, radius)
 

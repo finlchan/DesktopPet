@@ -150,7 +150,17 @@ def test_selftest_takes_a_real_turn() -> None:
         text = report.read_text(encoding="utf-8")
         assert "RESULT=OK" in text
         assert "policies=100" in text
-        assert "spawn_rules=87" in text
+        # The tables only grow as content is added, so the check is a floor:
+        # a missing or truncated SQL file still fails, new rows do not.
+        for table, floor in (
+            ("spawn_rules", 90),
+            ("disasters", 10),
+            ("monster_stomp_effects", 9),
+            ("seasons", 4),
+        ):
+            assert f"{table}=" in text, f"{table} missing from the self-test report"
+            count = int(text.split(f"{table}=", 1)[1].splitlines()[0])
+            assert count >= floor, (table, count)
     print("self-test takes a real idle turn OK")
 
 
