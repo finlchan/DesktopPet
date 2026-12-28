@@ -1507,7 +1507,7 @@ def _test_disaster_mitigation_reaches_the_week() -> None:
 
     # 三座一起在島上時，濃霧仍要留下損失，不能減到零。
     stacked = IslandState.new_game()
-    for kind in ("breakwater", "seawall", "lighthouse"):
+    for kind in ("breakwater", "seawall", "lighthouse", "defense"):
         spot = next(
             (i, j)
             for i in range(stacked.size)
@@ -1515,14 +1515,14 @@ def _test_disaster_mitigation_reaches_the_week() -> None:
             if stacked.is_land(i, j) and not stacked.cell(i, j).building
         )
         stacked.cell(*spot).building = kind
-    fog_raw = disaster_effects_for("fog", stacked.land_count())
-    fog_cut, fog_notes = mitigate_disaster_effects(stacked, "fog", fog_raw)
-    assert fog_notes, fog_notes
-    assert any(amount < 0 for _stat, amount in fog_cut), fog_cut
-    for (stat, raw_amount), (_same, cut_amount) in zip(fog_raw, fog_cut):
-        if raw_amount < 0:
-            assert cut_amount < 0, (stat, raw_amount, cut_amount)
-            assert cut_amount > raw_amount, (stat, raw_amount, cut_amount)
+    for disaster_id in ("fog", "gale", "salting", "tide"):
+        raw = disaster_effects_for(disaster_id, stacked.land_count())
+        cut, notes = mitigate_disaster_effects(stacked, disaster_id, raw)
+        assert notes, (disaster_id, notes)
+        for (stat, raw_amount), (_same, cut_amount) in zip(raw, cut):
+            if raw_amount < 0:
+                assert cut_amount < 0, (disaster_id, stat, raw_amount, cut_amount)
+                assert cut_amount > raw_amount, (disaster_id, stat, raw_amount, cut_amount)
 
     from hakoniwa.simdb import spawn_rules
 
@@ -1580,6 +1580,7 @@ def _test_disaster_mitigation_reaches_the_week() -> None:
     triggered = 0
     hits = 0
     saved_total = 0
+    faith_hits = {}
     pattern = re.compile(r"因(.+)，損失減少 (\d+)")
     labels = {str(BUILDINGS[kind]["label"]) for kind in buildings}
     for pair in pairs:
@@ -1602,7 +1603,14 @@ def _test_disaster_mitigation_reaches_the_week() -> None:
         if pair_hits:
             triggered += 1
             hits += pair_hits
+        if pair in (("mil_04", "fai_03"), ("fai_01", "mil_02")):
+            faith_hits[pair] = pair_hits
+            assert pair_hits >= 1, (pair, pair_hits)
+            assert state.food > 0, (pair, state.food)
+            assert state.population >= 800, (pair, state.population)
     assert triggered >= 4, triggered
+    assert faith_hits.get(("mil_04", "fai_03"), 0) >= 1, faith_hits
+    assert faith_hits.get(("fai_01", "mil_02"), 0) >= 1, faith_hits
     assert hits > 0 and saved_total > 0, (hits, saved_total)
     print(
         f"disaster mitigation reaches the week OK "

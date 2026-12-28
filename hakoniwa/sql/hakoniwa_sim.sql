@@ -1096,7 +1096,12 @@ INSERT INTO disaster_mitigations (id, building_id, disaster_id, stat, reduce_amo
   (7, 'seawall', 'fog', 'food', 1),
   (8, 'seawall', 'salting', 'food', 4),
   (9, 'seawall', 'salting', 'funds', 2),
-  (10, 'lighthouse', 'fog', 'funds', 2);
+  (10, 'lighthouse', 'fog', 'funds', 2),
+  -- 防衛設施早就在信仰／軍事島上，不另蓋、不搶糧。只擋強風與鹽害，
+  -- 免得跟防波堤、海堤、燈塔疊在一起把濃霧減成零損失。
+  (11, 'defense', 'gale', 'funds', 2),
+  (12, 'defense', 'gale', 'food', 1),
+  (13, 'defense', 'salting', 'food', 2);
 
 INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('blight', 'saf', -1000),
