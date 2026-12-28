@@ -351,6 +351,21 @@ def disaster_effects(disaster_id: str) -> List[Effect]:
     return [(str(row["stat"]), int(row["amount"])) for row in rows]
 
 
+def disaster_mitigations(disaster_id: str) -> List[sqlite3.Row]:
+    """SQL rows that say which standing building reduces this disaster."""
+    if not disaster_id:
+        return []
+    return _rows(
+        """
+        SELECT id, building_id, disaster_id, stat, reduce_amount
+        FROM disaster_mitigations
+        WHERE disaster_id = ?
+        ORDER BY id
+        """,
+        (disaster_id,),
+    )
+
+
 def disaster_mods(disaster_id: str) -> List[Tuple[str, int]]:
     rows = _rows(
         """

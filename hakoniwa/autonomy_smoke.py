@@ -850,6 +850,7 @@ def test_autonomous_turn() -> None:
         _test_seasons_turn_the_island()
         _test_new_content_is_visible()
         _test_content_pass_reaches_the_island()
+        _test_disaster_mitigation_reaches_the_week()
         _test_week_balance_keeps_meters_off_the_edges()
     finally:
         reset_cache()
@@ -1482,6 +1483,99 @@ def _test_content_pass_reaches_the_island() -> None:
     print(
         f"content pass reaches the island OK "
         f"({','.join(sorted(seen))}; fog struck and marked)"
+    )
+
+
+def _test_disaster_mitigation_reaches_the_week() -> None:
+    """防災設施 cut a real disaster loss, and a week of play logs the saving."""
+    import re
+
+    from hakoniwa.autonomy import mitigate_disaster_effects, stamp_sql_disaster
+    from hakoniwa.model import BUILDINGS, IslandState
+    from hakoniwa.simdb import disaster_effects_for, disaster_mitigations
+
+    rows = []
+    buildings = set()
+    for disaster_id in ("fog", "tide", "gale", "salting"):
+        for row in disaster_mitigations(disaster_id):
+            rows.append(row)
+            buildings.add(str(row["building_id"]))
+            assert int(row["reduce_amount"]) > 0, dict(row)
+            assert str(row["stat"]) in ("funds", "food", "people"), dict(row)
+    assert len(buildings) >= 2, sorted(buildings)
+    assert rows, "disaster_mitigations is empty"
+
+    # A standing 海堤 really shrinks 濃霧, and an island without it does not.
+    bare = IslandState.new_game()
+    raw = disaster_effects_for("fog", bare.land_count())
+    same, bare_notes = mitigate_disaster_effects(bare, "fog", raw)
+    assert same == raw and bare_notes == []
+
+    guarded = IslandState.new_game()
+    spot = next(
+        (i, j)
+        for i in range(guarded.size)
+        for j in range(guarded.size)
+        if guarded.is_land(i, j) and not guarded.cell(i, j).building
+    )
+    guarded.cell(*spot).building = "seawall"
+    before_funds = guarded.funds
+    before_food = guarded.food
+    assert stamp_sql_disaster(guarded, "fog") == "濃霧"
+    raw_funds = sum(amount for stat, amount in raw if stat == "funds")
+    raw_food = sum(amount for stat, amount in raw if stat == "food")
+    saved_funds = sum(
+        int(row["reduce_amount"])
+        for row in disaster_mitigations("fog")
+        if str(row["building_id"]) == "seawall" and str(row["stat"]) == "funds"
+    )
+    saved_food = sum(
+        int(row["reduce_amount"])
+        for row in disaster_mitigations("fog")
+        if str(row["building_id"]) == "seawall" and str(row["stat"]) == "food"
+    )
+    assert guarded.funds == before_funds + raw_funds + saved_funds
+    assert guarded.food == before_food + raw_food + saved_food
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    origin = 1_700_000_000
+    triggered = 0
+    hits = 0
+    saved_total = 0
+    pattern = re.compile(r"因(.+)，損失減少 (\d+)")
+    labels = {str(BUILDINGS[kind]["label"]) for kind in buildings}
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+        pair_hits = 0
+        for line in state.history:
+            match = pattern.search(line)
+            if not match:
+                continue
+            assert match.group(1) in labels, line
+            saved = int(match.group(2))
+            assert saved > 0, line
+            pair_hits += 1
+            saved_total += saved
+        if pair_hits:
+            triggered += 1
+            hits += pair_hits
+    assert triggered >= 2, triggered
+    assert hits > 0 and saved_total > 0, (hits, saved_total)
+    print(
+        f"disaster mitigation reaches the week OK "
+        f"({triggered} pairs, {hits} hits, saved {saved_total})"
     )
 
 

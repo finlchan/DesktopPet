@@ -3,7 +3,8 @@
 -- The game loads this script into SQLite (memory) and reads only these
 -- tables for the autonomous step: policies, policy_effects,
 -- policy_exclusions, axis_bonuses, policy_bonuses, buildings,
--- spawn_rules, disasters, disaster_effects, disaster_mods, sim_constants.
+-- spawn_rules, disasters, disaster_effects, disaster_mods,
+-- disaster_mitigations, sim_constants.
 -- A turn applies the one primary policy and the one secondary policy.
 -- It does not apply the other 98 rows.
 -- Secondary amounts use sim_constants.secondary_percent (integer).
@@ -120,6 +121,16 @@ CREATE TABLE disaster_mods (
   disaster_id TEXT NOT NULL REFERENCES disasters(id),
   axis_id TEXT NOT NULL REFERENCES axes(id),
   chance_delta_bp INTEGER NOT NULL
+);
+
+-- 防災設施：島上有這座建築時，對得上的災害少扣資金或糧食。
+-- reduce_amount 是正數，實際少扣的量不會超過這次災害原本要扣的量。
+CREATE TABLE disaster_mitigations (
+  id INTEGER PRIMARY KEY,
+  building_id TEXT NOT NULL REFERENCES buildings(id),
+  disaster_id TEXT NOT NULL REFERENCES disasters(id),
+  stat TEXT NOT NULL,
+  reduce_amount INTEGER NOT NULL
 );
 
 CREATE TABLE sim_constants (
@@ -1061,6 +1072,19 @@ INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES
   ('exodus', 'funds', -6),
   ('fog', 'funds', -7),
   ('fog', 'food', -2);
+
+-- 防波堤先擋潮與風，海堤再擋霧與鹽。數字是少扣多少，不是機率。
+INSERT INTO disaster_mitigations (id, building_id, disaster_id, stat, reduce_amount) VALUES
+  (1, 'breakwater', 'tide', 'funds', 3),
+  (2, 'breakwater', 'gale', 'funds', 2),
+  (3, 'breakwater', 'gale', 'food', 1),
+  (4, 'breakwater', 'fog', 'funds', 2),
+  (5, 'seawall', 'tide', 'funds', 4),
+  (6, 'seawall', 'fog', 'funds', 3),
+  (7, 'seawall', 'fog', 'food', 1),
+  (8, 'seawall', 'salting', 'food', 4),
+  (9, 'seawall', 'salting', 'funds', 2),
+  (10, 'lighthouse', 'fog', 'funds', 3);
 
 INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('blight', 'saf', -1000),
