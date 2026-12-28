@@ -57,6 +57,14 @@ jobs:
             echo ERROR: hakoniwa\assets missing.
             exit /b 1
           )
+          if not exist "hakoniwa\assets\advisors\serena.png" (
+            echo ERROR: hakoniwa\assets\advisors\serena.png missing. The secretary page needs advisor portraits.
+            exit /b 1
+          )
+          if not exist "hakoniwa\assets\icons\notify.png" (
+            echo ERROR: hakoniwa\assets\icons\notify.png missing. The dock icons need to ship with the EXE.
+            exit /b 1
+          )
 
       - name: Build HakoniwaIsland.exe with PyInstaller
         shell: cmd
@@ -109,6 +117,16 @@ jobs:
               # only the sim SQL comes up with those two pages empty.
               "hakoniwa/sql/advisor_content.sql",
               "hakoniwa/assets/ocean-background.png",
+              "hakoniwa/assets/advisors/serena.png",
+              "hakoniwa/assets/advisors/mira.png",
+              "hakoniwa/assets/advisors/shione.png",
+              "hakoniwa/assets/advisors/akari.png",
+              "hakoniwa/assets/advisors/gan.png",
+              "hakoniwa/assets/icons/notify.png",
+              "hakoniwa/assets/icons/build.png",
+              "hakoniwa/assets/icons/info.png",
+              "hakoniwa/assets/icons/guestbook.png",
+              "hakoniwa/assets/icons/settings.png",
           ]
           missing = [p for p in wanted if p not in names]
           if missing:

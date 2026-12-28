@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     Qt,
     Property,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 PathLike = Union[str, Path]
@@ -28,9 +28,10 @@ PathLike = Union[str, Path]
 # Labels / commas: bold white over the map. Digit cells: small dark tiles.
 STATUS_FG = QColor("#ffffff")
 DIGIT_FG = QColor("#ffffff")
-DIGIT_CELL_BG = QColor(12, 18, 16, 230)  # dark cell fill (not a bar frame)
+DIGIT_CELL_BG = QColor(8, 14, 18, 232)  # dark cell fill (not a bar frame)
+DIGIT_CELL_EDGE = QColor(90, 170, 168, 90)
 DIGIT_MS = 520
-DIGIT_RADIUS = 2.0
+DIGIT_RADIUS = 3.0
 
 
 def format_grouped(n: int) -> str:
@@ -117,6 +118,8 @@ class DigitReel(QWidget):
         path = QPainterPath()
         path.addRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), DIGIT_RADIUS, DIGIT_RADIUS)
         p.fillPath(path, DIGIT_CELL_BG)
+        p.setPen(QPen(DIGIT_CELL_EDGE, 1.0))
+        p.drawPath(path)
         p.setClipPath(path)
         p.setFont(self.font())
         p.setPen(DIGIT_FG)

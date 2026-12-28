@@ -6974,7 +6974,14 @@ def test_info_advisor_achievement_pages():
         assert "土不會騙人" in page, page
         assert "就任中" in page, page
         assert dlg.hud._adv_figure is not None
-        # 2D placeholder keeps animating (a frame change is enough proof).
+        # Portrait art replaced the color-block placeholder; animation still runs.
+        assert dlg.hud._adv_figure.has_portrait(), "advisor portrait missing"
+        from hakoniwa.hud_art import advisor_portrait, bundled_advisor_portraits_present
+
+        assert bundled_advisor_portraits_present()
+        for advisor_id in ("serena", "mira", "shione", "akari", "gan"):
+            pix = advisor_portrait(advisor_id)
+            assert pix is not None and not pix.isNull(), advisor_id
         first = dlg.hud._adv_figure._phase
         dlg.hud._adv_figure._tick()
         assert dlg.hud._adv_figure._phase != first

@@ -29,20 +29,23 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
 )
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
 
+from .hud_art import hud_icon
+
 # Theme: dark translucent + cyan/teal border; orange when active (matches HUD).
-_ICON_BG = QColor(18, 36, 40, 210)
-_ICON_BG_HOVER = QColor(28, 52, 56, 230)
+_ICON_BG = QColor(12, 24, 30, 214)
+_ICON_BG_HOVER = QColor(22, 42, 50, 232)
 _ICON_BG_ON = QColor(176, 96, 36, 230)
 _ICON_BORDER = QColor(90, 200, 190, 210)
 _ICON_BORDER_ON = QColor(220, 140, 60, 230)
 _ICON_FG = QColor(230, 248, 245, 240)
 _ICON_FG_ON = QColor(255, 248, 240, 255)
 
-ICON_SIZE = 36
-ICON_GAP = 6
+ICON_SIZE = 40
+ICON_GAP = 7
 ICON_ANIM_MS = 720
 ICON_KEYS = ("notify", "build", "info", "guestbook", "settings")
 ICON_TIPS = {
@@ -165,6 +168,7 @@ class HakoniwaIconButton(QWidget):
         del event
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         r = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         bg = _ICON_BG_ON if self._checked else (
@@ -173,15 +177,51 @@ class HakoniwaIconButton(QWidget):
         border = _ICON_BORDER_ON if self._checked else _ICON_BORDER
         fg = _ICON_FG_ON if self._checked else _ICON_FG
 
-        p.setPen(QPen(border, 1.4))
+        p.setPen(QPen(border, 1.5))
         p.setBrush(bg)
-        p.drawRoundedRect(r, 5.0, 5.0)
+        p.drawRoundedRect(r, 9.0, 9.0)
+        # Inner glass highlight along the top edge.
+        p.setPen(QPen(QColor(180, 230, 226, 50), 1.0))
+        p.drawLine(QPointF(r.left() + 8, r.top() + 2.2), QPointF(r.right() - 8, r.top() + 2.2))
 
         cx, cy = r.center().x(), r.center().y()
-        drawer = _DRAWERS.get(self.kind)
-        if drawer is not None:
-            drawer(p, QPointF(cx, cy), min(r.width(), r.height()) * 0.36, fg, self._anim_t)
+        pix = hud_icon(self.kind)
+        if pix is not None and not pix.isNull():
+            self._paint_art(p, pix, QPointF(cx, cy), min(r.width(), r.height()) * 0.72)
+        else:
+            drawer = _DRAWERS.get(self.kind)
+            if drawer is not None:
+                drawer(p, QPointF(cx, cy), min(r.width(), r.height()) * 0.36, fg, self._anim_t)
         p.end()
+
+    def _paint_art(self, p: QPainter, pix: QPixmap, c: QPointF, size: float) -> None:
+        """Draw the bundled glyph and keep the existing hover micro-animation."""
+        t = self._anim_t
+        p.save()
+        p.translate(c)
+        if self.kind == "notify":
+            amp = 16.0 * (1.0 - t) * math.sin(t * math.pi * 5.0) if t > 0 else 0.0
+            p.rotate(amp)
+        elif self.kind == "settings":
+            if t <= 0.0:
+                angle = 0.0
+            elif t < 0.7:
+                angle = 90.0 * QEasingCurve(QEasingCurve.Type.OutCubic).valueForProgress(t / 0.7)
+            else:
+                u = (t - 0.7) / 0.3
+                angle = 90.0 + math.sin(u * math.pi) * 15.0 * (1.0 - u)
+            p.rotate(angle)
+        elif self.kind == "build":
+            scale = 1.0 + 0.08 * math.sin(min(1.0, t) * math.pi) if t > 0 else 1.0
+            p.scale(scale, scale)
+        elif self.kind == "info":
+            p.translate(0.0, -2.4 * math.sin(min(1.0, t) * math.pi) if t > 0 else 0.0)
+        elif self.kind == "guestbook":
+            scale = 1.0 + 0.06 * math.sin(min(1.0, t) * math.pi) if t > 0 else 1.0
+            p.scale(scale, scale)
+        target = QRectF(-size / 2.0, -size / 2.0, size, size)
+        p.drawPixmap(target.toRect(), pix)
+        p.restore()
 
 
 # ---------------------------------------------------------------------------

@@ -27,6 +27,16 @@ if not exist "hakoniwa\sql\advisor_content.sql" (
     pause
     exit /b 1
 )
+if not exist "hakoniwa\assets\advisors\serena.png" (
+    echo ERROR: hakoniwa\assets\advisors\serena.png missing. The secretary page needs advisor portraits.
+    pause
+    exit /b 1
+)
+if not exist "hakoniwa\assets\icons\notify.png" (
+    echo ERROR: hakoniwa\assets\icons\notify.png missing. The dock icons need to ship with the EXE.
+    pause
+    exit /b 1
+)
 if not exist "hakoniwa\standalone.py" (
     echo ERROR: hakoniwa\standalone.py missing. That is the standalone entry point.
     pause

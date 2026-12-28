@@ -23,6 +23,7 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRectF,
     Qt,
     QTimer,
     QVariantAnimation,
@@ -32,7 +33,9 @@ from PySide6.QtGui import (
     QColor,
     QKeySequence,
     QPainter,
+    QPainterPath,
     QPen,
+    QPixmap,
     QPolygonF,
     QResizeEvent,
     QShortcut,
@@ -42,6 +45,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -155,17 +159,18 @@ from .view import HakoniwaMapWidget
 
 # Overlay frames (action log / guestbook): 70% transparent ≈ 30% opaque.
 # Align with icon-bar teal glass (hud_icons._ICON_*), not olive/amber.
-_OVERLAY_BG = "rgba(14, 32, 36, 77)"
-_OVERLAY_BORDER = "rgba(90, 200, 190, 140)"
+_OVERLAY_BG = "rgba(10, 22, 28, 77)"
+_OVERLAY_BORDER = "rgba(110, 206, 198, 150)"
 
 # Drawer / icon-bar shared HUD chrome (deep teal glass · cyan border · orange).
-_DRAWER_BG = "rgba(18, 36, 40, 230)"
-_DRAWER_BORDER = "rgba(90, 200, 190, 210)"
+_DRAWER_BG = "rgba(12, 24, 30, 232)"
+_DRAWER_BORDER = "rgba(110, 206, 198, 200)"
 _ACCENT_BG = "rgba(176, 96, 36, 230)"
 _ACCENT_BG_HOVER = "rgba(196, 110, 42, 245)"
 _ACCENT_BORDER = "rgba(220, 140, 60, 230)"
-_HUD_TEXT = "#e6f8f5"
-_HUD_TEXT_DIM = "#a8d0c8"
+_HUD_TEXT = "#eef8f6"
+_HUD_TEXT_DIM = "#b4d4ce"
+_GLASS_RADIUS = "10px"
 
 # 資訊 drawer pages. Only the first has rows; the rest stay blank on purpose.
 _PROFILE_PAGES: Tuple[Tuple[str, str], ...] = (
@@ -215,25 +220,25 @@ QLabel#hakoniwaHudStatusPlain {{
     font-weight: bold;
 }}
 QLabel#hakoniwaHudTile {{
-    background-color: rgba(16, 40, 44, 170);
+    background-color: rgba(12, 26, 32, 176);
     color: {_HUD_TEXT};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    padding: 4px 8px;
+    border-radius: 8px;
+    padding: 6px 10px;
 }}
 QPlainTextEdit#hakoniwaHudLog,
 QPlainTextEdit#hakoniwaHudGuestbook {{
     background-color: {_OVERLAY_BG};
     color: {_HUD_TEXT};
     border: 1px solid {_OVERLAY_BORDER};
-    border-radius: 4px;
-    padding: 4px;
+    border-radius: 10px;
+    padding: 6px;
     selection-background-color: rgba(176, 96, 36, 180);
 }}
 QFrame#hakoniwaHudGuestbookFrame {{
     background-color: {_OVERLAY_BG};
     border: 1px solid {_OVERLAY_BORDER};
-    border-radius: 4px;
+    border-radius: 10px;
 }}
 /* Tools／settings／island-profile drawers: same deep-teal glass + cyan as icon bar. */
 QFrame#hakoniwaToolsDrawer,
@@ -241,7 +246,7 @@ QFrame#hakoniwaSettingsDrawer,
 QFrame#hakoniwaIslandProfile {{
     background-color: {_DRAWER_BG};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 4px;
+    border-radius: {_GLASS_RADIUS};
 }}
 QLabel#hakoniwaHudCaption {{
     color: {_HUD_TEXT_DIM};
@@ -250,11 +255,11 @@ QLabel#hakoniwaHudCaption {{
     padding: 0;
 }}
 QPushButton#hakoniwaIslandProfileTab {{
-    background-color: rgba(14, 32, 36, 180);
+    background-color: rgba(12, 26, 32, 190);
     color: {_HUD_TEXT_DIM};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    padding: 4px 2px;
+    border-radius: 8px;
+    padding: 5px 4px;
     font-size: 9pt;
     font-weight: bold;
 }}
@@ -295,9 +300,9 @@ QScrollArea#hakoniwaProfileScroll {{
     border: none;
 }}
 QFrame#hakoniwaSecretaryPanel {{
-    background-color: #1a232a;
-    border: 1px solid #4ae3ff;
-    border-radius: 3px;
+    background-color: rgba(10, 22, 28, 200);
+    border: 1px solid {_DRAWER_BORDER};
+    border-radius: 8px;
 }}
 QLabel#hakoniwaSecretaryTitle {{
     color: #ffffff;
@@ -325,36 +330,36 @@ QLabel#hakoniwaSecretaryGood {{
     font-size: 9pt;
 }}
 QPushButton#hakoniwaSecretaryBtn {{
-    background-color: #1a232a;
+    background-color: rgba(12, 26, 32, 210);
     color: #ffffff;
-    border: 1px solid #4ae3ff;
-    border-radius: 3px;
-    padding: 2px 6px;
+    border: 1px solid {_DRAWER_BORDER};
+    border-radius: 7px;
+    padding: 4px 8px;
     font-size: 9pt;
     text-align: left;
 }}
 QPushButton#hakoniwaSecretaryBtn:checked {{
-    background-color: #d46b18;
+    background-color: {_ACCENT_BG};
     color: #ffffff;
-    border: 1px solid #d46b18;
+    border: 1px solid {_ACCENT_BORDER};
 }}
 QPushButton#hakoniwaSecretaryBtn:disabled {{
-    color: #4ae3ff;
-    border: 1px solid #4ae3ff;
+    color: #8fd4cc;
+    border: 1px solid rgba(110, 206, 198, 120);
 }}
 QScrollArea#hakoniwaSecretaryScroll, QWidget#hakoniwaSecretaryPage {{
-    background: #1a232a;
+    background: transparent;
     border: none;
 }}
 QWidget#hakoniwaProfileAccordion {{
     background: transparent;
 }}
 QLineEdit#hakoniwaHudInput {{
-    background-color: rgba(14, 28, 32, 180);
+    background-color: rgba(10, 22, 28, 190);
     color: {_HUD_TEXT};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    padding: 2px 4px;
+    border-radius: 7px;
+    padding: 3px 6px;
 }}
 /* Building nav — category List Row Fill + Timeline Draw children. */
 QScrollArea#hakoniwaBuildNav {{
@@ -370,8 +375,8 @@ QScrollBar:vertical {{
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
-    background: rgba(90, 200, 190, 120);
-    border-radius: 3px;
+    background: rgba(110, 206, 198, 130);
+    border-radius: 4px;
     min-height: 24px;
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
@@ -398,7 +403,7 @@ QPushButton#hakoniwaBuildPlace {{
     background-color: {_ACCENT_BG};
     color: #fff8f0;
     border: 1px solid {_ACCENT_BORDER};
-    border-radius: 3px;
+    border-radius: 8px;
     min-height: 30px;
     font-weight: bold;
 }}
@@ -412,12 +417,12 @@ QPushButton#hakoniwaBuildPlace:hover:!disabled {{
 }}
 /* Drawer footer actions — teal glass chips, not calcAction gray. */
 QPushButton#hakoniwaDrawerAction {{
-    background-color: rgba(18, 36, 40, 210);
+    background-color: rgba(12, 26, 32, 214);
     color: {_HUD_TEXT};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    min-height: 22px;
-    padding: 2px 8px;
+    border-radius: 8px;
+    min-height: 24px;
+    padding: 3px 10px;
     font-size: 9pt;
 }}
 QPushButton#hakoniwaDrawerAction:hover {{
@@ -635,11 +640,7 @@ class _ProfileAccordion(QWidget):
 
 
 class _AdvisorFigure(QWidget):
-    """顧問的 2D 動態角色佔位：色塊身體＋呼吸起伏＋眨眼。
-
-    用戶日後交正式 2D 動態素材時，把 paintEvent 換成貼圖／序列帧即可；
-    外框尺寸與 ``set_from_palette`` 的介面不用改。
-    """
+    """顧問半身肖像。有打包圖就畫圖，缺圖時才退回色塊。呼吸起伏仍在跑。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -647,7 +648,9 @@ class _AdvisorFigure(QWidget):
         self._accent = QColor(70, 70, 80)
         self._phase = 0
         self._blink = 0
-        self.setFixedSize(78, 96)
+        self._advisor_id = ""
+        self._portrait = QPixmap()
+        self.setFixedSize(112, 148)
         self._timer = QTimer(self)
         self._timer.setInterval(90)
         self._timer.timeout.connect(self._tick)
@@ -658,6 +661,17 @@ class _AdvisorFigure(QWidget):
         self._accent = QColor(*accent)
         self.update()
 
+    def set_advisor(self, advisor_id: str) -> None:
+        from .hud_art import advisor_portrait
+
+        self._advisor_id = str(advisor_id or "")
+        pix = advisor_portrait(self._advisor_id) if self._advisor_id else None
+        self._portrait = pix if pix is not None else QPixmap()
+        self.update()
+
+    def has_portrait(self) -> bool:
+        return not self._portrait.isNull()
+
     def _tick(self) -> None:
         self._phase = (self._phase + 1) % 40
         self._blink = (self._blink + 1) % 37
@@ -667,19 +681,29 @@ class _AdvisorFigure(QWidget):
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         w = self.width()
         h = self.height()
-        painter.setPen(QPen(QColor("#4ae3ff"), 1.4))
-        painter.setBrush(QColor("#121c22"))
-        painter.drawRoundedRect(1, 1, w - 2, h - 2, 4, 4)
-        # 呼吸：身體隨相位上下浮動幾個像素。
+        painter.setPen(QPen(QColor(110, 206, 198, 210), 1.4))
+        painter.setBrush(QColor(10, 20, 26, 230))
+        painter.drawRoundedRect(1, 1, w - 2, h - 2, 10, 10)
         bob = (self._phase % 20) - 10
         bob = abs(bob) / 10.0 * 3.0
+        if not self._portrait.isNull():
+            clip = QPainterPath()
+            clip.addRoundedRect(3, 3, w - 6, h - 6, 8, 8)
+            painter.setClipPath(clip)
+            target_h = h - 8
+            target_w = int(target_h * self._portrait.width() / max(1, self._portrait.height()))
+            x = (w - target_w) // 2
+            y = 4 - int(bob)
+            painter.drawPixmap(x, y, target_w, target_h + 4, self._portrait)
+            painter.end()
+            return
         cx = w / 2.0
         base_y = h - 14 - bob
         body = self._body
         accent = self._accent
-        # 裙／袍：梯形色塊。
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(body)
         painter.drawPolygon(
@@ -692,7 +716,6 @@ class _AdvisorFigure(QWidget):
                 ]
             )
         )
-        # 領口／緞帶：輔色。
         painter.setBrush(accent)
         painter.drawPolygon(
             QPolygonF(
@@ -703,11 +726,9 @@ class _AdvisorFigure(QWidget):
                 ]
             )
         )
-        # 頭：圓形色塊。
         painter.setBrush(body.lighter(112))
         painter.setPen(QPen(accent, 1.2))
         painter.drawEllipse(QPointF(cx, base_y - 50), 13, 13)
-        # 眼睛：每 37 格眨一次。
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#f4fbf8"))
         if self._blink == 0:
@@ -716,7 +737,6 @@ class _AdvisorFigure(QWidget):
         else:
             painter.drawEllipse(QPointF(cx - 4.8, base_y - 51), 2.0, 2.4)
             painter.drawEllipse(QPointF(cx + 4.8, base_y - 51), 2.0, 2.4)
-        # 腳下陰影。
         painter.setBrush(QColor(0, 0, 0, 90))
         painter.drawEllipse(QPointF(cx, h - 8), 16, 4)
         painter.end()
@@ -739,9 +759,9 @@ class _PixelPortrait(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.scale(self.width() / 52.0, self.height() / 60.0)
-        painter.setPen(QPen(QColor("#4ae3ff"), 2))
-        painter.setBrush(QColor("#1a232a"))
-        painter.drawRect(1, 1, 49, 57)
+        painter.setPen(QPen(QColor(110, 206, 198), 2))
+        painter.setBrush(QColor(12, 24, 30))
+        painter.drawRoundedRect(1, 1, 49, 57, 6, 6)
         skin = QColor("#d46b18")
         ice = QColor("#4ae3ff")
         good = QColor("#53e685")
@@ -1054,11 +1074,30 @@ class HakoniwaMapHud(QWidget):
 
         self._apply_panel_visibility()
         self._sync_notify_button()
+        self._apply_glass_shadows()
 
         self.setMinimumSize(480, 480)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
+
+    def _apply_glass_shadows(self) -> None:
+        """Soft drop shadow so drawers, log, and the dock read as one glass set."""
+        for widget in (
+            self.sel_label,
+            self.log_view,
+            self.guestbook_frame,
+            self.tools_drawer,
+            self.settings_drawer,
+            self.island_profile,
+            self.icon_bar,
+            self.alert_marquee,
+        ):
+            shadow = QGraphicsDropShadowEffect(widget)
+            shadow.setBlurRadius(18)
+            shadow.setOffset(0, 3)
+            shadow.setColor(QColor(0, 0, 0, 140))
+            widget.setGraphicsEffect(shadow)
 
     def _apply_panel_visibility(self) -> None:
         """Apply independent log / tile-info / marquee flags to widgets."""
@@ -1389,7 +1428,7 @@ class HakoniwaMapHud(QWidget):
         self._adv_level = self._secretary_label("", "hakoniwaSecretaryValue")
         self._adv_quip = self._secretary_label("", "hakoniwaSecretaryBody")
         self._adv_art = self._secretary_label(
-            "2D 動態角色佔位（正式素材後補）", "hakoniwaSecretaryBody"
+            "顧問肖像", "hakoniwaSecretaryBody"
         )
         head_text.addWidget(self._adv_name)
         head_text.addWidget(self._adv_level)
@@ -1623,6 +1662,7 @@ class HakoniwaMapHud(QWidget):
 
         row = advisor_row(state.advisor_id)
         if row is None:
+            self._adv_figure.set_advisor("")
             self._adv_figure.set_from_palette((120, 120, 130), (58, 58, 68))
             self._adv_name.setText("尚未指派顧問")
             self._adv_level.setText("")
@@ -1630,6 +1670,7 @@ class HakoniwaMapHud(QWidget):
             self._adv_quip.setText("點下方任一位顧問指派；交接費 0 資金。")
         else:
             self._adv_figure.set_from_palette(*palette(str(row["id"])))
+            self._adv_figure.set_advisor(str(row["id"]))
             self._adv_name.setText(f"{str(row['name'])} · {str(row['title'])}")
             self._adv_level.setText(f"{level_text(state)}　{next_level_text(state)}")
             level = level_for_duty(duty_turns(state))
@@ -1843,14 +1884,15 @@ class HakoniwaMapHud(QWidget):
         menu.setObjectName("hakoniwaNotifyMenu")
         menu.setStyleSheet(
             "QMenu#hakoniwaNotifyMenu {"
-            "  background: rgba(18, 36, 40, 235);"
-            "  color: rgb(230, 248, 245);"
-            "  border: 1px solid rgba(90, 200, 190, 210);"
-            "  padding: 4px;"
+            "  background: rgba(12, 24, 30, 238);"
+            "  color: rgb(238, 248, 246);"
+            "  border: 1px solid rgba(110, 206, 198, 200);"
+            "  padding: 6px;"
+            "  border-radius: 8px;"
             "}"
             "QMenu#hakoniwaNotifyMenu::item {"
             "  padding: 6px 28px 6px 28px;"
-            "  border-radius: 3px;"
+            "  border-radius: 6px;"
             "}"
             "QMenu#hakoniwaNotifyMenu::item:selected {"
             "  background: rgba(28, 52, 56, 240);"
