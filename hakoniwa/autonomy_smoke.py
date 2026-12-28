@@ -851,6 +851,7 @@ def test_autonomous_turn() -> None:
         _test_new_content_is_visible()
         _test_content_pass_reaches_the_island()
         _test_disaster_mitigation_reaches_the_week()
+        _test_new_building_achievements_reach_the_week()
         _test_week_balance_keeps_meters_off_the_edges()
     finally:
         reset_cache()
@@ -1615,6 +1616,92 @@ def _test_disaster_mitigation_reaches_the_week() -> None:
     print(
         f"disaster mitigation reaches the week OK "
         f"({triggered} pairs, {hits} hits, saved {saved_total})"
+    )
+
+
+def _test_new_building_achievements_reach_the_week() -> None:
+    """Each new late building has a SQL achievement, a small bonus, and
+    some of them unlock or raise a later building. At least three of those
+    achievements fire across the six 168-hour pairs."""
+    from hakoniwa.achievements import (
+        earned_bonus_bp,
+        sql_achievements,
+        unlock_buildings,
+        weighted_buildings,
+    )
+    from hakoniwa.model import BUILDINGS, SPAWN_ONLY_BUILDINGS
+    from hakoniwa.simdb import achievement_unlocks
+
+    buildings = (
+        "granary",
+        "lighthouse",
+        "archive",
+        "seed_vault",
+        "wharf_office",
+        "study_hall",
+    )
+    by_building = {}
+    for row in sql_achievements():
+        if str(row["metric"]) != "building":
+            continue
+        kind = str(row["arg"] or "")
+        if kind in buildings:
+            by_building.setdefault(kind, []).append(row)
+    assert set(by_building) == set(buildings), sorted(by_building)
+
+    new_ids = set()
+    unlock_or_weight = 0
+    for kind in buildings:
+        rows = by_building[kind]
+        assert rows, kind
+        for row in rows:
+            key = str(row["id"])
+            new_ids.add(key)
+            assert int(row["threshold"]) >= 1, key
+            bonus = (
+                int(row["funds_bp"]) + int(row["food_bp"]) + int(row["score_bp"])
+            )
+            assert bonus > 0, key
+            unlocks = list(achievement_unlocks(key))
+            if unlocks:
+                unlock_or_weight += 1
+            for item in unlocks:
+                target = str(item["building_id"])
+                assert target in BUILDINGS, (key, target)
+                assert target in SPAWN_ONLY_BUILDINGS, (key, target)
+                assert str(item["kind"]) in ("placeable", "spawn_weight", "prereq")
+            for target in unlock_buildings(key) + weighted_buildings(key):
+                assert target in SPAWN_ONLY_BUILDINGS, (key, target)
+    assert unlock_or_weight >= 3, unlock_or_weight
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    origin = 1_700_000_000
+    fired = set()
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+        fired.update(new_ids & set(state.achievements))
+        if pair == ("fai_01", "mil_02"):
+            assert state.food > 0, state.food
+            assert state.population >= 800, state.population
+        if new_ids & set(state.achievements):
+            bonus = earned_bonus_bp(state)
+            assert any(bp > 0 for bp in bonus.values()), (pair, bonus)
+    assert len(fired) >= 3, sorted(fired)
+    print(
+        "new building achievements reach the week OK "
+        f"({len(fired)} fired: {','.join(sorted(fired))})"
     )
 
 
