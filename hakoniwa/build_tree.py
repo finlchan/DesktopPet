@@ -127,6 +127,8 @@ EFFECT_BLURBS: Dict[str, Tuple[str, ...]] = {
     "lighthouse": ("晚期：岸邊稅收與夜航",),
     "archive": ("晚期：島上記錄換成島分數",),
     "seed_vault": ("晚期：荒年留下下一季的種",),
+    "wharf_office": ("晚期：港灣之後的岸邊稅收",),
+    "study_hall": ("晚期：大學之後的課堂分數",),
 }
 
 
@@ -217,6 +219,8 @@ _BASE_CATEGORIES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "lighthouse",
             "archive",
             "seed_vault",
+            "wharf_office",
+            "study_hall",
         ),
     ),
 )

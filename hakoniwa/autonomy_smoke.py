@@ -1373,7 +1373,23 @@ def _test_content_pass_reaches_the_island() -> None:
     visual = disaster_visual("fog")
     assert visual is not None
     assert str(visual["label"]) == "濃霧"
+    assert str(visual["mark"]) == "fog"
     assert disaster_effects("fog"), "fog must move a meter"
+    # 方格資訊 reads this label off the cell mark. The painted shape stays
+    # the existing circle: a new shape would need view.py, which this pass
+    # does not touch.
+    assert str(visual["mark_shape"]) == "circle"
+    fog_color = (
+        int(visual["mark_r"]),
+        int(visual["mark_g"]),
+        int(visual["mark_b"]),
+    )
+    blight = disaster_visual("blight")
+    assert fog_color != (
+        int(blight["mark_r"]),
+        int(blight["mark_g"]),
+        int(blight["mark_b"]),
+    )
     colors = {
         (
             int(disaster_visual(str(row["id"]))["mark_r"]),
@@ -1395,6 +1411,8 @@ def _test_content_pass_reaches_the_island() -> None:
         "lighthouse": ("saf", "trd"),
         "archive": ("cul", "sci"),
         "seed_vault": ("sci", "pop"),
+        "wharf_office": ("trd", "exp"),
+        "study_hall": ("sci", "cul"),
     }
     for kind, axes in wanted.items():
         assert kind in SPAWN_ONLY_BUILDINGS, kind
@@ -1411,8 +1429,14 @@ def _test_content_pass_reaches_the_island() -> None:
     vault_food = building_yield("seed_vault")[1]
     assert granary_food >= 6 and vault_food >= 10, (granary_food, vault_food)
 
-    # Each of the six week-long pairs meets at least one new building, and
-    # 濃霧 shows up in a week of history.
+    # Each of the six week-long pairs meets at least one new building.
+    # 濃霧 must actually strike: the winter sentence also says 濃霧, so the
+    # check looks for the disaster clause and the scar the cell keeps.
+    from hakoniwa.build_tree import codex_tree_categories
+
+    listed = {key for _name, keys in codex_tree_categories() for key in keys}
+    assert set(wanted) <= listed, sorted(set(wanted) - listed)
+
     pairs = (
         ("econ_01", "saf_01"),
         ("mil_04", "fai_03"),
@@ -1422,7 +1446,8 @@ def _test_content_pass_reaches_the_island() -> None:
         ("fai_01", "mil_02"),
     )
     seen = set()
-    fog_seen = False
+    fog_struck = False
+    fog_marked = False
     origin = 1_700_000_000
     for pair in pairs:
         random.seed(0)
@@ -1433,16 +1458,30 @@ def _test_content_pass_reaches_the_island() -> None:
         state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
         seen |= set(state.codex) & set(wanted)
         history = "\n".join(state.history)
-        if "濃霧" in history:
-            fog_seen = True
+        if "；濃霧" in history:
+            fog_struck = True
+        fog_cells = [
+            cell
+            for row in state.cells
+            for cell in row
+            if cell.mark == "fog"
+        ]
+        if fog_cells:
+            fog_marked = True
+            scar = fog_cells[0]
+            assert scar.mark_color == fog_color, scar.mark_color
+            assert scar.mark_shape == "circle", scar.mark_shape
+            # Same lookup 方格資訊 uses: the scar names 濃霧, not the raw id.
+            assert str(disaster_visual(scar.mark)["label"]) == "濃霧"
         for kind in set(state.codex) & set(wanted):
             label = BUILDINGS[kind]["label"]
             assert label in history, (pair, kind, label)
     assert seen == set(wanted), sorted(seen)
-    assert fog_seen, "a week of the six pairs never logged 濃霧"
+    assert fog_struck, "a week of the six pairs never struck 濃霧"
+    assert fog_marked, "a week of the six pairs left no 濃霧 scar"
     print(
         f"content pass reaches the island OK "
-        f"({','.join(sorted(seen))}; fog logged)"
+        f"({','.join(sorted(seen))}; fog struck and marked)"
     )
 
 

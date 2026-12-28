@@ -194,6 +194,8 @@ SPAWN_ONLY_BUILDINGS = frozenset(
         "lighthouse",
         "archive",
         "seed_vault",
+        "wharf_office",
+        "study_hall",
     }
 )
 # Catalog（變體）: 養殖場只能建在淺灘.
@@ -659,6 +661,16 @@ BUILDINGS = {
     "seed_vault": {
         "label": "種子庫",
         "color": (88, 124, 72),
+        "cost": 0,
+    },
+    "wharf_office": {
+        "label": "埠頭事務所",
+        "color": (64, 108, 148),
+        "cost": 0,
+    },
+    "study_hall": {
+        "label": "講堂",
+        "color": (148, 112, 72),
         "cost": 0,
     },
 }
