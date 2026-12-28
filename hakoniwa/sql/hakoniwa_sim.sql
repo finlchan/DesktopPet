@@ -1033,6 +1033,18 @@ INSERT INTO spawn_rules (
   (104, 'study_hall', 'sci', 12, 4800, 30, 650, 'university', 1, 2600, 20),
   (105, 'study_hall', 'cul', 10, 4200, 34, 700, 'university', 1, 2600, 20);
 
+-- 防波堤本來只走防災／擴張。文化、福利、科技、人口也留一條生成，
+-- 一週裡才有機會看到減免；門檻與機率仍由這張表決定，不是保證出現。
+-- 信仰／軍事兩組糧食本來就緊，這輪不加，免得冬天更早見底。
+INSERT INTO spawn_rules (
+  id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
+  requires_building, max_count
+) VALUES
+  (106, 'breakwater', 'cul', 10, 4200, 10, 120, '', 1),
+  (107, 'breakwater', 'wel', 10, 4200, 10, 120, '', 1),
+  (108, 'breakwater', 'sci', 10, 4200, 10, 120, '', 1),
+  (109, 'breakwater', 'pop', 10, 4200, 10, 120, '', 1);
+
 INSERT INTO disasters (id, label, chance_bp, severity_bp_per_land, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
   ('blight', '蟲害', 1800, 350, 'blight', 120, 90, 30, 'circle'),
   ('gale', '強風', 1600, 300, 'gale', 230, 230, 240, 'bar'),
@@ -1080,11 +1092,11 @@ INSERT INTO disaster_mitigations (id, building_id, disaster_id, stat, reduce_amo
   (3, 'breakwater', 'gale', 'food', 1),
   (4, 'breakwater', 'fog', 'funds', 2),
   (5, 'seawall', 'tide', 'funds', 4),
-  (6, 'seawall', 'fog', 'funds', 3),
+  (6, 'seawall', 'fog', 'funds', 2),
   (7, 'seawall', 'fog', 'food', 1),
   (8, 'seawall', 'salting', 'food', 4),
   (9, 'seawall', 'salting', 'funds', 2),
-  (10, 'lighthouse', 'fog', 'funds', 3);
+  (10, 'lighthouse', 'fog', 'funds', 2);
 
 INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('blight', 'saf', -1000),

@@ -1505,6 +1505,37 @@ def _test_disaster_mitigation_reaches_the_week() -> None:
     assert len(buildings) >= 2, sorted(buildings)
     assert rows, "disaster_mitigations is empty"
 
+    # 三座一起在島上時，濃霧仍要留下損失，不能減到零。
+    stacked = IslandState.new_game()
+    for kind in ("breakwater", "seawall", "lighthouse"):
+        spot = next(
+            (i, j)
+            for i in range(stacked.size)
+            for j in range(stacked.size)
+            if stacked.is_land(i, j) and not stacked.cell(i, j).building
+        )
+        stacked.cell(*spot).building = kind
+    fog_raw = disaster_effects_for("fog", stacked.land_count())
+    fog_cut, fog_notes = mitigate_disaster_effects(stacked, "fog", fog_raw)
+    assert fog_notes, fog_notes
+    assert any(amount < 0 for _stat, amount in fog_cut), fog_cut
+    for (stat, raw_amount), (_same, cut_amount) in zip(fog_raw, fog_cut):
+        if raw_amount < 0:
+            assert cut_amount < 0, (stat, raw_amount, cut_amount)
+            assert cut_amount > raw_amount, (stat, raw_amount, cut_amount)
+
+    from hakoniwa.simdb import spawn_rules
+
+    extra_axes = {"cul", "wel", "sci", "pop"}
+    extra = [
+        row
+        for row in spawn_rules()
+        if str(row["building_id"]) == "breakwater" and str(row["axis_id"]) in extra_axes
+    ]
+    assert {str(row["axis_id"]) for row in extra} == extra_axes, extra
+    assert all(int(row["chance_bp"]) < 10000 for row in extra), extra
+    assert all(int(row["min_turn"]) > 1 for row in extra), extra
+
     # A standing 海堤 really shrinks 濃霧, and an island without it does not.
     bare = IslandState.new_game()
     raw = disaster_effects_for("fog", bare.land_count())
@@ -1571,7 +1602,7 @@ def _test_disaster_mitigation_reaches_the_week() -> None:
         if pair_hits:
             triggered += 1
             hits += pair_hits
-    assert triggered >= 2, triggered
+    assert triggered >= 4, triggered
     assert hits > 0 and saved_total > 0, (hits, saved_total)
     print(
         f"disaster mitigation reaches the week OK "
