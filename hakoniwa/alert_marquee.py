@@ -20,12 +20,12 @@ SAMPLE_ALERTS: tuple[str, ...] = (
     "【公佈】觀光季開始 — 空港／酒店／遊樂園人流上升",
 )
 
-_BG = QColor(16, 36, 40, 200)
-_BORDER = QColor(90, 200, 190, 200)
-_FG = QColor(230, 248, 200, 245)
+_BG = QColor(12, 24, 30, 206)
+_BORDER = QColor(110, 206, 198, 200)
+_FG = QColor(236, 248, 220, 245)
 _ACCENT = QColor(220, 160, 70, 230)
 
-MARQUEE_H = 22
+MARQUEE_H = 24
 _SCROLL_PX = 1
 _TICK_MS = 30
 _GAP = "　　◆　　"
@@ -117,7 +117,7 @@ class AlertMarquee(QWidget):
         r = self.rect().adjusted(0, 0, -1, -1)
         p.setPen(QPen(_BORDER, 1.2))
         p.setBrush(_BG)
-        p.drawRoundedRect(r, 3.0, 3.0)
+        p.drawRoundedRect(r, 8.0, 8.0)
 
         text = self._joined()
         if not text:

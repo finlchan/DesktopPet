@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     Qt,
     Property,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 PathLike = Union[str, Path]
@@ -28,9 +28,10 @@ PathLike = Union[str, Path]
 # Labels / commas: bold white over the map. Digit cells: small dark tiles.
 STATUS_FG = QColor("#ffffff")
 DIGIT_FG = QColor("#ffffff")
-DIGIT_CELL_BG = QColor(12, 18, 16, 230)  # dark cell fill (not a bar frame)
+DIGIT_CELL_BG = QColor(6, 10, 14, 245)  # dark cell fill (not a bar frame)
+DIGIT_CELL_EDGE = QColor(168, 214, 208, 200)
 DIGIT_MS = 520
-DIGIT_RADIUS = 2.0
+DIGIT_RADIUS = 2.5
 
 
 def format_grouped(n: int) -> str:
@@ -54,7 +55,7 @@ class DigitReel(QWidget):
         self.setFont(font)
         fm = QFontMetrics(self.font())
         # Compact cell like counter tiles — tight around the glyph.
-        self._cell_w = max(fm.horizontalAdvance("0") + 6, 14)
+        self._cell_w = max(fm.horizontalAdvance("0") + 8, 16)
         self._cell_h = max(fm.height() + 4, 18)
         self.setFixedSize(self._cell_w, self._cell_h)
 
@@ -117,6 +118,8 @@ class DigitReel(QWidget):
         path = QPainterPath()
         path.addRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), DIGIT_RADIUS, DIGIT_RADIUS)
         p.fillPath(path, DIGIT_CELL_BG)
+        p.setPen(QPen(DIGIT_CELL_EDGE, 1.0))
+        p.drawPath(path)
         p.setClipPath(path)
         p.setFont(self.font())
         p.setPen(DIGIT_FG)
@@ -148,7 +151,7 @@ class OdometerNumber(QWidget):
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         # Tight gap between digit cells; commas get their own spacing.
-        self._layout.setSpacing(2)
+        self._layout.setSpacing(1)
         self._reels: list[DigitReel] = []
         self._seps: list[QLabel] = []
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)

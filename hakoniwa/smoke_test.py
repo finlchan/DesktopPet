@@ -3193,11 +3193,25 @@ def test_dialog_import_offscreen():
     # Digit cells + padding stay roughly one text line tall.
     assert status_h <= line_h + 24, (status_h, line_h, dlg.stats.text())
 
+    dlg.hud.icon_bar.button("info").setChecked(True)
+    dlg.hud.show_island_profile_page("achievements")
+    dlg.hud.refresh_island_profile(dlg.state)
+    app.processEvents()
+    assert not dlg.hud._achievement_scroll.isHidden()
+    # Long achievement copy must scroll; later unlocks stay reachable.
+    assert dlg.hud._achievement_scroll.verticalScrollBar().maximum() > 0
+    dlg.hud.show_island_profile_page("basic")
+    dlg.hud.icon_bar.button("info").setChecked(False)
+
     # 建築 icon opens build toolbar; 設定 opens server settings separately.
     # Use isHidden() — isVisible() is false while the dialog itself is not shown.
     dlg.hud.tools_btn.setChecked(True)
     assert not dlg.hud.tools_drawer.isHidden()
     assert dlg.hud.settings_drawer.isHidden()
+    # Codex drawer must not cover the status strip (資金／糧食 stay readable).
+    assert dlg.hud.tools_drawer.geometry().top() >= (
+        dlg.stats.geometry().bottom()
+    ), (dlg.hud.tools_drawer.geometry(), dlg.stats.geometry())
     # No session-action footer under 放置 (下回合／觀光／存檔／新島／視圖).
     from PySide6.QtWidgets import QPushButton
 
@@ -3299,6 +3313,19 @@ def test_dialog_import_offscreen():
     assert "生産" in dlg._category_rows
     assert isinstance(dlg._category_rows["生産"], HakoniwaListRowFillItem)
     assert LIST_ROW_ANIM_MS == 500
+    # Category rows keep a visible right arrow at rest (not hover-only).
+    dlg.hud.tools_btn.setChecked(True)
+    app.processEvents()
+    row = dlg._category_rows["住居"]
+    idle = row.grab().toImage()
+    arrow_hits = 0
+    for x in range(max(0, idle.width() - 36), idle.width()):
+        for y in range(idle.height()):
+            c = idle.pixelColor(x, y)
+            if c.red() + c.green() + c.blue() > 360:
+                arrow_hits += 1
+    assert arrow_hits >= 8, (arrow_hits, idle.width(), idle.height())
+    dlg.hud.tools_btn.setChecked(False)
     assert dlg._category_names[0] == "住居"
     assert dlg._category_rows["住居"].index == 1
     assert "onsen_village" in dlg._tree_items
@@ -6189,6 +6216,13 @@ def test_monster_kinds_look_different_on_the_map():
             text = dlg.sel_label.text()
             assert f"怪獸：{label}" in text, (kind, text)
             assert blurb in text, (kind, text)
+            from hakoniwa.hud_art import monster_portrait
+
+            pix = monster_portrait(kind)
+            assert pix is not None and not pix.isNull(), kind
+            assert not dlg.hud.sel_portrait.isHidden(), kind
+            shown = dlg.hud.sel_portrait.pixmap()
+            assert shown is not None and not shown.isNull(), kind
         dlg.state.monsters = []
         from hakoniwa.session import drop_session
 
@@ -6974,7 +7008,14 @@ def test_info_advisor_achievement_pages():
         assert "土不會騙人" in page, page
         assert "就任中" in page, page
         assert dlg.hud._adv_figure is not None
-        # 2D placeholder keeps animating (a frame change is enough proof).
+        # Portrait art replaced the color-block placeholder; animation still runs.
+        assert dlg.hud._adv_figure.has_portrait(), "advisor portrait missing"
+        from hakoniwa.hud_art import advisor_portrait, bundled_advisor_portraits_present
+
+        assert bundled_advisor_portraits_present()
+        for advisor_id in ("serena", "mira", "shione", "akari", "gan"):
+            pix = advisor_portrait(advisor_id)
+            assert pix is not None and not pix.isNull(), advisor_id
         first = dlg.hud._adv_figure._phase
         dlg.hud._adv_figure._tick()
         assert dlg.hud._adv_figure._phase != first

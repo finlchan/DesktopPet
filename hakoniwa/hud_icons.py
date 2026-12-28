@@ -33,16 +33,16 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
 
 # Theme: dark translucent + cyan/teal border; orange when active (matches HUD).
-_ICON_BG = QColor(18, 36, 40, 210)
-_ICON_BG_HOVER = QColor(28, 52, 56, 230)
+_ICON_BG = QColor(12, 24, 30, 214)
+_ICON_BG_HOVER = QColor(22, 42, 50, 232)
 _ICON_BG_ON = QColor(176, 96, 36, 230)
 _ICON_BORDER = QColor(90, 200, 190, 210)
 _ICON_BORDER_ON = QColor(220, 140, 60, 230)
 _ICON_FG = QColor(230, 248, 245, 240)
 _ICON_FG_ON = QColor(255, 248, 240, 255)
 
-ICON_SIZE = 36
-ICON_GAP = 6
+ICON_SIZE = 40
+ICON_GAP = 7
 ICON_ANIM_MS = 720
 ICON_KEYS = ("notify", "build", "info", "guestbook", "settings")
 ICON_TIPS = {
@@ -173,11 +173,16 @@ class HakoniwaIconButton(QWidget):
         border = _ICON_BORDER_ON if self._checked else _ICON_BORDER
         fg = _ICON_FG_ON if self._checked else _ICON_FG
 
-        p.setPen(QPen(border, 1.4))
+        p.setPen(QPen(border, 1.5))
         p.setBrush(bg)
-        p.drawRoundedRect(r, 5.0, 5.0)
+        p.drawRoundedRect(r, 9.0, 9.0)
+        # Inner glass highlight along the top edge.
+        p.setPen(QPen(QColor(180, 230, 226, 50), 1.0))
+        p.drawLine(QPointF(r.left() + 8, r.top() + 2.2), QPointF(r.right() - 8, r.top() + 2.2))
 
         cx, cy = r.center().x(), r.center().y()
+        # Vector glyphs stay distinct at dock size: bell / building / paper /
+        # speech / gear. Generated badge art collapsed into one look.
         drawer = _DRAWERS.get(self.kind)
         if drawer is not None:
             drawer(p, QPointF(cx, cy), min(r.width(), r.height()) * 0.36, fg, self._anim_t)

@@ -23,6 +23,7 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRectF,
     Qt,
     QTimer,
     QVariantAnimation,
@@ -32,7 +33,9 @@ from PySide6.QtGui import (
     QColor,
     QKeySequence,
     QPainter,
+    QPainterPath,
     QPen,
+    QPixmap,
     QPolygonF,
     QResizeEvent,
     QShortcut,
@@ -42,6 +45,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -155,17 +159,18 @@ from .view import HakoniwaMapWidget
 
 # Overlay frames (action log / guestbook): 70% transparent ≈ 30% opaque.
 # Align with icon-bar teal glass (hud_icons._ICON_*), not olive/amber.
-_OVERLAY_BG = "rgba(14, 32, 36, 77)"
-_OVERLAY_BORDER = "rgba(90, 200, 190, 140)"
+_OVERLAY_BG = "rgba(10, 22, 28, 77)"
+_OVERLAY_BORDER = "rgba(110, 206, 198, 150)"
 
 # Drawer / icon-bar shared HUD chrome (deep teal glass · cyan border · orange).
-_DRAWER_BG = "rgba(18, 36, 40, 230)"
-_DRAWER_BORDER = "rgba(90, 200, 190, 210)"
+_DRAWER_BG = "rgba(12, 24, 30, 232)"
+_DRAWER_BORDER = "rgba(110, 206, 198, 200)"
 _ACCENT_BG = "rgba(176, 96, 36, 230)"
 _ACCENT_BG_HOVER = "rgba(196, 110, 42, 245)"
 _ACCENT_BORDER = "rgba(220, 140, 60, 230)"
-_HUD_TEXT = "#e6f8f5"
-_HUD_TEXT_DIM = "#a8d0c8"
+_HUD_TEXT = "#eef8f6"
+_HUD_TEXT_DIM = "#b4d4ce"
+_GLASS_RADIUS = "10px"
 
 # 資訊 drawer pages. Only the first has rows; the rest stay blank on purpose.
 _PROFILE_PAGES: Tuple[Tuple[str, str], ...] = (
@@ -215,25 +220,31 @@ QLabel#hakoniwaHudStatusPlain {{
     font-weight: bold;
 }}
 QLabel#hakoniwaHudTile {{
-    background-color: rgba(16, 40, 44, 170);
+    background-color: rgba(12, 26, 32, 176);
     color: {_HUD_TEXT};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    padding: 4px 8px;
+    border-radius: 8px;
+    padding: 6px 10px;
+}}
+QLabel#hakoniwaHudMonsterPortrait {{
+    background-color: rgba(12, 26, 32, 200);
+    border: 1px solid {_DRAWER_BORDER};
+    border-radius: 8px;
+    padding: 4px;
 }}
 QPlainTextEdit#hakoniwaHudLog,
 QPlainTextEdit#hakoniwaHudGuestbook {{
     background-color: {_OVERLAY_BG};
     color: {_HUD_TEXT};
     border: 1px solid {_OVERLAY_BORDER};
-    border-radius: 4px;
-    padding: 4px;
+    border-radius: 10px;
+    padding: 6px;
     selection-background-color: rgba(176, 96, 36, 180);
 }}
 QFrame#hakoniwaHudGuestbookFrame {{
     background-color: {_OVERLAY_BG};
     border: 1px solid {_OVERLAY_BORDER};
-    border-radius: 4px;
+    border-radius: 10px;
 }}
 /* Tools／settings／island-profile drawers: same deep-teal glass + cyan as icon bar. */
 QFrame#hakoniwaToolsDrawer,
@@ -241,7 +252,7 @@ QFrame#hakoniwaSettingsDrawer,
 QFrame#hakoniwaIslandProfile {{
     background-color: {_DRAWER_BG};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 4px;
+    border-radius: {_GLASS_RADIUS};
 }}
 QLabel#hakoniwaHudCaption {{
     color: {_HUD_TEXT_DIM};
@@ -250,11 +261,11 @@ QLabel#hakoniwaHudCaption {{
     padding: 0;
 }}
 QPushButton#hakoniwaIslandProfileTab {{
-    background-color: rgba(14, 32, 36, 180);
+    background-color: rgba(12, 26, 32, 190);
     color: {_HUD_TEXT_DIM};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    padding: 4px 2px;
+    border-radius: 8px;
+    padding: 5px 4px;
     font-size: 9pt;
     font-weight: bold;
 }}
@@ -282,6 +293,11 @@ QLabel#hakoniwaProfileSectionTitle {{
     border: none;
     font-size: 9pt;
 }}
+QLabel#hakoniwaIslandProfileBody {{
+    font-size: 11pt;
+    line-height: 150%;
+    padding: 4px 2px;
+}}
 QLabel#hakoniwaProfileSectionTitle {{
     color: {_HUD_TEXT};
     font-weight: bold;
@@ -295,9 +311,9 @@ QScrollArea#hakoniwaProfileScroll {{
     border: none;
 }}
 QFrame#hakoniwaSecretaryPanel {{
-    background-color: #1a232a;
-    border: 1px solid #4ae3ff;
-    border-radius: 3px;
+    background-color: rgba(10, 22, 28, 200);
+    border: 1px solid {_DRAWER_BORDER};
+    border-radius: 8px;
 }}
 QLabel#hakoniwaSecretaryTitle {{
     color: #ffffff;
@@ -325,36 +341,36 @@ QLabel#hakoniwaSecretaryGood {{
     font-size: 9pt;
 }}
 QPushButton#hakoniwaSecretaryBtn {{
-    background-color: #1a232a;
+    background-color: rgba(12, 26, 32, 210);
     color: #ffffff;
-    border: 1px solid #4ae3ff;
-    border-radius: 3px;
-    padding: 2px 6px;
+    border: 1px solid {_DRAWER_BORDER};
+    border-radius: 7px;
+    padding: 4px 8px;
     font-size: 9pt;
     text-align: left;
 }}
 QPushButton#hakoniwaSecretaryBtn:checked {{
-    background-color: #d46b18;
+    background-color: {_ACCENT_BG};
     color: #ffffff;
-    border: 1px solid #d46b18;
+    border: 1px solid {_ACCENT_BORDER};
 }}
 QPushButton#hakoniwaSecretaryBtn:disabled {{
-    color: #4ae3ff;
-    border: 1px solid #4ae3ff;
+    color: #8fd4cc;
+    border: 1px solid rgba(110, 206, 198, 120);
 }}
 QScrollArea#hakoniwaSecretaryScroll, QWidget#hakoniwaSecretaryPage {{
-    background: #1a232a;
+    background: transparent;
     border: none;
 }}
 QWidget#hakoniwaProfileAccordion {{
     background: transparent;
 }}
 QLineEdit#hakoniwaHudInput {{
-    background-color: rgba(14, 28, 32, 180);
+    background-color: rgba(10, 22, 28, 190);
     color: {_HUD_TEXT};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    padding: 2px 4px;
+    border-radius: 7px;
+    padding: 3px 6px;
 }}
 /* Building nav — category List Row Fill + Timeline Draw children. */
 QScrollArea#hakoniwaBuildNav {{
@@ -365,14 +381,14 @@ QWidget#hakoniwaBuildNavBody {{
     background: transparent;
 }}
 QScrollBar:vertical {{
-    background: transparent;
-    width: 8px;
+    background: rgba(8, 18, 22, 160);
+    width: 10px;
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
-    background: rgba(90, 200, 190, 120);
-    border-radius: 3px;
-    min-height: 24px;
+    background: rgba(140, 220, 212, 200);
+    border-radius: 4px;
+    min-height: 28px;
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0;
@@ -398,7 +414,7 @@ QPushButton#hakoniwaBuildPlace {{
     background-color: {_ACCENT_BG};
     color: #fff8f0;
     border: 1px solid {_ACCENT_BORDER};
-    border-radius: 3px;
+    border-radius: 8px;
     min-height: 30px;
     font-weight: bold;
 }}
@@ -412,12 +428,12 @@ QPushButton#hakoniwaBuildPlace:hover:!disabled {{
 }}
 /* Drawer footer actions — teal glass chips, not calcAction gray. */
 QPushButton#hakoniwaDrawerAction {{
-    background-color: rgba(18, 36, 40, 210);
+    background-color: rgba(12, 26, 32, 214);
     color: {_HUD_TEXT};
     border: 1px solid {_DRAWER_BORDER};
-    border-radius: 3px;
-    min-height: 22px;
-    padding: 2px 8px;
+    border-radius: 8px;
+    min-height: 24px;
+    padding: 3px 10px;
     font-size: 9pt;
 }}
 QPushButton#hakoniwaDrawerAction:hover {{
@@ -635,11 +651,7 @@ class _ProfileAccordion(QWidget):
 
 
 class _AdvisorFigure(QWidget):
-    """顧問的 2D 動態角色佔位：色塊身體＋呼吸起伏＋眨眼。
-
-    用戶日後交正式 2D 動態素材時，把 paintEvent 換成貼圖／序列帧即可；
-    外框尺寸與 ``set_from_palette`` 的介面不用改。
-    """
+    """顧問半身肖像。有打包圖就畫圖，缺圖時才退回色塊。呼吸起伏仍在跑。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -647,7 +659,9 @@ class _AdvisorFigure(QWidget):
         self._accent = QColor(70, 70, 80)
         self._phase = 0
         self._blink = 0
-        self.setFixedSize(78, 96)
+        self._advisor_id = ""
+        self._portrait = QPixmap()
+        self.setFixedSize(112, 148)
         self._timer = QTimer(self)
         self._timer.setInterval(90)
         self._timer.timeout.connect(self._tick)
@@ -658,6 +672,17 @@ class _AdvisorFigure(QWidget):
         self._accent = QColor(*accent)
         self.update()
 
+    def set_advisor(self, advisor_id: str) -> None:
+        from .hud_art import advisor_portrait
+
+        self._advisor_id = str(advisor_id or "")
+        pix = advisor_portrait(self._advisor_id) if self._advisor_id else None
+        self._portrait = pix if pix is not None else QPixmap()
+        self.update()
+
+    def has_portrait(self) -> bool:
+        return not self._portrait.isNull()
+
     def _tick(self) -> None:
         self._phase = (self._phase + 1) % 40
         self._blink = (self._blink + 1) % 37
@@ -667,19 +692,29 @@ class _AdvisorFigure(QWidget):
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         w = self.width()
         h = self.height()
-        painter.setPen(QPen(QColor("#4ae3ff"), 1.4))
-        painter.setBrush(QColor("#121c22"))
-        painter.drawRoundedRect(1, 1, w - 2, h - 2, 4, 4)
-        # 呼吸：身體隨相位上下浮動幾個像素。
+        painter.setPen(QPen(QColor(110, 206, 198, 210), 1.4))
+        painter.setBrush(QColor(10, 20, 26, 230))
+        painter.drawRoundedRect(1, 1, w - 2, h - 2, 10, 10)
         bob = (self._phase % 20) - 10
         bob = abs(bob) / 10.0 * 3.0
+        if not self._portrait.isNull():
+            clip = QPainterPath()
+            clip.addRoundedRect(3, 3, w - 6, h - 6, 8, 8)
+            painter.setClipPath(clip)
+            target_h = h - 8
+            target_w = int(target_h * self._portrait.width() / max(1, self._portrait.height()))
+            x = (w - target_w) // 2
+            y = 4 - int(bob)
+            painter.drawPixmap(x, y, target_w, target_h + 4, self._portrait)
+            painter.end()
+            return
         cx = w / 2.0
         base_y = h - 14 - bob
         body = self._body
         accent = self._accent
-        # 裙／袍：梯形色塊。
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(body)
         painter.drawPolygon(
@@ -692,7 +727,6 @@ class _AdvisorFigure(QWidget):
                 ]
             )
         )
-        # 領口／緞帶：輔色。
         painter.setBrush(accent)
         painter.drawPolygon(
             QPolygonF(
@@ -703,11 +737,9 @@ class _AdvisorFigure(QWidget):
                 ]
             )
         )
-        # 頭：圓形色塊。
         painter.setBrush(body.lighter(112))
         painter.setPen(QPen(accent, 1.2))
         painter.drawEllipse(QPointF(cx, base_y - 50), 13, 13)
-        # 眼睛：每 37 格眨一次。
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#f4fbf8"))
         if self._blink == 0:
@@ -716,7 +748,6 @@ class _AdvisorFigure(QWidget):
         else:
             painter.drawEllipse(QPointF(cx - 4.8, base_y - 51), 2.0, 2.4)
             painter.drawEllipse(QPointF(cx + 4.8, base_y - 51), 2.0, 2.4)
-        # 腳下陰影。
         painter.setBrush(QColor(0, 0, 0, 90))
         painter.drawEllipse(QPointF(cx, h - 8), 16, 4)
         painter.end()
@@ -739,9 +770,9 @@ class _PixelPortrait(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.scale(self.width() / 52.0, self.height() / 60.0)
-        painter.setPen(QPen(QColor("#4ae3ff"), 2))
-        painter.setBrush(QColor("#1a232a"))
-        painter.drawRect(1, 1, 49, 57)
+        painter.setPen(QPen(QColor(110, 206, 198), 2))
+        painter.setBrush(QColor(12, 24, 30))
+        painter.drawRoundedRect(1, 1, 49, 57, 6, 6)
         skin = QColor("#d46b18")
         ice = QColor("#4ae3ff")
         good = QColor("#53e685")
@@ -811,6 +842,13 @@ class HakoniwaMapHud(QWidget):
         self.sel_label = QLabel("未選取格子", self)
         self.sel_label.setObjectName("hakoniwaHudTile")
         self.sel_label.setWordWrap(True)
+        self.sel_portrait = QLabel(self)
+        self.sel_portrait.setObjectName("hakoniwaHudMonsterPortrait")
+        self.sel_portrait.setAlignment(
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.sel_portrait.setFixedSize(84, 112)
+        self.sel_portrait.hide()
 
         self.log_view = QPlainTextEdit(self)
         self.log_view.setObjectName("hakoniwaHudLog")
@@ -953,11 +991,35 @@ class HakoniwaMapHud(QWidget):
         self.island_profile_body = QLabel("")
         self.island_profile_body.setObjectName("hakoniwaIslandProfileBody")
         self.island_profile_body.setWordWrap(True)
+        body_font = self.island_profile_body.font()
+        body_font.setPointSize(11)
+        self.island_profile_body.setFont(body_font)
         self.island_profile_body.setAlignment(
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
-        self.island_profile_body.setVisible(False)
-        profile_lay.addWidget(self.island_profile_body, stretch=1)
+        self.island_profile_body.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        )
+        self._achievement_host = QWidget()
+        self._achievement_host.setObjectName("hakoniwaProfileAccordion")
+        achievement_col = QVBoxLayout(self._achievement_host)
+        achievement_col.setContentsMargins(0, 0, 4, 8)
+        achievement_col.setSpacing(0)
+        achievement_col.addWidget(self.island_profile_body)
+        achievement_col.addStretch(1)
+        self._achievement_scroll = QScrollArea(self.island_profile)
+        self._achievement_scroll.setObjectName("hakoniwaProfileScroll")
+        self._achievement_scroll.setWidgetResizable(True)
+        self._achievement_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._achievement_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._achievement_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._achievement_scroll.setWidget(self._achievement_host)
+        self._achievement_scroll.setVisible(False)
+        profile_lay.addWidget(self._achievement_scroll, stretch=1)
         self._policy_panel = QScrollArea(self.island_profile)
         self._policy_panel.setObjectName("hakoniwaProfileScroll")
         self._policy_panel.setWidgetResizable(True)
@@ -1054,17 +1116,47 @@ class HakoniwaMapHud(QWidget):
 
         self._apply_panel_visibility()
         self._sync_notify_button()
+        self._apply_glass_shadows()
 
         self.setMinimumSize(480, 480)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
 
+    def _apply_glass_shadows(self) -> None:
+        """Soft drop shadow so drawers, log, and the dock read as one glass set."""
+        for widget in (
+            self.sel_label,
+            self.sel_portrait,
+            self.log_view,
+            self.guestbook_frame,
+            self.tools_drawer,
+            self.settings_drawer,
+            self.island_profile,
+            self.icon_bar,
+            self.alert_marquee,
+        ):
+            shadow = QGraphicsDropShadowEffect(widget)
+            shadow.setBlurRadius(18)
+            shadow.setOffset(0, 3)
+            shadow.setColor(QColor(0, 0, 0, 140))
+            widget.setGraphicsEffect(shadow)
+
     def _apply_panel_visibility(self) -> None:
         """Apply independent log / tile-info / marquee flags to widgets."""
         self.log_view.setVisible(self._log_visible)
         self.sel_label.setVisible(self._tile_info_visible)
+        self._sync_monster_portrait_visibility()
         self._sync_marquee_visibility()
+
+    def _sync_monster_portrait_visibility(self) -> None:
+        pix = self.sel_portrait.pixmap()
+        show = (
+            self._tile_info_visible
+            and pix is not None
+            and not pix.isNull()
+        )
+        self.sel_portrait.setVisible(show)
 
     def _sync_marquee_visibility(self) -> None:
         show = self._marquee_enabled and self.alert_marquee.has_alerts()
@@ -1114,6 +1206,7 @@ class HakoniwaMapHud(QWidget):
             return
         self._tile_info_visible = on
         self.sel_label.setVisible(on)
+        self._sync_monster_portrait_visibility()
         self._sync_notify_button()
         self._layout_overlays()
         self._raise_overlays()
@@ -1237,6 +1330,7 @@ class HakoniwaMapHud(QWidget):
                 lines.append(f"{label}：已達成（一次性分數 +{points}）")
             else:
                 lines.append(f"{label}：未達成")
+            lines.append("")
         for row in rows:
             key = str(row["id"])
             label = str(row["label"])
@@ -1259,7 +1353,7 @@ class HakoniwaMapHud(QWidget):
                 )
             else:
                 lines.append(f"{label}：未達成（{str(row['blurb'])}{bonus_text_part}）")
-        lines.append("")
+            lines.append("")
         lines.append("成就解鎖的建築")
         unlocked: List[str] = []
         for key in sorted(have):
@@ -1389,7 +1483,7 @@ class HakoniwaMapHud(QWidget):
         self._adv_level = self._secretary_label("", "hakoniwaSecretaryValue")
         self._adv_quip = self._secretary_label("", "hakoniwaSecretaryBody")
         self._adv_art = self._secretary_label(
-            "2D 動態角色佔位（正式素材後補）", "hakoniwaSecretaryBody"
+            "顧問肖像", "hakoniwaSecretaryBody"
         )
         head_text.addWidget(self._adv_name)
         head_text.addWidget(self._adv_level)
@@ -1514,8 +1608,13 @@ class HakoniwaMapHud(QWidget):
             lab_lay.addWidget(btn)
         right.addWidget(lab)
 
-        columns.addLayout(left, 1)
-        columns.addLayout(right, 1)
+        left_host = QWidget()
+        left_host.setLayout(left)
+        right_host = QWidget()
+        right_host.setLayout(right)
+        right_host.setMinimumWidth(250)
+        columns.addWidget(left_host, 3)
+        columns.addWidget(right_host, 2)
         outer.addLayout(columns)
 
         roster, roster_lay = self._secretary_frame("內閣秘書處／換崗調配")
@@ -1623,6 +1722,7 @@ class HakoniwaMapHud(QWidget):
 
         row = advisor_row(state.advisor_id)
         if row is None:
+            self._adv_figure.set_advisor("")
             self._adv_figure.set_from_palette((120, 120, 130), (58, 58, 68))
             self._adv_name.setText("尚未指派顧問")
             self._adv_level.setText("")
@@ -1630,6 +1730,7 @@ class HakoniwaMapHud(QWidget):
             self._adv_quip.setText("點下方任一位顧問指派；交接費 0 資金。")
         else:
             self._adv_figure.set_from_palette(*palette(str(row["id"])))
+            self._adv_figure.set_advisor(str(row["id"]))
             self._adv_name.setText(f"{str(row['name'])} · {str(row['title'])}")
             self._adv_level.setText(f"{level_text(state)}　{next_level_text(state)}")
             level = level_for_duty(duty_turns(state))
@@ -1824,7 +1925,8 @@ class HakoniwaMapHud(QWidget):
         self._profile_scroll.setVisible(basic)
         self._policy_panel.setVisible(key == "policy")
         self._secretary_panel.setVisible(key == "secretary")
-        self.island_profile_body.setVisible(key not in ("basic", "policy", "secretary"))
+        achievements = key not in ("basic", "policy", "secretary")
+        self._achievement_scroll.setVisible(achievements)
         if basic:
             self._profile_accordion.set_sections(self._profile_sections)
             self.island_profile_body.setText(self._profile_accordion.plain_text())
@@ -1834,6 +1936,9 @@ class HakoniwaMapHud(QWidget):
             self.island_profile_body.setText(self.secretary_page_text())
         else:
             self.island_profile_body.setText(self._profile_achievement_text)
+            self.island_profile_body.adjustSize()
+            self._achievement_host.adjustSize()
+            self._achievement_scroll.verticalScrollBar().setValue(0)
         self._layout_overlays()
 
     def _show_notify_menu(self) -> None:
@@ -1843,14 +1948,15 @@ class HakoniwaMapHud(QWidget):
         menu.setObjectName("hakoniwaNotifyMenu")
         menu.setStyleSheet(
             "QMenu#hakoniwaNotifyMenu {"
-            "  background: rgba(18, 36, 40, 235);"
-            "  color: rgb(230, 248, 245);"
-            "  border: 1px solid rgba(90, 200, 190, 210);"
-            "  padding: 4px;"
+            "  background: rgba(12, 24, 30, 238);"
+            "  color: rgb(238, 248, 246);"
+            "  border: 1px solid rgba(110, 206, 198, 200);"
+            "  padding: 6px;"
+            "  border-radius: 8px;"
             "}"
             "QMenu#hakoniwaNotifyMenu::item {"
             "  padding: 6px 28px 6px 28px;"
-            "  border-radius: 3px;"
+            "  border-radius: 6px;"
             "}"
             "QMenu#hakoniwaNotifyMenu::item:selected {"
             "  background: rgba(28, 52, 56, 240);"
@@ -1965,6 +2071,7 @@ class HakoniwaMapHud(QWidget):
         for w in (
             self.stats,
             self.alert_marquee,
+            self.sel_portrait,
             self.sel_label,
             self.log_view,
             self.guestbook_frame,
@@ -2009,7 +2116,11 @@ class HakoniwaMapHud(QWidget):
             self.sel_label.adjustSize()
             tile_w = min(220, max(140, w // 4))
             tile_h = max(self.sel_label.sizeHint().height() + 8, 56)
-            self.sel_label.setGeometry(margin, below + 6, tile_w, tile_h)
+            tile_top = below + 6
+            if not self.sel_portrait.isHidden():
+                self.sel_portrait.setGeometry(margin, tile_top, 84, 112)
+                tile_top += 118
+            self.sel_label.setGeometry(margin, tile_top, tile_w, tile_h)
 
 
         # Icon bar — bottom-left (replaces orange 工具／設定).
@@ -2035,14 +2146,21 @@ class HakoniwaMapHud(QWidget):
         if page == "policy":
             profile_w = min(480, max(440, w // 2))
         elif page == "secretary":
-            profile_w = min(680, max(600, (w * 2) // 3))
+            # Default window is 900px; keep both secretary columns readable
+            # without asking the player to widen the window.
+            profile_w = min(w - 2 * margin, max(640, w - 2 * margin))
+        elif page == "achievements":
+            profile_w = min(w - 2 * margin, max(480, (w * 3) // 5))
         else:
             profile_w = min(360, max(300, w // 3))
         gap_above_bar = 6
         full_h = max(220, btn_y - gap_above_bar - margin)
 
         if not self.tools_drawer.isHidden():
-            self.tools_drawer.setGeometry(margin, margin, build_w, full_h)
+            # Keep the status strip readable: 資金／糧食 must stay visible.
+            build_top = below + 4
+            build_h = max(220, btn_y - gap_above_bar - build_top)
+            self.tools_drawer.setGeometry(margin, build_top, build_w, build_h)
         if not self.settings_drawer.isHidden():
             settings_h = min(160, full_h)
             self.settings_drawer.setGeometry(
@@ -2055,6 +2173,10 @@ class HakoniwaMapHud(QWidget):
             self.island_profile.setGeometry(
                 margin, profile_top, profile_w, profile_h,
             )
+        # Status stays above drawers so 資金／糧食 are never covered.
+        self.stats.raise_()
+        if not self.alert_marquee.isHidden():
+            self.alert_marquee.raise_()
 
         # Action log — bottom-right (~70% transparent frame)
         log_w = min(260, max(160, w // 3))
@@ -2425,6 +2547,7 @@ class HakoniwaIslandDialog(QDialog):
         self.hud._refresh_profile = self._refresh_ui
         self.stats = self.hud.stats
         self.sel_label = self.hud.sel_label
+        self.sel_portrait = self.hud.sel_portrait
         self.log_view = self.hud.log_view
         self.guestbook_view = self.hud.guestbook_view
         root.addWidget(self.hud, stretch=1)
@@ -3235,6 +3358,28 @@ class HakoniwaIslandDialog(QDialog):
         self._refresh_build_tree_locks()
         self._refresh_build_detail()
 
+    def _set_monster_portrait(self, monster) -> None:
+        """Show the bundled portrait in 方格資訊. The map keeps color blocks."""
+        from .hud_art import monster_portrait
+
+        pix = monster_portrait(monster.kind) if monster is not None else None
+        if (
+            pix is None
+            or pix.isNull()
+            or not self.hud._tile_info_visible
+        ):
+            self.sel_portrait.clear()
+            self.sel_portrait.hide()
+            return
+        scaled = pix.scaled(
+            76,
+            104,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.sel_portrait.setPixmap(scaled)
+        self.sel_portrait.show()
+
     def _refresh_selection_label(self) -> None:
         if self.selected is None:
             if self.state.has_monster():
@@ -3242,8 +3387,11 @@ class HakoniwaIslandDialog(QDialog):
                 self.sel_label.setText(
                     f"未選取格子\n島上有{m.label()}色塊於 ({m.i},{m.j})"
                 )
+                self._set_monster_portrait(m)
             else:
                 self.sel_label.setText("未選取格子")
+                self._set_monster_portrait(None)
+            self.hud._layout_overlays()
             return
         i, j = self.selected
         c = self.state.cell(i, j)
@@ -3317,6 +3465,8 @@ class HakoniwaIslandDialog(QDialog):
         self.sel_label.setText(
             f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{_cell_level_line(c)}{mline}{_cell_axis_line(c)}{_cell_disaster_line(c)}{_cell_struck_line(c)}{extra}"
         )
+        self._set_monster_portrait(m)
+        self.hud._layout_overlays()
 
     def _on_cell_clicked(self, i: int, j: int) -> None:
         self.selected = (i, j)
@@ -3670,6 +3820,7 @@ class TourismIslandDialog(QDialog):
         self.hud = HakoniwaMapHud(self.map)
         self.stats = self.hud.stats
         self.sel_label = self.hud.sel_label
+        self.sel_portrait = self.hud.sel_portrait
         self.guestbook_view = self.hud.guestbook_view
         # Tourism: hide 建築 icon／drawer; guestbook opens via 留言 icon.
         self.hud.set_tourism_chrome()
@@ -3779,5 +3930,21 @@ class TourismIslandDialog(QDialog):
         self.sel_label.setText(
             f"格子 ({i},{j})\n地形：{t}\n建築：{b}{_cell_level_line(cell)}{mline}{_cell_axis_line(cell)}{_cell_disaster_line(cell)}\n（觀光唯讀）"
         )
+        from .hud_art import monster_portrait
+
+        pix = monster_portrait(monster.kind) if monster is not None else None
+        if pix is None or pix.isNull():
+            self.sel_portrait.clear()
+            self.sel_portrait.hide()
+        else:
+            self.sel_portrait.setPixmap(
+                pix.scaled(
+                    76,
+                    104,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+            self.sel_portrait.show()
         self.map.select(i, j)
         self.hud._layout_overlays()
