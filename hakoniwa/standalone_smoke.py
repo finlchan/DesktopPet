@@ -46,6 +46,9 @@ def test_build_paths_bundle_the_sim_sql() -> None:
     for kind in ("notify", "build", "info", "guestbook", "settings"):
         path = assets / "icons" / f"{kind}.png"
         assert path.is_file() and path.stat().st_size > 500, path
+    for kind in ("inora", "gleaner", "wrecker", "loiterer"):
+        path = assets / "monsters" / f"{kind}.png"
+        assert path.is_file() and path.stat().st_size > 1000, path
     for rel in (
         "build_hakoniwa_exe.bat",
         ".github/workflows/build-hakoniwa-standalone.yml",
@@ -56,6 +59,9 @@ def test_build_paths_bundle_the_sim_sql() -> None:
         )
         assert "assets\\advisors\\serena.png" in text or "assets/advisors/serena.png" in text, (
             f"{rel} does not guard advisor portraits"
+        )
+        assert "assets\\monsters\\inora.png" in text or "assets/monsters/inora.png" in text, (
+            f"{rel} does not guard monster portraits"
         )
     print("standalone build paths bundle the sim SQL OK")
 

@@ -226,6 +226,12 @@ QLabel#hakoniwaHudTile {{
     border-radius: 8px;
     padding: 6px 10px;
 }}
+QLabel#hakoniwaHudMonsterPortrait {{
+    background-color: rgba(12, 26, 32, 200);
+    border: 1px solid {_DRAWER_BORDER};
+    border-radius: 8px;
+    padding: 4px;
+}}
 QPlainTextEdit#hakoniwaHudLog,
 QPlainTextEdit#hakoniwaHudGuestbook {{
     background-color: {_OVERLAY_BG};
@@ -836,6 +842,13 @@ class HakoniwaMapHud(QWidget):
         self.sel_label = QLabel("未選取格子", self)
         self.sel_label.setObjectName("hakoniwaHudTile")
         self.sel_label.setWordWrap(True)
+        self.sel_portrait = QLabel(self)
+        self.sel_portrait.setObjectName("hakoniwaHudMonsterPortrait")
+        self.sel_portrait.setAlignment(
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.sel_portrait.setFixedSize(84, 112)
+        self.sel_portrait.hide()
 
         self.log_view = QPlainTextEdit(self)
         self.log_view.setObjectName("hakoniwaHudLog")
@@ -1114,6 +1127,7 @@ class HakoniwaMapHud(QWidget):
         """Soft drop shadow so drawers, log, and the dock read as one glass set."""
         for widget in (
             self.sel_label,
+            self.sel_portrait,
             self.log_view,
             self.guestbook_frame,
             self.tools_drawer,
@@ -1132,7 +1146,17 @@ class HakoniwaMapHud(QWidget):
         """Apply independent log / tile-info / marquee flags to widgets."""
         self.log_view.setVisible(self._log_visible)
         self.sel_label.setVisible(self._tile_info_visible)
+        self._sync_monster_portrait_visibility()
         self._sync_marquee_visibility()
+
+    def _sync_monster_portrait_visibility(self) -> None:
+        pix = self.sel_portrait.pixmap()
+        show = (
+            self._tile_info_visible
+            and pix is not None
+            and not pix.isNull()
+        )
+        self.sel_portrait.setVisible(show)
 
     def _sync_marquee_visibility(self) -> None:
         show = self._marquee_enabled and self.alert_marquee.has_alerts()
@@ -1182,6 +1206,7 @@ class HakoniwaMapHud(QWidget):
             return
         self._tile_info_visible = on
         self.sel_label.setVisible(on)
+        self._sync_monster_portrait_visibility()
         self._sync_notify_button()
         self._layout_overlays()
         self._raise_overlays()
@@ -2046,6 +2071,7 @@ class HakoniwaMapHud(QWidget):
         for w in (
             self.stats,
             self.alert_marquee,
+            self.sel_portrait,
             self.sel_label,
             self.log_view,
             self.guestbook_frame,
@@ -2090,7 +2116,11 @@ class HakoniwaMapHud(QWidget):
             self.sel_label.adjustSize()
             tile_w = min(220, max(140, w // 4))
             tile_h = max(self.sel_label.sizeHint().height() + 8, 56)
-            self.sel_label.setGeometry(margin, below + 6, tile_w, tile_h)
+            tile_top = below + 6
+            if not self.sel_portrait.isHidden():
+                self.sel_portrait.setGeometry(margin, tile_top, 84, 112)
+                tile_top += 118
+            self.sel_label.setGeometry(margin, tile_top, tile_w, tile_h)
 
 
         # Icon bar — bottom-left (replaces orange 工具／設定).
@@ -2517,6 +2547,7 @@ class HakoniwaIslandDialog(QDialog):
         self.hud._refresh_profile = self._refresh_ui
         self.stats = self.hud.stats
         self.sel_label = self.hud.sel_label
+        self.sel_portrait = self.hud.sel_portrait
         self.log_view = self.hud.log_view
         self.guestbook_view = self.hud.guestbook_view
         root.addWidget(self.hud, stretch=1)
@@ -3327,6 +3358,28 @@ class HakoniwaIslandDialog(QDialog):
         self._refresh_build_tree_locks()
         self._refresh_build_detail()
 
+    def _set_monster_portrait(self, monster) -> None:
+        """Show the bundled portrait in 方格資訊. The map keeps color blocks."""
+        from .hud_art import monster_portrait
+
+        pix = monster_portrait(monster.kind) if monster is not None else None
+        if (
+            pix is None
+            or pix.isNull()
+            or not self.hud._tile_info_visible
+        ):
+            self.sel_portrait.clear()
+            self.sel_portrait.hide()
+            return
+        scaled = pix.scaled(
+            76,
+            104,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.sel_portrait.setPixmap(scaled)
+        self.sel_portrait.show()
+
     def _refresh_selection_label(self) -> None:
         if self.selected is None:
             if self.state.has_monster():
@@ -3334,8 +3387,11 @@ class HakoniwaIslandDialog(QDialog):
                 self.sel_label.setText(
                     f"未選取格子\n島上有{m.label()}色塊於 ({m.i},{m.j})"
                 )
+                self._set_monster_portrait(m)
             else:
                 self.sel_label.setText("未選取格子")
+                self._set_monster_portrait(None)
+            self.hud._layout_overlays()
             return
         i, j = self.selected
         c = self.state.cell(i, j)
@@ -3409,6 +3465,8 @@ class HakoniwaIslandDialog(QDialog):
         self.sel_label.setText(
             f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{_cell_level_line(c)}{mline}{_cell_axis_line(c)}{_cell_disaster_line(c)}{_cell_struck_line(c)}{extra}"
         )
+        self._set_monster_portrait(m)
+        self.hud._layout_overlays()
 
     def _on_cell_clicked(self, i: int, j: int) -> None:
         self.selected = (i, j)
@@ -3762,6 +3820,7 @@ class TourismIslandDialog(QDialog):
         self.hud = HakoniwaMapHud(self.map)
         self.stats = self.hud.stats
         self.sel_label = self.hud.sel_label
+        self.sel_portrait = self.hud.sel_portrait
         self.guestbook_view = self.hud.guestbook_view
         # Tourism: hide 建築 icon／drawer; guestbook opens via 留言 icon.
         self.hud.set_tourism_chrome()
@@ -3871,5 +3930,21 @@ class TourismIslandDialog(QDialog):
         self.sel_label.setText(
             f"格子 ({i},{j})\n地形：{t}\n建築：{b}{_cell_level_line(cell)}{mline}{_cell_axis_line(cell)}{_cell_disaster_line(cell)}\n（觀光唯讀）"
         )
+        from .hud_art import monster_portrait
+
+        pix = monster_portrait(monster.kind) if monster is not None else None
+        if pix is None or pix.isNull():
+            self.sel_portrait.clear()
+            self.sel_portrait.hide()
+        else:
+            self.sel_portrait.setPixmap(
+                pix.scaled(
+                    76,
+                    104,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+            self.sel_portrait.show()
         self.map.select(i, j)
         self.hud._layout_overlays()

@@ -65,6 +65,10 @@ jobs:
             echo ERROR: hakoniwa\assets\icons\notify.png missing. The dock icons need to ship with the EXE.
             exit /b 1
           )
+          if not exist "hakoniwa\assets\monsters\inora.png" (
+            echo ERROR: hakoniwa\assets\monsters\inora.png missing. Tile info needs monster portraits.
+            exit /b 1
+          )
 
       - name: Build HakoniwaIsland.exe with PyInstaller
         shell: cmd
@@ -127,6 +131,10 @@ jobs:
               "hakoniwa/assets/icons/info.png",
               "hakoniwa/assets/icons/guestbook.png",
               "hakoniwa/assets/icons/settings.png",
+              "hakoniwa/assets/monsters/inora.png",
+              "hakoniwa/assets/monsters/gleaner.png",
+              "hakoniwa/assets/monsters/wrecker.png",
+              "hakoniwa/assets/monsters/loiterer.png",
           ]
           missing = [p for p in wanted if p not in names]
           if missing:

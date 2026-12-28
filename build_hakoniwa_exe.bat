@@ -37,6 +37,11 @@ if not exist "hakoniwa\assets\icons\notify.png" (
     pause
     exit /b 1
 )
+if not exist "hakoniwa\assets\monsters\inora.png" (
+    echo ERROR: hakoniwa\assets\monsters\inora.png missing. Tile info needs monster portraits.
+    pause
+    exit /b 1
+)
 if not exist "hakoniwa\standalone.py" (
     echo ERROR: hakoniwa\standalone.py missing. That is the standalone entry point.
     pause

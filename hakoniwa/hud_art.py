@@ -1,9 +1,12 @@
-"""Bundled HUD art: advisor portraits and the five dock icons.
+"""Bundled HUD art: advisor portraits, dock icons, and monster portraits.
 
 Portraits live in ``hakoniwa/assets/advisors/{id}.png``.
 Dock icons live in ``hakoniwa/assets/icons/{kind}.png``.
-Both folders ship with the standalone EXE because the build already
-adds the whole ``hakoniwa/assets`` tree.
+Monster portraits live in ``hakoniwa/assets/monsters/{kind}.png``.
+The map keeps the existing color-block glyphs so kinds stay distinct
+in a small oblique cell; 方格資訊 shows the portrait.
+All of these folders ship with the standalone EXE because the build
+already adds the whole ``hakoniwa/assets`` tree.
 """
 
 from __future__ import annotations
@@ -16,9 +19,11 @@ from PySide6.QtGui import QPixmap
 
 ADVISOR_IDS = ("serena", "mira", "shione", "akari", "gan")
 ICON_FILES = ("notify", "build", "info", "guestbook", "settings")
+MONSTER_IDS = ("inora", "gleaner", "wrecker", "loiterer")
 
 _PORTRAIT_CACHE: Dict[str, Optional[QPixmap]] = {}
 _ICON_CACHE: Dict[str, Optional[QPixmap]] = {}
+_MONSTER_CACHE: Dict[str, Optional[QPixmap]] = {}
 
 
 def assets_dir() -> Path:
@@ -37,6 +42,10 @@ def advisor_portrait_path(advisor_id: str) -> Path:
 
 def icon_path(kind: str) -> Path:
     return assets_dir() / "icons" / f"{kind}.png"
+
+
+def monster_portrait_path(kind: str) -> Path:
+    return assets_dir() / "monsters" / f"{kind}.png"
 
 
 def _load(path: Path) -> Optional[QPixmap]:
@@ -62,9 +71,20 @@ def hud_icon(kind: str) -> Optional[QPixmap]:
     return _ICON_CACHE[key]
 
 
+def monster_portrait(kind: str) -> Optional[QPixmap]:
+    key = str(kind or "")
+    if key not in _MONSTER_CACHE:
+        _MONSTER_CACHE[key] = _load(monster_portrait_path(key)) if key else None
+    return _MONSTER_CACHE[key]
+
+
 def bundled_advisor_portraits_present() -> bool:
     return all(advisor_portrait_path(aid).is_file() for aid in ADVISOR_IDS)
 
 
 def bundled_hud_icons_present() -> bool:
     return all(icon_path(kind).is_file() for kind in ICON_FILES)
+
+
+def bundled_monster_portraits_present() -> bool:
+    return all(monster_portrait_path(kind).is_file() for kind in MONSTER_IDS)

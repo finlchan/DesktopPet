@@ -6216,6 +6216,13 @@ def test_monster_kinds_look_different_on_the_map():
             text = dlg.sel_label.text()
             assert f"怪獸：{label}" in text, (kind, text)
             assert blurb in text, (kind, text)
+            from hakoniwa.hud_art import monster_portrait
+
+            pix = monster_portrait(kind)
+            assert pix is not None and not pix.isNull(), kind
+            assert not dlg.hud.sel_portrait.isHidden(), kind
+            shown = dlg.hud.sel_portrait.pixmap()
+            assert shown is not None and not shown.isNull(), kind
         dlg.state.monsters = []
         from hakoniwa.session import drop_session
 
