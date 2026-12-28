@@ -3,6 +3,7 @@
 Qt take on CSS “List Row Fill” (same motion as ``desktop_pet.ListRowFillItem``):
 
 - Row: index number · name · right arrow; thin separators **above and below**
+- Arrow stays visible at rest on the right edge of every category row
 - Hover (~0.5s): solid fill scaleX 0→1 from left origin; name shifts right;
   arrow slides in from the left onto the right edge; text color inverts
 - Leave: fill scaleX 1→0 with origin on the right (exits to the right / 左進右出)
@@ -158,21 +159,20 @@ class HakoniwaListRowFillItem(QWidget):
         name_right = w - pad_r - arrow_w - 8.0
         name_max = max(20.0, name_right - name_x)
         elided = fm.elidedText(self._name, Qt.TextElideMode.ElideRight, int(name_max))
-        # 3) Arrow on the RIGHT — slides in from the left as t→1 (idle: gone).
+        # 3) Arrow on the RIGHT — always visible; slides onto the edge on hover.
         arrow_rest_x = w - pad_r - arrow_w
         arrow_x = arrow_rest_x - LIST_ROW_ARROW_SLIDE * (1.0 - t)
-        arrow_alpha = int(255 * t)  # fully hidden at rest; full on hover
+        arrow_alpha = 255
 
         def _draw_row_text(color: QColor, *, num_color: QColor | None = None) -> None:
             painter.setPen(num_color or color)
             painter.drawText(QPointF(pad_l, baseline), num_text)
             painter.setPen(color)
             painter.drawText(QPointF(name_x, baseline), elided)
-            if arrow_alpha > 0:
-                ac = QColor(color)
-                ac.setAlpha(min(255, arrow_alpha))
-                painter.setPen(ac)
-                painter.drawText(QPointF(arrow_x, baseline), arrow)
+            ac = QColor(color)
+            ac.setAlpha(arrow_alpha)
+            painter.setPen(ac)
+            painter.drawText(QPointF(arrow_x, baseline), arrow)
 
         if fill_rect.width() > 0.5:
             uncovered = QPainterPath()

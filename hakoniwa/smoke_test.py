@@ -3193,6 +3193,16 @@ def test_dialog_import_offscreen():
     # Digit cells + padding stay roughly one text line tall.
     assert status_h <= line_h + 24, (status_h, line_h, dlg.stats.text())
 
+    dlg.hud.icon_bar.button("info").setChecked(True)
+    dlg.hud.show_island_profile_page("achievements")
+    dlg.hud.refresh_island_profile(dlg.state)
+    app.processEvents()
+    assert not dlg.hud._achievement_scroll.isHidden()
+    # Long achievement copy must scroll; later unlocks stay reachable.
+    assert dlg.hud._achievement_scroll.verticalScrollBar().maximum() > 0
+    dlg.hud.show_island_profile_page("basic")
+    dlg.hud.icon_bar.button("info").setChecked(False)
+
     # 建築 icon opens build toolbar; 設定 opens server settings separately.
     # Use isHidden() — isVisible() is false while the dialog itself is not shown.
     dlg.hud.tools_btn.setChecked(True)
@@ -3303,6 +3313,19 @@ def test_dialog_import_offscreen():
     assert "生産" in dlg._category_rows
     assert isinstance(dlg._category_rows["生産"], HakoniwaListRowFillItem)
     assert LIST_ROW_ANIM_MS == 500
+    # Category rows keep a visible right arrow at rest (not hover-only).
+    dlg.hud.tools_btn.setChecked(True)
+    app.processEvents()
+    row = dlg._category_rows["住居"]
+    idle = row.grab().toImage()
+    arrow_hits = 0
+    for x in range(max(0, idle.width() - 36), idle.width()):
+        for y in range(idle.height()):
+            c = idle.pixelColor(x, y)
+            if c.red() + c.green() + c.blue() > 360:
+                arrow_hits += 1
+    assert arrow_hits >= 8, (arrow_hits, idle.width(), idle.height())
+    dlg.hud.tools_btn.setChecked(False)
     assert dlg._category_names[0] == "住居"
     assert dlg._category_rows["住居"].index == 1
     assert "onsen_village" in dlg._tree_items

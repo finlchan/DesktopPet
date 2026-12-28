@@ -375,14 +375,14 @@ QWidget#hakoniwaBuildNavBody {{
     background: transparent;
 }}
 QScrollBar:vertical {{
-    background: transparent;
-    width: 8px;
+    background: rgba(8, 18, 22, 160);
+    width: 10px;
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
-    background: rgba(110, 206, 198, 130);
+    background: rgba(140, 220, 212, 200);
     border-radius: 4px;
-    min-height: 24px;
+    min-height: 28px;
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0;
@@ -984,8 +984,29 @@ class HakoniwaMapHud(QWidget):
         self.island_profile_body.setAlignment(
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
-        self.island_profile_body.setVisible(False)
-        profile_lay.addWidget(self.island_profile_body, stretch=1)
+        self.island_profile_body.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        )
+        self._achievement_host = QWidget()
+        self._achievement_host.setObjectName("hakoniwaProfileAccordion")
+        achievement_col = QVBoxLayout(self._achievement_host)
+        achievement_col.setContentsMargins(0, 0, 4, 8)
+        achievement_col.setSpacing(0)
+        achievement_col.addWidget(self.island_profile_body)
+        achievement_col.addStretch(1)
+        self._achievement_scroll = QScrollArea(self.island_profile)
+        self._achievement_scroll.setObjectName("hakoniwaProfileScroll")
+        self._achievement_scroll.setWidgetResizable(True)
+        self._achievement_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._achievement_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._achievement_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._achievement_scroll.setWidget(self._achievement_host)
+        self._achievement_scroll.setVisible(False)
+        profile_lay.addWidget(self._achievement_scroll, stretch=1)
         self._policy_panel = QScrollArea(self.island_profile)
         self._policy_panel.setObjectName("hakoniwaProfileScroll")
         self._policy_panel.setWidgetResizable(True)
@@ -1879,7 +1900,8 @@ class HakoniwaMapHud(QWidget):
         self._profile_scroll.setVisible(basic)
         self._policy_panel.setVisible(key == "policy")
         self._secretary_panel.setVisible(key == "secretary")
-        self.island_profile_body.setVisible(key not in ("basic", "policy", "secretary"))
+        achievements = key not in ("basic", "policy", "secretary")
+        self._achievement_scroll.setVisible(achievements)
         if basic:
             self._profile_accordion.set_sections(self._profile_sections)
             self.island_profile_body.setText(self._profile_accordion.plain_text())
@@ -1889,6 +1911,9 @@ class HakoniwaMapHud(QWidget):
             self.island_profile_body.setText(self.secretary_page_text())
         else:
             self.island_profile_body.setText(self._profile_achievement_text)
+            self.island_profile_body.adjustSize()
+            self._achievement_host.adjustSize()
+            self._achievement_scroll.verticalScrollBar().setValue(0)
         self._layout_overlays()
 
     def _show_notify_menu(self) -> None:
