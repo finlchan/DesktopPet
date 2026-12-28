@@ -123,6 +123,12 @@ EFFECT_BLURBS: Dict[str, Tuple[str, ...]] = {
     "solar_farm": ("晚期：資金與糧食同時產出",),
     "metro": ("晚期：人口與稅收同時往上",),
     "sky_port": ("晚期：觀光收入最高的一層",),
+    "granary": ("晚期：信仰島的備荒糧倉",),
+    "lighthouse": ("晚期：岸邊稅收與夜航",),
+    "archive": ("晚期：島上記錄換成島分數",),
+    "seed_vault": ("晚期：荒年留下下一季的種",),
+    "wharf_office": ("晚期：港灣之後的岸邊稅收",),
+    "study_hall": ("晚期：大學之後的課堂分數",),
 }
 
 
@@ -209,6 +215,12 @@ _BASE_CATEGORIES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "solar_farm",
             "metro",
             "sky_port",
+            "granary",
+            "lighthouse",
+            "archive",
+            "seed_vault",
+            "wharf_office",
+            "study_hall",
         ),
     ),
 )

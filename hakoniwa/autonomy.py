@@ -18,6 +18,7 @@ from .simdb import (
     constant_int,
     disaster_effects,
     disaster_effects_for,
+    disaster_mitigations,
     disaster_mods,
     disaster_visual,
     disasters,
@@ -504,6 +505,47 @@ def sql_building_removal(state, disaster_id: str) -> str:
     return _clear_policy_building(state)
 
 
+def mitigate_disaster_effects(state, disaster_id: str, effects):
+    """Shrink SQL disaster losses when a standing 防災設施 covers this strike.
+
+    The reduce amounts come from ``disaster_mitigations``. A building only
+    helps while it is on the island, and the saved amount never exceeds the
+    loss that disaster actually asked for. Returns the reduced effects and
+    one log line per building that saved something.
+    """
+    from .model import BUILDINGS
+
+    remaining = {str(stat): int(amount) for stat, amount in effects}
+    order = [str(stat) for stat, _amount in effects]
+    saved_by_building = {}
+    building_order = []
+    for row in disaster_mitigations(disaster_id):
+        kind = str(row["building_id"])
+        if state.building_count(kind) <= 0:
+            continue
+        stat = str(row["stat"])
+        reduce_amount = int(row["reduce_amount"])
+        if reduce_amount <= 0 or stat not in remaining:
+            continue
+        current = remaining[stat]
+        if current >= 0:
+            continue
+        saved = min(reduce_amount, -current)
+        if saved <= 0:
+            continue
+        remaining[stat] = current + saved
+        if kind not in saved_by_building:
+            building_order.append(kind)
+            saved_by_building[kind] = 0
+        saved_by_building[kind] += saved
+    notes = []
+    for kind in building_order:
+        label = str(BUILDINGS.get(kind, {}).get("label") or kind)
+        notes.append(f"因{label}，損失減少 {saved_by_building[kind]}")
+    mitigated = [(stat, remaining[stat]) for stat in order]
+    return mitigated, notes
+
+
 def stamp_sql_disaster(state, disaster_id: str) -> str:
     """Apply one SQL disaster to the meters and leave its mark on the map.
 
@@ -515,7 +557,12 @@ def stamp_sql_disaster(state, disaster_id: str) -> str:
         return ""
     # Severity scales with island size, so a big island feels the same disaster
     # harder instead of it becoming noise against large meters.
-    for stat, amount in disaster_effects_for(disaster_id, state.land_count()):
+    effects, _notes = mitigate_disaster_effects(
+        state,
+        disaster_id,
+        disaster_effects_for(disaster_id, state.land_count()),
+    )
+    for stat, amount in effects:
         if stat == "funds":
             state.funds = max(0, int(state.funds) + int(amount))
         elif stat == "food":
@@ -556,8 +603,8 @@ def _disaster_strike_chance_bp(state) -> int:
     return min(cap, max(0, base + per_land * extra + season_delta(state)))
 
 
-def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
-    """Maybe apply one SQL disaster. Return its label and the food delta.
+def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int, List[str]]:
+    """Maybe apply one SQL disaster. Return its label, the food delta, and notes.
 
     Whether a disaster happens is one SQL chance that grows with the island;
     the disaster tables only decide *which* one. A quiet hour is the normal
@@ -568,11 +615,11 @@ def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
     weights = [_adjusted_chance(state, row, axes) for row in rows]
     strike = sum(weights)
     if strike <= 0:
-        return "", 0
+        return "", 0, []
     rng = turn_rng(int(state.sim_seed), int(state.turn), "disaster")
     chance_bp = _disaster_strike_chance_bp(state)
     if chance_bp <= 0 or rng.randrange(10000) >= chance_bp:
-        return "", 0
+        return "", 0, []
     roll = rng.randrange(strike)
     acc = 0
     chosen = rows[-1]
@@ -582,7 +629,12 @@ def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
             chosen = row
             break
     food_hit = 0
-    for stat, amount in disaster_effects_for(str(chosen["id"]), state.land_count()):
+    effects, mitigation_notes = mitigate_disaster_effects(
+        state,
+        str(chosen["id"]),
+        disaster_effects_for(str(chosen["id"]), state.land_count()),
+    )
+    for stat, amount in effects:
         if stat in total:
             total[stat] += int(amount)
         if stat == "food":
@@ -604,7 +656,7 @@ def _try_disaster(state, total: Dict[str, int]) -> Tuple[str, int]:
     label = str(chosen["label"])
     if removed:
         label += f"（拆除{removed}）"
-    return label, food_hit
+    return label, food_hit, mitigation_notes
 
 
 def _clip_delta(current: int, delta: int, lo: int = 0, hi: Optional[int] = None) -> int:
@@ -679,7 +731,7 @@ def run_autonomous_turn(state) -> List[str]:
     if not primary:
         return []
     total = direction_deltas(state)
-    disaster, food_hit = _try_disaster(state, total)
+    disaster, food_hit, mitigation_notes = _try_disaster(state, total)
     landed = _landed_totals(state, total)
     _apply_totals(state, total)
     spawned, reclaimed = _try_spawn(state)
@@ -692,6 +744,8 @@ def run_autonomous_turn(state) -> List[str]:
     if upgraded:
         line += f"；{upgraded}"
     lines = [line]
+    # 防災設施少扣的量另寫一行，歷史記錄才對得上實際損失。
+    lines.extend(mitigation_notes)
     # A new season starts on this hour: say so once, so a week's log shows the
     # cycle instead of the yields quietly changing.
     season_note = season_change_note(state)

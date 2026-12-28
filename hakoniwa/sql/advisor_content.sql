@@ -288,7 +288,14 @@ INSERT INTO achievements (
   ('lvl_3', '模範設施', '任一座設施 Lv.3', 'max_level', 'ge', '', 3, 80, 150, 150, 0, 9),
   ('late_3', '晚期光景', '晚期設施 3 座', 'late_facilities', 'ge', '', 3, 140, 0, 0, 300, 10),
   ('funds_5000', '富庫', '資金 5000', 'funds', 'ge', '', 5000, 60, 0, 0, 200, 11),
-  ('score_4000', '島威遠播', '島分數 4000', 'score', 'ge', '', 4000, 120, 0, 0, 300, 12);
+  ('score_4000', '島威遠播', '島分數 4000', 'score', 'ge', '', 4000, 120, 0, 0, 300, 12),
+  -- 這輪新建築各有一座成就。條件是島上真的有那一座，加成保持小額。
+  ('granary_1', '社倉入庫', '社倉 1 座', 'building', 'ge', 'granary', 1, 70, 0, 80, 0, 13),
+  ('lighthouse_1', '燈塔點亮', '燈塔 1 座', 'building', 'ge', 'lighthouse', 1, 70, 50, 0, 50, 14),
+  ('archive_1', '文書入館', '文書館 1 座', 'building', 'ge', 'archive', 1, 70, 0, 0, 80, 15),
+  ('seed_vault_1', '種子入庫', '種子庫 1 座', 'building', 'ge', 'seed_vault', 1, 70, 0, 80, 0, 16),
+  ('wharf_office_1', '埠頭開張', '埠頭事務所 1 座', 'building', 'ge', 'wharf_office', 1, 70, 80, 0, 0, 17),
+  ('study_hall_1', '講堂開課', '講堂 1 座', 'building', 'ge', 'study_hall', 1, 70, 0, 0, 80, 18);
 
 -- 部分成就解鎖建築，與 spawn_rules 的生成條件連動：
 --   placeable 讓本來只有 spawn_rules 長得出來的晚期建築變成可以自己蓋；
@@ -301,4 +308,12 @@ INSERT INTO achievement_unlocks (achievement_id, building_id, kind, amount_bp) V
   ('shrine_2', 'grand_temple', 'placeable', 0),
   ('shrine_2', 'grand_temple', 'spawn_weight', 2000),
   ('late_3', 'observatory', 'spawn_weight', 1200),
-  ('score_4000', 'academy', 'spawn_weight', 1200);
+  ('score_4000', 'academy', 'spawn_weight', 1200),
+  -- 部分成就把後續建築的生成權重往上推，或讓它變成可以自己蓋。
+  ('granary_1', 'seed_vault', 'spawn_weight', 1200),
+  ('lighthouse_1', 'floodgate', 'spawn_weight', 1000),
+  ('archive_1', 'study_hall', 'placeable', 0),
+  ('archive_1', 'study_hall', 'spawn_weight', 1200),
+  ('seed_vault_1', 'granary', 'spawn_weight', 1000),
+  ('wharf_office_1', 'sky_port', 'spawn_weight', 1200),
+  ('study_hall_1', 'academy', 'spawn_weight', 1200);

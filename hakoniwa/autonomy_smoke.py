@@ -849,6 +849,10 @@ def test_autonomous_turn() -> None:
         _test_stomp_food_budget()
         _test_seasons_turn_the_island()
         _test_new_content_is_visible()
+        _test_content_pass_reaches_the_island()
+        _test_disaster_mitigation_reaches_the_week()
+        _test_new_building_achievements_reach_the_week()
+        _test_week_balance_keeps_meters_off_the_edges()
     finally:
         reset_cache()
         random.setstate(rng_state)
@@ -1354,6 +1358,401 @@ def _test_new_content_is_visible() -> None:
     history = "\n".join(state.history)
     assert "鹽害" in history or "離島潮" in history, history[-400:]
     print("new content reaches the player OK")
+
+
+def _test_content_pass_reaches_the_island() -> None:
+    """Fourth-tier buildings and 濃霧 are SQL rows the player can actually meet."""
+    from hakoniwa.model import BUILDINGS, SPAWN_ONLY_BUILDINGS, IslandState
+    from hakoniwa.season import disaster_weight_delta
+    from hakoniwa.simdb import (
+        building_yield,
+        disaster_effects,
+        disaster_visual,
+        disasters,
+        spawn_rules,
+    )
+
+    visual = disaster_visual("fog")
+    assert visual is not None
+    assert str(visual["label"]) == "濃霧"
+    assert str(visual["mark"]) == "fog"
+    assert disaster_effects("fog"), "fog must move a meter"
+    # 方格資訊 reads this label off the cell mark. The painted shape stays
+    # the existing circle: a new shape would need view.py, which this pass
+    # does not touch.
+    assert str(visual["mark_shape"]) == "circle"
+    fog_color = (
+        int(visual["mark_r"]),
+        int(visual["mark_g"]),
+        int(visual["mark_b"]),
+    )
+    blight = disaster_visual("blight")
+    assert fog_color != (
+        int(blight["mark_r"]),
+        int(blight["mark_g"]),
+        int(blight["mark_b"]),
+    )
+    colors = {
+        (
+            int(disaster_visual(str(row["id"]))["mark_r"]),
+            int(disaster_visual(str(row["id"]))["mark_g"]),
+            int(disaster_visual(str(row["id"]))["mark_b"]),
+        )
+        for row in disasters()
+    }
+    assert len(colors) == len(list(disasters()))
+
+    winter = IslandState.new_game()
+    winter.turn = 130
+    spring = IslandState.new_game()
+    spring.turn = 1
+    assert disaster_weight_delta(winter, "fog") > disaster_weight_delta(spring, "fog")
+
+    wanted = {
+        "granary": ("fai", "wel"),
+        "lighthouse": ("saf", "trd"),
+        "archive": ("cul", "sci"),
+        "seed_vault": ("sci", "pop"),
+        "wharf_office": ("trd", "exp"),
+        "study_hall": ("sci", "cul"),
+    }
+    for kind, axes in wanted.items():
+        assert kind in SPAWN_ONLY_BUILDINGS, kind
+        assert kind in BUILDINGS, kind
+        rows = [row for row in spawn_rules() if str(row["building_id"]) == kind]
+        assert rows, kind
+        assert {str(row["axis_id"]) for row in rows} >= set(axes), (kind, rows)
+        assert all(int(row["min_land"]) >= 20 for row in rows), kind
+        assert all(str(row["requires_building"]) for row in rows), kind
+        funds, food, score = building_yield(kind)
+        assert (funds, food, score) != (0, 0, 0), kind
+        assert score > 0, kind
+    granary_food = building_yield("granary")[1]
+    vault_food = building_yield("seed_vault")[1]
+    assert granary_food >= 6 and vault_food >= 10, (granary_food, vault_food)
+
+    # Each of the six week-long pairs meets at least one new building.
+    # 濃霧 must actually strike: the winter sentence also says 濃霧, so the
+    # check looks for the disaster clause and the scar the cell keeps.
+    from hakoniwa.build_tree import codex_tree_categories
+
+    listed = {key for _name, keys in codex_tree_categories() for key in keys}
+    assert set(wanted) <= listed, sorted(set(wanted) - listed)
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    seen = set()
+    fog_struck = False
+    fog_marked = False
+    origin = 1_700_000_000
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+        seen |= set(state.codex) & set(wanted)
+        history = "\n".join(state.history)
+        if "；濃霧" in history:
+            fog_struck = True
+        fog_cells = [
+            cell
+            for row in state.cells
+            for cell in row
+            if cell.mark == "fog"
+        ]
+        if fog_cells:
+            fog_marked = True
+            scar = fog_cells[0]
+            assert scar.mark_color == fog_color, scar.mark_color
+            assert scar.mark_shape == "circle", scar.mark_shape
+            # Same lookup 方格資訊 uses: the scar names 濃霧, not the raw id.
+            assert str(disaster_visual(scar.mark)["label"]) == "濃霧"
+        for kind in set(state.codex) & set(wanted):
+            label = BUILDINGS[kind]["label"]
+            assert label in history, (pair, kind, label)
+    assert seen == set(wanted), sorted(seen)
+    assert fog_struck, "a week of the six pairs never struck 濃霧"
+    assert fog_marked, "a week of the six pairs left no 濃霧 scar"
+    print(
+        f"content pass reaches the island OK "
+        f"({','.join(sorted(seen))}; fog struck and marked)"
+    )
+
+
+def _test_disaster_mitigation_reaches_the_week() -> None:
+    """防災設施 cut a real disaster loss, and a week of play logs the saving."""
+    import re
+
+    from hakoniwa.autonomy import mitigate_disaster_effects, stamp_sql_disaster
+    from hakoniwa.model import BUILDINGS, IslandState
+    from hakoniwa.simdb import disaster_effects_for, disaster_mitigations
+
+    rows = []
+    buildings = set()
+    for disaster_id in ("fog", "tide", "gale", "salting"):
+        for row in disaster_mitigations(disaster_id):
+            rows.append(row)
+            buildings.add(str(row["building_id"]))
+            assert int(row["reduce_amount"]) > 0, dict(row)
+            assert str(row["stat"]) in ("funds", "food", "people"), dict(row)
+    assert len(buildings) >= 2, sorted(buildings)
+    assert rows, "disaster_mitigations is empty"
+
+    # 三座一起在島上時，濃霧仍要留下損失，不能減到零。
+    stacked = IslandState.new_game()
+    for kind in ("breakwater", "seawall", "lighthouse", "defense"):
+        spot = next(
+            (i, j)
+            for i in range(stacked.size)
+            for j in range(stacked.size)
+            if stacked.is_land(i, j) and not stacked.cell(i, j).building
+        )
+        stacked.cell(*spot).building = kind
+    for disaster_id in ("fog", "gale", "salting", "tide"):
+        raw = disaster_effects_for(disaster_id, stacked.land_count())
+        cut, notes = mitigate_disaster_effects(stacked, disaster_id, raw)
+        assert notes, (disaster_id, notes)
+        for (stat, raw_amount), (_same, cut_amount) in zip(raw, cut):
+            if raw_amount < 0:
+                assert cut_amount < 0, (disaster_id, stat, raw_amount, cut_amount)
+                assert cut_amount > raw_amount, (disaster_id, stat, raw_amount, cut_amount)
+
+    from hakoniwa.simdb import spawn_rules
+
+    extra_axes = {"cul", "wel", "sci", "pop"}
+    extra = [
+        row
+        for row in spawn_rules()
+        if str(row["building_id"]) == "breakwater" and str(row["axis_id"]) in extra_axes
+    ]
+    assert {str(row["axis_id"]) for row in extra} == extra_axes, extra
+    assert all(int(row["chance_bp"]) < 10000 for row in extra), extra
+    assert all(int(row["min_turn"]) > 1 for row in extra), extra
+
+    # A standing 海堤 really shrinks 濃霧, and an island without it does not.
+    bare = IslandState.new_game()
+    raw = disaster_effects_for("fog", bare.land_count())
+    same, bare_notes = mitigate_disaster_effects(bare, "fog", raw)
+    assert same == raw and bare_notes == []
+
+    guarded = IslandState.new_game()
+    spot = next(
+        (i, j)
+        for i in range(guarded.size)
+        for j in range(guarded.size)
+        if guarded.is_land(i, j) and not guarded.cell(i, j).building
+    )
+    guarded.cell(*spot).building = "seawall"
+    before_funds = guarded.funds
+    before_food = guarded.food
+    assert stamp_sql_disaster(guarded, "fog") == "濃霧"
+    raw_funds = sum(amount for stat, amount in raw if stat == "funds")
+    raw_food = sum(amount for stat, amount in raw if stat == "food")
+    saved_funds = sum(
+        int(row["reduce_amount"])
+        for row in disaster_mitigations("fog")
+        if str(row["building_id"]) == "seawall" and str(row["stat"]) == "funds"
+    )
+    saved_food = sum(
+        int(row["reduce_amount"])
+        for row in disaster_mitigations("fog")
+        if str(row["building_id"]) == "seawall" and str(row["stat"]) == "food"
+    )
+    assert guarded.funds == before_funds + raw_funds + saved_funds
+    assert guarded.food == before_food + raw_food + saved_food
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    origin = 1_700_000_000
+    triggered = 0
+    hits = 0
+    saved_total = 0
+    faith_hits = {}
+    pattern = re.compile(r"因(.+)，損失減少 (\d+)")
+    labels = {str(BUILDINGS[kind]["label"]) for kind in buildings}
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+        pair_hits = 0
+        for line in state.history:
+            match = pattern.search(line)
+            if not match:
+                continue
+            assert match.group(1) in labels, line
+            saved = int(match.group(2))
+            assert saved > 0, line
+            pair_hits += 1
+            saved_total += saved
+        if pair_hits:
+            triggered += 1
+            hits += pair_hits
+        if pair in (("mil_04", "fai_03"), ("fai_01", "mil_02")):
+            faith_hits[pair] = pair_hits
+            assert pair_hits >= 1, (pair, pair_hits)
+            assert state.food > 0, (pair, state.food)
+            assert state.population >= 800, (pair, state.population)
+    assert triggered >= 4, triggered
+    assert faith_hits.get(("mil_04", "fai_03"), 0) >= 1, faith_hits
+    assert faith_hits.get(("fai_01", "mil_02"), 0) >= 1, faith_hits
+    assert hits > 0 and saved_total > 0, (hits, saved_total)
+    print(
+        f"disaster mitigation reaches the week OK "
+        f"({triggered} pairs, {hits} hits, saved {saved_total})"
+    )
+
+
+def _test_new_building_achievements_reach_the_week() -> None:
+    """Each new late building has a SQL achievement, a small bonus, and
+    some of them unlock or raise a later building. At least three of those
+    achievements fire across the six 168-hour pairs."""
+    from hakoniwa.achievements import (
+        earned_bonus_bp,
+        sql_achievements,
+        unlock_buildings,
+        weighted_buildings,
+    )
+    from hakoniwa.model import BUILDINGS, SPAWN_ONLY_BUILDINGS
+    from hakoniwa.simdb import achievement_unlocks
+
+    buildings = (
+        "granary",
+        "lighthouse",
+        "archive",
+        "seed_vault",
+        "wharf_office",
+        "study_hall",
+    )
+    by_building = {}
+    for row in sql_achievements():
+        if str(row["metric"]) != "building":
+            continue
+        kind = str(row["arg"] or "")
+        if kind in buildings:
+            by_building.setdefault(kind, []).append(row)
+    assert set(by_building) == set(buildings), sorted(by_building)
+
+    new_ids = set()
+    unlock_or_weight = 0
+    for kind in buildings:
+        rows = by_building[kind]
+        assert rows, kind
+        for row in rows:
+            key = str(row["id"])
+            new_ids.add(key)
+            assert int(row["threshold"]) >= 1, key
+            bonus = (
+                int(row["funds_bp"]) + int(row["food_bp"]) + int(row["score_bp"])
+            )
+            assert bonus > 0, key
+            unlocks = list(achievement_unlocks(key))
+            if unlocks:
+                unlock_or_weight += 1
+            for item in unlocks:
+                target = str(item["building_id"])
+                assert target in BUILDINGS, (key, target)
+                assert target in SPAWN_ONLY_BUILDINGS, (key, target)
+                assert str(item["kind"]) in ("placeable", "spawn_weight", "prereq")
+            for target in unlock_buildings(key) + weighted_buildings(key):
+                assert target in SPAWN_ONLY_BUILDINGS, (key, target)
+    assert unlock_or_weight >= 3, unlock_or_weight
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    origin = 1_700_000_000
+    fired = set()
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+        fired.update(new_ids & set(state.achievements))
+        if pair == ("fai_01", "mil_02"):
+            assert state.food > 0, state.food
+            assert state.population >= 800, state.population
+        if new_ids & set(state.achievements):
+            bonus = earned_bonus_bp(state)
+            assert any(bp > 0 for bp in bonus.values()), (pair, bonus)
+    assert len(fired) >= 3, sorted(fired)
+    print(
+        "new building achievements reach the week OK "
+        f"({len(fired)} fired: {','.join(sorted(fired))})"
+    )
+
+
+def _test_week_balance_keeps_meters_off_the_edges() -> None:
+    """Six pairs, 168 hours: funds do not sit on the cap, food-zero islands
+    do not lose their people."""
+    from hakoniwa.model import FUNDS_SOFT_CAP
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    origin = 1_700_000_000
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        cap_hours = 0
+        near_hours = 0
+        starv = 0
+        min_pop = state.population
+        food_zero = 0
+        for hour in range(1, 169):
+            notes = state.settle_due(origin + hour * SETTLE_INTERVAL_SEC)
+            if state.funds >= FUNDS_SOFT_CAP:
+                cap_hours += 1
+            if state.funds >= 9000:
+                near_hours += 1
+            if any("糧食不足" in note for note in notes):
+                starv += 1
+            if state.food == 0:
+                food_zero += 1
+            min_pop = min(min_pop, state.population)
+            assert state.funds >= 0 and state.food >= 0, pair
+            assert state.population > 0, pair
+        # Sitting on the liquid cap for a whole week is the old late-game stall.
+        assert cap_hours < 24, (pair, cap_hours, state.funds)
+        assert near_hours < 48, (pair, near_hours, state.funds)
+        assert state.population >= 800, (pair, state.population)
+        assert min_pop >= 100, (pair, min_pop)
+        # A food-starved hour may still happen, but it must not wipe the island.
+        if food_zero or starv:
+            assert state.population >= 800, (pair, state.population, food_zero, starv)
+            assert starv <= 8, (pair, starv)
+    print("week balance keeps funds and food off the edges OK")
 
 
 def _test_monster_kinds_are_sql_driven() -> None:
