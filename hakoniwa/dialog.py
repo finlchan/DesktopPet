@@ -287,6 +287,11 @@ QLabel#hakoniwaProfileSectionTitle {{
     border: none;
     font-size: 9pt;
 }}
+QLabel#hakoniwaIslandProfileBody {{
+    font-size: 11pt;
+    line-height: 150%;
+    padding: 4px 2px;
+}}
 QLabel#hakoniwaProfileSectionTitle {{
     color: {_HUD_TEXT};
     font-weight: bold;
@@ -973,6 +978,9 @@ class HakoniwaMapHud(QWidget):
         self.island_profile_body = QLabel("")
         self.island_profile_body.setObjectName("hakoniwaIslandProfileBody")
         self.island_profile_body.setWordWrap(True)
+        body_font = self.island_profile_body.font()
+        body_font.setPointSize(11)
+        self.island_profile_body.setFont(body_font)
         self.island_profile_body.setAlignment(
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
@@ -1276,6 +1284,7 @@ class HakoniwaMapHud(QWidget):
                 lines.append(f"{label}：已達成（一次性分數 +{points}）")
             else:
                 lines.append(f"{label}：未達成")
+            lines.append("")
         for row in rows:
             key = str(row["id"])
             label = str(row["label"])
@@ -1298,7 +1307,7 @@ class HakoniwaMapHud(QWidget):
                 )
             else:
                 lines.append(f"{label}：未達成（{str(row['blurb'])}{bonus_text_part}）")
-        lines.append("")
+            lines.append("")
         lines.append("成就解鎖的建築")
         unlocked: List[str] = []
         for key in sorted(have):
@@ -1553,8 +1562,13 @@ class HakoniwaMapHud(QWidget):
             lab_lay.addWidget(btn)
         right.addWidget(lab)
 
-        columns.addLayout(left, 1)
-        columns.addLayout(right, 1)
+        left_host = QWidget()
+        left_host.setLayout(left)
+        right_host = QWidget()
+        right_host.setLayout(right)
+        right_host.setMinimumWidth(250)
+        columns.addWidget(left_host, 3)
+        columns.addWidget(right_host, 2)
         outer.addLayout(columns)
 
         roster, roster_lay = self._secretary_frame("內閣秘書處／換崗調配")
@@ -2077,14 +2091,21 @@ class HakoniwaMapHud(QWidget):
         if page == "policy":
             profile_w = min(480, max(440, w // 2))
         elif page == "secretary":
-            profile_w = min(680, max(600, (w * 2) // 3))
+            # Default window is 900px; keep both secretary columns readable
+            # without asking the player to widen the window.
+            profile_w = min(w - 2 * margin, max(640, w - 2 * margin))
+        elif page == "achievements":
+            profile_w = min(w - 2 * margin, max(480, (w * 3) // 5))
         else:
             profile_w = min(360, max(300, w // 3))
         gap_above_bar = 6
         full_h = max(220, btn_y - gap_above_bar - margin)
 
         if not self.tools_drawer.isHidden():
-            self.tools_drawer.setGeometry(margin, margin, build_w, full_h)
+            # Keep the status strip readable: 資金／糧食 must stay visible.
+            build_top = below + 4
+            build_h = max(220, btn_y - gap_above_bar - build_top)
+            self.tools_drawer.setGeometry(margin, build_top, build_w, build_h)
         if not self.settings_drawer.isHidden():
             settings_h = min(160, full_h)
             self.settings_drawer.setGeometry(
@@ -2097,6 +2118,10 @@ class HakoniwaMapHud(QWidget):
             self.island_profile.setGeometry(
                 margin, profile_top, profile_w, profile_h,
             )
+        # Status stays above drawers so 資金／糧食 are never covered.
+        self.stats.raise_()
+        if not self.alert_marquee.isHidden():
+            self.alert_marquee.raise_()
 
         # Action log — bottom-right (~70% transparent frame)
         log_w = min(260, max(160, w // 3))

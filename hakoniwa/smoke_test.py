@@ -3198,6 +3198,10 @@ def test_dialog_import_offscreen():
     dlg.hud.tools_btn.setChecked(True)
     assert not dlg.hud.tools_drawer.isHidden()
     assert dlg.hud.settings_drawer.isHidden()
+    # Codex drawer must not cover the status strip (資金／糧食 stay readable).
+    assert dlg.hud.tools_drawer.geometry().top() >= (
+        dlg.stats.geometry().bottom()
+    ), (dlg.hud.tools_drawer.geometry(), dlg.stats.geometry())
     # No session-action footer under 放置 (下回合／觀光／存檔／新島／視圖).
     from PySide6.QtWidgets import QPushButton
 

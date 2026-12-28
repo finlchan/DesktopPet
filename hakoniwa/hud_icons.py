@@ -29,11 +29,8 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
 )
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
-
-from .hud_art import hud_icon
 
 # Theme: dark translucent + cyan/teal border; orange when active (matches HUD).
 _ICON_BG = QColor(12, 24, 30, 214)
@@ -168,7 +165,6 @@ class HakoniwaIconButton(QWidget):
         del event
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         r = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         bg = _ICON_BG_ON if self._checked else (
@@ -185,43 +181,12 @@ class HakoniwaIconButton(QWidget):
         p.drawLine(QPointF(r.left() + 8, r.top() + 2.2), QPointF(r.right() - 8, r.top() + 2.2))
 
         cx, cy = r.center().x(), r.center().y()
-        pix = hud_icon(self.kind)
-        if pix is not None and not pix.isNull():
-            self._paint_art(p, pix, QPointF(cx, cy), min(r.width(), r.height()) * 0.72)
-        else:
-            drawer = _DRAWERS.get(self.kind)
-            if drawer is not None:
-                drawer(p, QPointF(cx, cy), min(r.width(), r.height()) * 0.36, fg, self._anim_t)
+        # Vector glyphs stay distinct at dock size: bell / building / paper /
+        # speech / gear. Generated badge art collapsed into one look.
+        drawer = _DRAWERS.get(self.kind)
+        if drawer is not None:
+            drawer(p, QPointF(cx, cy), min(r.width(), r.height()) * 0.36, fg, self._anim_t)
         p.end()
-
-    def _paint_art(self, p: QPainter, pix: QPixmap, c: QPointF, size: float) -> None:
-        """Draw the bundled glyph and keep the existing hover micro-animation."""
-        t = self._anim_t
-        p.save()
-        p.translate(c)
-        if self.kind == "notify":
-            amp = 16.0 * (1.0 - t) * math.sin(t * math.pi * 5.0) if t > 0 else 0.0
-            p.rotate(amp)
-        elif self.kind == "settings":
-            if t <= 0.0:
-                angle = 0.0
-            elif t < 0.7:
-                angle = 90.0 * QEasingCurve(QEasingCurve.Type.OutCubic).valueForProgress(t / 0.7)
-            else:
-                u = (t - 0.7) / 0.3
-                angle = 90.0 + math.sin(u * math.pi) * 15.0 * (1.0 - u)
-            p.rotate(angle)
-        elif self.kind == "build":
-            scale = 1.0 + 0.08 * math.sin(min(1.0, t) * math.pi) if t > 0 else 1.0
-            p.scale(scale, scale)
-        elif self.kind == "info":
-            p.translate(0.0, -2.4 * math.sin(min(1.0, t) * math.pi) if t > 0 else 0.0)
-        elif self.kind == "guestbook":
-            scale = 1.0 + 0.06 * math.sin(min(1.0, t) * math.pi) if t > 0 else 1.0
-            p.scale(scale, scale)
-        target = QRectF(-size / 2.0, -size / 2.0, size, size)
-        p.drawPixmap(target.toRect(), pix)
-        p.restore()
 
 
 # ---------------------------------------------------------------------------
