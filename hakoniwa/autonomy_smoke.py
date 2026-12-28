@@ -849,6 +849,8 @@ def test_autonomous_turn() -> None:
         _test_stomp_food_budget()
         _test_seasons_turn_the_island()
         _test_new_content_is_visible()
+        _test_content_pass_reaches_the_island()
+        _test_week_balance_keeps_meters_off_the_edges()
     finally:
         reset_cache()
         random.setstate(rng_state)
@@ -1354,6 +1356,144 @@ def _test_new_content_is_visible() -> None:
     history = "\n".join(state.history)
     assert "鹽害" in history or "離島潮" in history, history[-400:]
     print("new content reaches the player OK")
+
+
+def _test_content_pass_reaches_the_island() -> None:
+    """Fourth-tier buildings and 濃霧 are SQL rows the player can actually meet."""
+    from hakoniwa.model import BUILDINGS, SPAWN_ONLY_BUILDINGS, IslandState
+    from hakoniwa.season import disaster_weight_delta
+    from hakoniwa.simdb import (
+        building_yield,
+        disaster_effects,
+        disaster_visual,
+        disasters,
+        spawn_rules,
+    )
+
+    visual = disaster_visual("fog")
+    assert visual is not None
+    assert str(visual["label"]) == "濃霧"
+    assert disaster_effects("fog"), "fog must move a meter"
+    colors = {
+        (
+            int(disaster_visual(str(row["id"]))["mark_r"]),
+            int(disaster_visual(str(row["id"]))["mark_g"]),
+            int(disaster_visual(str(row["id"]))["mark_b"]),
+        )
+        for row in disasters()
+    }
+    assert len(colors) == len(list(disasters()))
+
+    winter = IslandState.new_game()
+    winter.turn = 130
+    spring = IslandState.new_game()
+    spring.turn = 1
+    assert disaster_weight_delta(winter, "fog") > disaster_weight_delta(spring, "fog")
+
+    wanted = {
+        "granary": ("fai", "wel"),
+        "lighthouse": ("saf", "trd"),
+        "archive": ("cul", "sci"),
+        "seed_vault": ("sci", "pop"),
+    }
+    for kind, axes in wanted.items():
+        assert kind in SPAWN_ONLY_BUILDINGS, kind
+        assert kind in BUILDINGS, kind
+        rows = [row for row in spawn_rules() if str(row["building_id"]) == kind]
+        assert rows, kind
+        assert {str(row["axis_id"]) for row in rows} >= set(axes), (kind, rows)
+        assert all(int(row["min_land"]) >= 20 for row in rows), kind
+        assert all(str(row["requires_building"]) for row in rows), kind
+        funds, food, score = building_yield(kind)
+        assert (funds, food, score) != (0, 0, 0), kind
+        assert score > 0, kind
+    granary_food = building_yield("granary")[1]
+    vault_food = building_yield("seed_vault")[1]
+    assert granary_food >= 6 and vault_food >= 10, (granary_food, vault_food)
+
+    # Each of the six week-long pairs meets at least one new building, and
+    # 濃霧 shows up in a week of history.
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    seen = set()
+    fog_seen = False
+    origin = 1_700_000_000
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        state.settle_due(origin + 168 * SETTLE_INTERVAL_SEC)
+        seen |= set(state.codex) & set(wanted)
+        history = "\n".join(state.history)
+        if "濃霧" in history:
+            fog_seen = True
+        for kind in set(state.codex) & set(wanted):
+            label = BUILDINGS[kind]["label"]
+            assert label in history, (pair, kind, label)
+    assert seen == set(wanted), sorted(seen)
+    assert fog_seen, "a week of the six pairs never logged 濃霧"
+    print(
+        f"content pass reaches the island OK "
+        f"({','.join(sorted(seen))}; fog logged)"
+    )
+
+
+def _test_week_balance_keeps_meters_off_the_edges() -> None:
+    """Six pairs, 168 hours: funds do not sit on the cap, food-zero islands
+    do not lose their people."""
+    from hakoniwa.model import FUNDS_SOFT_CAP
+
+    pairs = (
+        ("econ_01", "saf_01"),
+        ("mil_04", "fai_03"),
+        ("cul_01", "wel_04"),
+        ("sci_02", "pop_01"),
+        ("trd_03", "exp_05"),
+        ("fai_01", "mil_02"),
+    )
+    origin = 1_700_000_000
+    for pair in pairs:
+        random.seed(0)
+        state = IslandState.new_game()
+        state.sim_seed = 11
+        assert state.set_direction(*pair) == "ok"
+        state.last_settled_at = _utc_from_epoch(origin)
+        cap_hours = 0
+        near_hours = 0
+        starv = 0
+        min_pop = state.population
+        food_zero = 0
+        for hour in range(1, 169):
+            notes = state.settle_due(origin + hour * SETTLE_INTERVAL_SEC)
+            if state.funds >= FUNDS_SOFT_CAP:
+                cap_hours += 1
+            if state.funds >= 9000:
+                near_hours += 1
+            if any("糧食不足" in note for note in notes):
+                starv += 1
+            if state.food == 0:
+                food_zero += 1
+            min_pop = min(min_pop, state.population)
+            assert state.funds >= 0 and state.food >= 0, pair
+            assert state.population > 0, pair
+        # Sitting on the liquid cap for a whole week is the old late-game stall.
+        assert cap_hours < 24, (pair, cap_hours, state.funds)
+        assert near_hours < 48, (pair, near_hours, state.funds)
+        assert state.population >= 800, (pair, state.population)
+        assert min_pop >= 100, (pair, min_pop)
+        # A food-starved hour may still happen, but it must not wipe the island.
+        if food_zero or starv:
+            assert state.population >= 800, (pair, state.population, food_zero, starv)
+            assert starv <= 8, (pair, starv)
+    print("week balance keeps funds and food off the edges OK")
 
 
 def _test_monster_kinds_are_sql_driven() -> None:

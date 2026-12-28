@@ -190,6 +190,10 @@ SPAWN_ONLY_BUILDINGS = frozenset(
         "solar_farm",
         "metro",
         "sky_port",
+        "granary",
+        "lighthouse",
+        "archive",
+        "seed_vault",
     }
 )
 # Catalog（變體）: 養殖場只能建在淺灘.
@@ -634,6 +638,28 @@ BUILDINGS = {
         "color": (120, 172, 208),
         "cost": 0,
         "tall": True,
+    },
+    # 第四層：一週之內對得上軸才長得出來。
+    "granary": {
+        "label": "社倉",
+        "color": (176, 142, 64),
+        "cost": 0,
+    },
+    "lighthouse": {
+        "label": "燈塔",
+        "color": (232, 220, 140),
+        "cost": 0,
+        "tall": True,
+    },
+    "archive": {
+        "label": "文書館",
+        "color": (92, 78, 118),
+        "cost": 0,
+    },
+    "seed_vault": {
+        "label": "種子庫",
+        "color": (88, 124, 72),
+        "cost": 0,
     },
 }
 
@@ -1575,6 +1601,7 @@ _HISTORY_MARKS = (
     "景氣低迷",
     "鹽害",
     "離島潮",
+    "濃霧",
     # 顧問加成、顧問建議、顧問養成與事件、以及資料驅動成就的達成一覽。
     "顧問",
     "建議：",

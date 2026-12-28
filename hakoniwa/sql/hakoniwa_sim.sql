@@ -635,7 +635,12 @@ INSERT INTO buildings (id, label, category, blurb, auto_pool) VALUES
   -- 第三層：最晚才出現的一批，要等第二層的設施先在島上。
   ('solar_farm', '太陽能農場', '生産', '工業團地之後的太陽能農場，資金與糧食都同時產。', 1),
   ('metro', '地下鐵', '住居', '育兒所之後的地下鐵，人口與稅收一起往上。', 1),
-  ('sky_port', '空中港', '観光', '大船塢之後的空中門戶，觀光收入最高的一層。', 1);
+  ('sky_port', '空中港', '観光', '大船塢之後的空中門戶，觀光收入最高的一層。', 1),
+  -- 第四層：一週之內、對得上軸的島會再長出這四座。社倉專門補信仰島的糧。
+  ('granary', '社倉', '民生', '神社之後的社倉，把祭典餘糧存起來，冬天比較不容易見底。', 1),
+  ('lighthouse', '燈塔', '港湾', '海堤之後的燈塔，夜航與岸邊稅收都比較穩。', 1),
+  ('archive', '文書館', '教育', '大學之後的文書館，把島上的紀錄收成可查的分數。', 1),
+  ('seed_vault', '種子庫', '生産', '大學或農場之後的種子庫，荒年也能留下下一季的種。', 1);
 
 -- 晚期建築的被動產出與島分數（每回合；分數計入島分數）。
 UPDATE buildings SET funds_per_turn = 12, food_per_turn = 6, score = 260
@@ -747,6 +752,17 @@ UPDATE buildings SET funds_per_turn = 18, food_per_turn = 6, score = 400,
   upkeep_per_turn = 9 WHERE id = 'metro';
 UPDATE buildings SET funds_per_turn = 30, food_per_turn = 4, score = 520,
   upkeep_per_turn = 13 WHERE id = 'sky_port';
+
+-- 第四層：社倉偏糧，種子庫也補糧；燈塔與文書館偏資金與分數。
+-- 維持費刻意偏高，後期資金才不會整週貼在流動上限。
+UPDATE buildings SET funds_per_turn = 4, food_per_turn = 8, score = 280,
+  upkeep_per_turn = 6, build_cost = 1200 WHERE id = 'granary';
+UPDATE buildings SET funds_per_turn = 14, food_per_turn = 2, score = 300,
+  upkeep_per_turn = 10, build_cost = 2300 WHERE id = 'lighthouse';
+UPDATE buildings SET funds_per_turn = 10, food_per_turn = 0, score = 340,
+  upkeep_per_turn = 9, build_cost = 2200 WHERE id = 'archive';
+UPDATE buildings SET funds_per_turn = 6, food_per_turn = 14, score = 310,
+  upkeep_per_turn = 8, build_cost = 2150 WHERE id = 'seed_vault';
 
 INSERT INTO spawn_rules (
   id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
@@ -973,6 +989,21 @@ INSERT INTO spawn_rules (
   (92, 'sky_port', 'trd', 12, 4200, 54, 1200, 'dockyard', 1, 5200, 30),
   (93, 'sky_port', 'cul', 10, 3800, 58, 1200, 'opera_house', 1, 5200, 30);
 
+-- 第四層：門檻落在第二層與第三層之間，一週之內對得上軸的島看得到。
+-- 社倉走信仰／福利，燈塔走防災／貿易，文書館走文化／科技，種子庫走科技／人口。
+INSERT INTO spawn_rules (
+  id, building_id, axis_id, weight, chance_bp, min_turn, min_pop,
+  requires_building, max_count, min_funds, min_land
+) VALUES
+  (94, 'granary', 'fai', 14, 5200, 40, 800, 'shrine', 1, 2200, 22),
+  (95, 'granary', 'wel', 10, 4200, 44, 900, 'shrine', 1, 2200, 22),
+  (96, 'lighthouse', 'saf', 12, 4400, 34, 700, 'seawall', 1, 3200, 20),
+  (97, 'lighthouse', 'trd', 10, 3800, 38, 800, 'harbor', 1, 3200, 20),
+  (98, 'archive', 'cul', 12, 4400, 34, 700, 'university', 1, 3400, 20),
+  (99, 'archive', 'sci', 10, 3800, 38, 800, 'university', 1, 3400, 20),
+  (100, 'seed_vault', 'sci', 12, 4400, 36, 750, 'university', 1, 3600, 20),
+  (101, 'seed_vault', 'pop', 10, 4000, 40, 800, 'farm', 1, 3600, 20);
+
 INSERT INTO disasters (id, label, chance_bp, severity_bp_per_land, mark, mark_r, mark_g, mark_b, mark_shape) VALUES
   ('blight', '蟲害', 1800, 350, 'blight', 120, 90, 30, 'circle'),
   ('gale', '強風', 1600, 300, 'gale', 230, 230, 240, 'bar'),
@@ -984,7 +1015,9 @@ INSERT INTO disasters (id, label, chance_bp, severity_bp_per_land, mark, mark_r,
   ('slump', '景氣低迷', 1300, 300, 'slump', 90, 90, 100, 'square'),
   -- 新災：鹽害只打臨海大島的糧食，離島潮直接吃人口，兩者都有自己的印。
   ('salting', '鹽害', 1000, 420, 'salting', 150, 120, 200, 'cross'),
-  ('exodus', '離島潮', 700, 360, 'exodus', 200, 120, 60, 'tri');
+  ('exodus', '離島潮', 700, 360, 'exodus', 200, 120, 60, 'tri'),
+  -- 新災：濃霧吃資金與一點糧食，秋冬比較容易來，印是自己的顏色。
+  ('fog', '濃霧', 850, 280, 'fog', 70, 90, 110, 'circle');
 
 -- stat: funds, food, people, military, or building.
 -- building with a negative amount removes one SQL-placed building.
@@ -1006,7 +1039,9 @@ INSERT INTO disaster_effects (disaster_id, stat, amount) VALUES
   ('salting', 'food', -14),
   ('salting', 'funds', -5),
   ('exodus', 'people', -9),
-  ('exodus', 'funds', -6);
+  ('exodus', 'funds', -6),
+  ('fog', 'funds', -7),
+  ('fog', 'food', -2);
 
 INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('blight', 'saf', -1000),
@@ -1049,7 +1084,12 @@ INSERT INTO disaster_mods (disaster_id, axis_id, chance_delta_bp) VALUES
   ('exodus', 'mil', -900),
   ('exodus', 'pop', 4500),
   ('exodus', 'wel', 4000),
-  ('exodus', 'cul', 2500);
+  ('exodus', 'cul', 2500),
+  -- 濃霧：防災壓低，貿易／擴張／文化比較容易遇上。
+  ('fog', 'saf', -800),
+  ('fog', 'trd', 3500),
+  ('fog', 'exp', 2500),
+  ('fog', 'cul', 2000);
 
 -- 怪獸踐踏的代價：每一個 target 都至少有一列 chance_bp = 10000 的保證損失，
 -- 所以每次踐踏都會真的扣到東西，方針建築仍然不會被拆（只有 level 與 funds／
@@ -1115,7 +1155,7 @@ INSERT INTO seasons (id, label, sort, hours, food_bp, funds_bp, disaster_chance_
   ('spring', '春', 1, 42, 10000, 10000, 0, '產出與災害機率維持原樣'),
   ('summer', '夏', 2, 42, 10800, 11000, 200, '產出最好，但海象差、災害也比較多'),
   ('autumn', '秋', 3, 42, 12000, 9800, -150, '收成最好，稅收略減，災害比較少'),
-  ('winter', '冬', 4, 42, 8500, 8800, 100, '產出最低，疫病與旱魃更容易來');
+  ('winter', '冬', 4, 42, 8500, 8800, 100, '產出最低，疫病、旱魃與濃霧更容易來');
 
 INSERT INTO season_disaster_mods (season_id, disaster_id, chance_delta_bp) VALUES
   ('summer', 'tide', 900),
@@ -1130,7 +1170,10 @@ INSERT INTO season_disaster_mods (season_id, disaster_id, chance_delta_bp) VALUE
   ('winter', 'exodus', 300),
   ('winter', 'blight', -400),
   ('winter', 'tide', -500),
-  ('spring', 'salting', -200);
+  ('spring', 'salting', -200),
+  ('autumn', 'fog', 500),
+  ('winter', 'fog', 700),
+  ('summer', 'fog', -200);
 
 INSERT INTO sim_constants (key, value) VALUES
   ('secondary_percent', '50'),
@@ -1150,13 +1193,13 @@ INSERT INTO sim_constants (key, value) VALUES
   ('upgrade_max_level', '5'),
   -- 都市維護費：每小時從「當回合總收入」抽一個比例。收入越大抽得越多，
   -- 所以島再大也永遠花得掉，且不會把島抽到破產（建設費仍有預算）。
-  ('civic_upkeep_income_bp', '1800'),
+  ('civic_upkeep_income_bp', '2700'),
   ('civic_upkeep_min', '0'),
   ('upgrade_cost_bp', '7000'),
   ('upgrade_score_per_level', '40'),
   ('upgrade_yield_bp', '2500'),
   -- 升級前先留一筆建設準備金，圖鑑才會先填滿。
-  ('upgrade_funds_floor', '6000'),
+  ('upgrade_funds_floor', '4500'),
   -- 災害頻率：每小時抽一次的機率（萬分比）。開局低（安靜的一小時是常態），
   -- 每多一格陸地加一點，上限保證不會變成每小時都有。
   ('disaster_chance_bp', '900'),
