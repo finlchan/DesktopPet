@@ -352,3 +352,17 @@ def run_archipelago(home) -> List[str]:
         _store_neighbor(home, neighbor)
 
     return notes
+
+
+def neighbor_snapshot(home, island_id: str):
+    """Live NPC island for 觀光. None when the id is not a neighbour."""
+    ensure_neighbors(home)
+    blob = (getattr(home, "neighbors", None) or {}).get(str(island_id))
+    if not isinstance(blob, dict):
+        return None
+    from .model import IslandState
+
+    island = IslandState.from_dict(blob)
+    island.island_id = str(island_id)
+    island._skip_archipelago = True
+    return island

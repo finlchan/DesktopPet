@@ -2022,6 +2022,13 @@ def _test_island_relations_and_attacks() -> None:
     # Peace pair should not out-fight the military pair.
     assert len(war_hits) >= len(peace_hits)
 
+    from hakoniwa.relations import neighbor_snapshot
+
+    snap = neighbor_snapshot(peace, "npc-coral")
+    assert snap is not None and snap.island_id == "npc-coral"
+    assert snap.turn == peace.neighbors["npc-coral"]["turn"]
+    assert peace.relations["npc-coral"] > start_iron or peace.relations["npc-coral"] >= 40
+
     # Same seed replays the same relation and the same first attack line.
     random.seed(0)
     again = IslandState.new_game()
