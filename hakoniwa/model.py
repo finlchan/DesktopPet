@@ -1619,6 +1619,10 @@ _HISTORY_MARKS = (
     "顧問",
     "建議：",
     "成就",
+    # 島際關係與交戰。攻擊行帶資金／糧食／人口數字，對帳才加得回去。
+    "島際",
+    "來襲",
+    "警報：",
 )
 
 
@@ -1690,6 +1694,11 @@ class IslandState:
     comments: List[GuestbookEntry] = field(default_factory=list)
     monsters: List[Monster] = field(default_factory=list)
     island_id: str = "home"  # multi-island catalog id (home | demo-* | …)
+    # 鄰島快照、關係分數、稱呼、攻擊冷卻。只有本島（id=home）會跑島際結算。
+    neighbors: Dict[str, Any] = field(default_factory=dict)
+    relations: Dict[str, int] = field(default_factory=dict)
+    relation_bands: Dict[str, str] = field(default_factory=dict)
+    relation_cooldowns: Dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not str(self.created_at or "").strip():
@@ -1713,6 +1722,19 @@ class IslandState:
         except (TypeError, ValueError):
             self.military = 0
         self.codex = _clean_codex(self.codex)
+        self.neighbors = dict(self.neighbors or {})
+        self.relations = {
+            str(k): int(v) for k, v in dict(self.relations or {}).items()
+        }
+        self.relation_bands = {
+            str(k): str(v) for k, v in dict(self.relation_bands or {}).items()
+        }
+        self.relation_cooldowns = {
+            str(k): max(0, int(v))
+            for k, v in dict(self.relation_cooldowns or {}).items()
+        }
+        # 鄰島自己過回合，但不再往下帶一層島際，避免巢狀結算。
+        self._skip_archipelago = str(self.island_id or "home") != "home"
         fresh = not self.cells
         if fresh:
             self.cells = self._new_map()
@@ -4232,6 +4254,10 @@ class IslandState:
         from .advisor import hourly_advice
 
         notes.extend(hourly_advice(self))
+        # 鄰島自主過回合、關係漂移、交惡後互相攻擊。玩家不下攻擊令。
+        from .relations import run_archipelago
+
+        notes.extend(run_archipelago(self))
         self.dialogue_dismissed = ""
 
         self.turn += 1
@@ -4321,6 +4347,22 @@ class IslandState:
             "history": list(self.history[-HISTORY_CAP:]),
             "comments": [c.to_dict() for c in self.comments],
             "monsters": [m.to_dict() for m in self.monsters],
+            "neighbors": dict(self.neighbors or {})
+            if str(self.island_id or "home") == "home"
+            else {},
+            "relations": {str(k): int(v) for k, v in dict(self.relations or {}).items()}
+            if str(self.island_id or "home") == "home"
+            else {},
+            "relation_bands": {
+                str(k): str(v) for k, v in dict(self.relation_bands or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
+            "relation_cooldowns": {
+                str(k): int(v) for k, v in dict(self.relation_cooldowns or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
         }
 
     @classmethod
@@ -4404,6 +4446,25 @@ class IslandState:
         except (TypeError, ValueError):
             raw_military = 0
         raw_codex = data.get("codex") if isinstance(data.get("codex"), list) else []
+        raw_neighbors = data.get("neighbors") if isinstance(data.get("neighbors"), dict) else {}
+        raw_relations: Dict[str, int] = {}
+        if isinstance(data.get("relations"), dict):
+            for key, value in data.get("relations").items():
+                try:
+                    raw_relations[str(key)] = int(value)
+                except (TypeError, ValueError):
+                    continue
+        raw_bands: Dict[str, str] = {}
+        if isinstance(data.get("relation_bands"), dict):
+            for key, value in data.get("relation_bands").items():
+                raw_bands[str(key)] = str(value)
+        raw_cool: Dict[str, int] = {}
+        if isinstance(data.get("relation_cooldowns"), dict):
+            for key, value in data.get("relation_cooldowns").items():
+                try:
+                    raw_cool[str(key)] = max(0, int(value))
+                except (TypeError, ValueError):
+                    continue
         state = cls(
             size=size,
             turn=int(data.get("turn") or 1),
@@ -4447,6 +4508,10 @@ class IslandState:
             comments=_parse_comments(data.get("comments")),
             monsters=_parse_monsters(data.get("monsters"), size),
             island_id=str(raw_id).strip() or "home",
+            neighbors=dict(raw_neighbors),
+            relations=raw_relations,
+            relation_bands=raw_bands,
+            relation_cooldowns=raw_cool,
         )
         # Drop monsters that somehow landed on non-land (corrupt save).
         state.monsters = [

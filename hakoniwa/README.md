@@ -84,6 +84,7 @@ The player picks **one primary and one secondary** policy. The island then runs 
 | Long run | `food_per_land` / `funds_per_land` give every axis pair a small yield, growth stops at the food supply, and the island buys a coastal plot when no plot is free. A 168-hour headless run keeps funds/food/population non-negative, fills the codex, and leaves no repeated hours |
 | Direction | 資訊 → 島嶼方針. Online, the pair is `POST /api/v1/island/direction` onto the live island so the next hour uses it. 建築 opens 建築圖鑑（已見／未見） |
 | Seed | `sim_seed` is stored on the island. Same seed + same two policies replay the same autonomous rolls |
+| Neighbours | After the home hour, SQL neighbour islands (`island_relations.sql`) take their own turn. Relation drifts from both primary axes. At 交惡 the system rolls raids, blockades, and strikes; the player does not order the attack. Damage lands on 資金／糧食／人口／軍備 and is written into 歷史記錄 |
 
 Check: `python -m hakoniwa.autonomy_smoke`
 
