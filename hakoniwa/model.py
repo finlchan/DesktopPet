@@ -1725,6 +1725,8 @@ class IslandState:
             self.military = max(0, int(self.military or 0))
         except (TypeError, ValueError):
             self.military = 0
+        self._spend_floor = 0
+        self._military_floor = 0
         self.codex = _clean_codex(self.codex)
         self.neighbors = dict(self.neighbors or {})
         self.relations = {
@@ -3986,9 +3988,29 @@ class IslandState:
                     total += building_upkeep(cell.building)
         return total
 
+    def war_spend_floor(self) -> int:
+        return max(0, int(getattr(self, "_spend_floor", 0) or 0))
+
+    def spendable_funds(self) -> int:
+        return max(0, int(self.funds) - self.war_spend_floor())
+
+    def take_funds(self, amount: int) -> int:
+        """Spend up to ``amount`` without crossing the war funds floor."""
+        spent = min(max(0, int(amount)), self.spendable_funds())
+        self.funds = int(self.funds) - spent
+        return spent
+
     def next_turn(self) -> List[str]:
         """Advance one turn: economy → forests → settlements → disasters → monsters."""
         notes: List[str] = []
+        # 鄰島的下限由本島島際結算在 next_turn 之前寫上，這裡不能清掉。
+        if str(self.island_id or "") == "home" and not getattr(self, "_skip_archipelago", False):
+            from .relations import war_floors_for
+
+            self._spend_floor, self._military_floor = war_floors_for(self, "home")
+        else:
+            self._spend_floor = max(0, int(getattr(self, "_spend_floor", 0) or 0))
+            self._military_floor = max(0, int(getattr(self, "_military_floor", 0) or 0))
         farms = self.building_count("farm")
         factories = self.building_count("factory")
         quarries = self.building_count("quarry")
@@ -4059,7 +4081,13 @@ class IslandState:
         if bonus_food:
             self.food += bonus_food
             notes.append(f"秘書與農業研發 糧食 +{bonus_food}")
-        self.funds += funds_gain
+        planned_gain = funds_gain
+        if funds_gain >= 0:
+            self.funds += funds_gain
+        else:
+            funds_gain = -self.take_funds(-funds_gain)
+            if late_upkeep and funds_gain > planned_gain:
+                late_upkeep = max(0, late_upkeep - (funds_gain - planned_gain))
         notes.append(
             f"農場×{farms} 產糧 +{food_gain - aqua_food - self_food - late_food}；"
             f"工場×{factories} 產資 +{factory_funds}；"
@@ -4126,16 +4154,21 @@ class IslandState:
             notes.append(f"秘書政務效率 +{efficiency}")
         upkeep = self.secretary_upkeep()
         if upkeep:
-            self.funds += upkeep
-            notes.append(f"秘書維護 {upkeep}")
+            if upkeep < 0:
+                upkeep = -self.take_funds(-upkeep)
+            else:
+                self.funds += upkeep
+            if upkeep:
+                notes.append(f"秘書維護 {upkeep}")
 
         # 都市維護費：抽當回合總收入的一個比例。島越大收入越高，維護費
         # 也越高，所以後期資金不會停在流動上限，也不會被抽到破產。
         gross = max(0, self.funds - funds_at_economy)
         civic = self.civic_upkeep(gross)
         if civic:
-            self.funds = max(0, self.funds - civic)
-            notes.append(f"都市維護費 資金 -{civic}")
+            civic = self.take_funds(civic)
+            if civic:
+                notes.append(f"都市維護費 資金 -{civic}")
 
         # 流動資金軟上限：有銀行緩衝／無銀行捨棄.
         notes.extend(self._apply_funds_cap())

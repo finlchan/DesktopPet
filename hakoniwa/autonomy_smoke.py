@@ -1974,6 +1974,7 @@ def _test_island_relations_and_attacks() -> None:
     from hakoniwa.simdb import (
         RELATIONS_SQL_PATH,
         connect,
+        constant_int,
         neighbor_island_rows,
     )
 
@@ -2059,7 +2060,11 @@ def _test_island_relations_and_attacks() -> None:
     assert any("鐵礁島" in n and "松風島" in n for n in peer_hits), peer_hits
     pine_after = peers.neighbors["npc-pine"]
     iron_after = peers.neighbors["npc-iron"]
+    funds_floor = constant_int("relation_funds_floor", 400)
+    military_floor = constant_int("relation_military_floor", 2)
     assert int(pine_after["funds"]) >= 0 and int(iron_after["funds"]) >= 0
+    assert int(pine_after["military"]) >= military_floor, pine_after["military"]
+    assert int(iron_after["military"]) >= military_floor, iron_after["military"]
     assert (
         int(pine_after["funds"]),
         int(pine_after["military"]),

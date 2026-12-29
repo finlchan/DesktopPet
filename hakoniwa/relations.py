@@ -189,6 +189,13 @@ def _apply_hit(defender, stat: str, delta: int) -> int:
                 hit = min(hit, cap)
             setattr(defender, attr, current - hit)
             return -hit
+    if stat == "military" and delta < 0:
+        floor = constant_int("relation_military_floor", 0)
+        if current <= floor:
+            return 0
+        hit = min(-delta, current - floor)
+        setattr(defender, attr, current - hit)
+        return -hit
     if stat == "people":
         floor = constant_int("relation_people_floor", 0)
         if delta < 0:
@@ -258,7 +265,8 @@ def _resolve_attack(
 ) -> Tuple[str, Dict[str, int]]:
     cost = max(0, int(attack["military_cost"]))
     if cost:
-        attacker.military = max(0, int(attacker.military) - cost)
+        floor = constant_int("relation_military_floor", 0)
+        attacker.military = max(floor, int(attacker.military) - cost)
     keep_bp = _defense_keep_bp(defender)
     landed: Dict[str, int] = {}
     for row in island_attack_effects(str(attack["id"])):
@@ -390,6 +398,7 @@ def run_archipelago(home) -> List[str]:
         neighbor = _load_neighbor(home, nid)
         if neighbor is None:
             continue
+        neighbor._spend_floor, neighbor._military_floor = war_floors_for(home, nid)
         neighbor.next_turn()
         _store_neighbor(home, neighbor)
 
@@ -412,6 +421,7 @@ def run_archipelago(home) -> List[str]:
         _store_neighbor(home, neighbor)
 
     notes.extend(_settle_neighbor_pairs(home))
+    notes.extend(_recover_war_military(home))
     return notes
 
 
@@ -501,6 +511,58 @@ def _maybe_pair_attack(home, left, right, relation: int, cooldown: int):
         cooldown = constant_int("relation_attack_cooldown", 4)
         relation = _clamp_relation(int(relation) - 3)
     return notes, cooldown, relation
+
+
+def war_floors_for(home, island_id: str) -> Tuple[int, int]:
+    """Funds and military floors while this island is in a hostile relation."""
+    if not _island_at_war(home, island_id):
+        return 0, 0
+    return (
+        constant_int("relation_funds_floor", 0),
+        constant_int("relation_military_floor", 0),
+    )
+
+
+def _island_at_war(home, island_id: str) -> bool:
+    hostile = constant_int("relation_hostile", -40)
+    island_id = str(island_id)
+    if island_id == "home":
+        return any(int(score) <= hostile for score in (home.relations or {}).values())
+    if int((home.relations or {}).get(island_id, 0)) <= hostile:
+        return True
+    for key, score in (getattr(home, "pair_relations", None) or {}).items():
+        if island_id in str(key).split("|") and int(score) <= hostile:
+            return True
+    return False
+
+
+def _recover_war_military(home) -> List[str]:
+    """Hostile islands rebuild a little military so fighting does not empty them."""
+    notes: List[str] = []
+    step = constant_int("relation_military_recover", 0)
+    floor = constant_int("relation_military_floor", 0)
+    if step <= 0:
+        return notes
+    starts = {str(row["id"]): int(row["start_military"]) for row in neighbor_island_rows()}
+    if _island_at_war(home, "home"):
+        target = max(floor, int(home.military))
+        # 本島方針自己會加軍備；只在被打到下限時補回，避免停在 0。
+        if int(home.military) < floor:
+            gain = min(step, floor - int(home.military))
+            home.military = int(home.military) + gain
+            notes.append(f"島際整備：軍備 +{gain}")
+        del target
+    for nid in list(home.neighbors.keys()):
+        if not _island_at_war(home, nid):
+            continue
+        neighbor = _load_neighbor(home, nid)
+        if neighbor is None:
+            continue
+        target = max(floor, starts.get(nid, floor))
+        if int(neighbor.military) < target:
+            neighbor.military = min(target, int(neighbor.military) + step)
+            _store_neighbor(home, neighbor)
+    return notes
 
 
 def neighbor_snapshot(home, island_id: str):

@@ -142,7 +142,8 @@ def _reclaim_land(state) -> str:
     from .model import Cell
 
     cost = constant_int("land_reclaim_funds", 0)
-    if cost <= 0 or int(state.funds) < cost:
+    spendable = state.spendable_funds() if hasattr(state, "spendable_funds") else int(state.funds)
+    if cost <= 0 or spendable < cost:
         return ""
     # Shallow first (cheapest step), then sea; both must touch land. Keep a
     # shallow ring so the island never loses its 淺灘 coast entirely.
@@ -214,7 +215,8 @@ def _eligible_rules(
             continue
         if int(rule["weight"]) <= 0:
             continue
-        if affordable and building_build_cost(kind, state.land_count()) > int(state.funds):
+        spendable = state.spendable_funds() if hasattr(state, "spendable_funds") else int(state.funds)
+        if affordable and building_build_cost(kind, state.land_count()) > spendable:
             # Too expensive this hour. Skip it so a cheaper building can go
             # up instead of the hour being wasted.
             continue
@@ -358,7 +360,8 @@ def _try_spawn(state) -> Tuple[str, str]:
     from .simdb import building_build_cost
 
     cost = building_build_cost(kind, state.land_count())
-    if cost > int(state.funds):
+    spendable = state.spendable_funds() if hasattr(state, "spendable_funds") else int(state.funds)
+    if cost > spendable:
         return "", reclaimed
     i, j = cell
     state.funds = int(state.funds) - cost
@@ -417,7 +420,8 @@ def _try_upgrade(state) -> str:
             # Bigger islands pay more for the same works, same rule as builds.
             extra = max(0, land - BASELINE_LAND)
             price += (price * constant_int("building_cost_land_bp", 0) * extra) // 10000
-            if price <= int(state.funds):
+            spendable = state.spendable_funds() if hasattr(state, "spendable_funds") else int(state.funds)
+            if price <= spendable:
                 candidates.append((price, i, j, cell))
     if not candidates:
         return ""
@@ -676,21 +680,34 @@ def _clip_delta(current: int, delta: int, lo: int = 0, hi: Optional[int] = None)
 
 def _landed_totals(state, total: Dict[str, int]) -> Dict[str, int]:
     """Deltas the 方向 line should print: what the meters actually accept."""
+    funds_lo = state.war_spend_floor() if hasattr(state, "war_spend_floor") else 0
+    military_lo = max(0, int(getattr(state, "_military_floor", 0) or 0))
     return {
-        "funds": _clip_delta(state.funds, total["funds"]),
+        "funds": _clip_delta(state.funds, total["funds"], lo=funds_lo),
         "food": _clip_delta(state.food, total["food"]),
         "people": _clip_delta(state.population, total["people"], hi=20000),
-        "military": _clip_delta(state.military, total["military"], hi=9999),
+        "military": _clip_delta(state.military, total["military"], lo=military_lo, hi=9999),
     }
 
 
 def _apply_totals(state, total: Dict[str, int]) -> None:
     """Apply policy and disaster deltas. Food, funds, and population stay at 0 or above."""
     landed = _landed_totals(state, total)
-    state.funds = max(0, int(state.funds) + landed["funds"])
+    funds_lo = state.war_spend_floor() if hasattr(state, "war_spend_floor") else 0
+    military_lo = max(0, int(getattr(state, "_military_floor", 0) or 0))
+    funds_before = int(state.funds)
+    military_before = int(state.military)
+    funds_now = funds_before + landed["funds"]
+    military_now = military_before + landed["military"]
+    # 下限只擋住繼續往下扣，不會把已經低於下限的資金或軍備補上去。
+    if funds_lo and funds_before >= funds_lo:
+        funds_now = max(funds_lo, funds_now)
+    if military_lo and military_before >= military_lo:
+        military_now = max(military_lo, military_now)
+    state.funds = max(0, funds_now)
     state.food = max(0, int(state.food) + landed["food"])
     state.population = max(0, min(20000, int(state.population) + landed["people"]))
-    state.military = max(0, min(9999, int(state.military) + landed["military"]))
+    state.military = max(0, min(9999, military_now))
 
 
 def _format_line(

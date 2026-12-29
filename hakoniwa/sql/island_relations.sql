@@ -124,8 +124,12 @@ INSERT INTO sim_constants (key, value) VALUES
   ('relation_food_floor', '80'),
   ('relation_food_hit_cap', '4'),
   ('relation_people_floor', '40'),
-  -- 攻擊扣資金時留下的下限，晚期成就解鎖的手蓋建築才付得起工程費。
+  -- 交惡之後的資金下限。攻擊扣款與之後的建設、維護、災害、踐踏都不能再往下花。
   ('relation_funds_floor', '400'),
+  -- 交惡之後軍備不打到 0，松風島這類不加軍備的方針還能繼續襲擾。
+  ('relation_military_floor', '2'),
+  -- 交惡島每小時把軍備補回開局值，最多補這麼多。
+  ('relation_military_recover', '1'),
   -- 軍備放大傷害時最多算到這麼多，避免後期軍備把一次襲擾打成掏空。
   ('relation_scale_military_cap', '40'),
   -- 攻擊打掉的人口裡，有多少以難民身分流到攻方。5000 = 一半。
