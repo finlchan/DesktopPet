@@ -249,7 +249,13 @@ def _pick_attack(relation: int, attacker, rng) -> Optional[object]:
     return chosen
 
 
-def _resolve_attack(attacker, defender, attack, home_is_defender: bool) -> Tuple[str, Dict[str, int]]:
+def _resolve_attack(
+    attacker,
+    defender,
+    attack,
+    home_is_defender: bool,
+    peer: bool = False,
+) -> Tuple[str, Dict[str, int]]:
     cost = max(0, int(attack["military_cost"]))
     if cost:
         attacker.military = max(0, int(attacker.military) - cost)
@@ -261,20 +267,68 @@ def _resolve_attack(attacker, defender, attack, home_is_defender: bool) -> Tuple
             raw = -(((-raw) * keep_bp + 5000) // 10000)
         landed[str(row["stat"])] = _apply_hit(defender, str(row["stat"]), raw)
     label = str(attack["label"])
-    if home_is_defender:
+    if peer:
+        line = f"島際交戰：{attacker.name}對{defender.name}發動{label}"
+    elif home_is_defender:
         line = f"島際來襲：{attacker.name}對本島發動{label}"
     else:
         line = f"島際出擊：本島對{defender.name}發動{label}"
     detail = _format_deltas(landed)
-    if home_is_defender and detail:
+    if home_is_defender and not peer and detail:
         # 本島量表有動，數字寫進歷史記錄，對帳才加得回去。
         line += f"；{detail}"
     elif detail:
-        # 出擊打在鄰島上。不要寫成「資金 -N」，否則本島對帳會把鄰島的損失算進來。
+        # 打在鄰島上。不要寫成「資金 -N」，否則本島對帳會把鄰島的損失算進來。
         line += "；對方受損"
-    if cost and not home_is_defender:
+    if cost and not home_is_defender and not peer:
         line += f"；軍備 -{cost}"
+    scar = _leave_scar(defender, str(attack["id"]))
+    if scar:
+        line += f"；{scar}"
     return line, landed
+
+
+def _leave_scar(defender, attack_id: str) -> str:
+    """Leave a mark on one land cell. Uses the existing disaster-mark fields."""
+    cells = [
+        (i, j)
+        for i in range(defender.size)
+        for j in range(defender.size)
+        if defender.is_land(i, j) and not defender.cell(i, j).mark
+    ]
+    if not cells:
+        return ""
+    rng = turn_rng(int(defender.sim_seed), int(defender.turn), f"scar:{attack_id}")
+    i, j = cells[rng.randrange(len(cells))]
+    cell = defender.cell(i, j)
+    # 砲擊留彈坑；其餘攻擊在空地上留既有災害印，不另做畫法。
+    if attack_id == "strike" and cell.terrain in ("dirt", "grass") and not cell.building:
+        cell.terrain = "crater"
+        return f"彈坑 ({i},{j})"
+    cell.mark = "raid"
+    cell.mark_shape = "cross"
+    cell.mark_color = (160, 48, 48)
+    return f"戰痕 ({i},{j})"
+
+
+def _move_refugees(attacker, defender, landed: Dict[str, int], home) -> str:
+    """Half of the people an attack drove off settle on the attacking island."""
+    lost = -int(landed.get("people", 0) or 0)
+    if lost <= 0:
+        return ""
+    share = max(0, constant_int("relation_refugee_share_bp", 0))
+    # 打掉 1 人時一半仍要能走成 1 名難民，否則封鎖／砲擊永遠沒有人流動。
+    moved = (lost * share + 5000) // 10000 if share else 0
+    room = max(0, 20000 - int(attacker.population))
+    moved = min(moved, room, lost)
+    if moved <= 0:
+        return ""
+    attacker.population = int(attacker.population) + moved
+    if attacker is home:
+        return f"島際難民：從{defender.name}流入本島，人口 +{moved}"
+    if defender is home:
+        return f"島際難民：本島有人逃往{attacker.name}"
+    return f"島際難民：{defender.name}有人逃往{attacker.name}"
 
 
 def _maybe_attack(home, neighbor, relation: int, cooldown: int) -> Tuple[List[str], int]:
@@ -295,6 +349,9 @@ def _maybe_attack(home, neighbor, relation: int, cooldown: int) -> Tuple[List[st
     if incoming is not None:
         line, landed = _resolve_attack(neighbor, home, incoming, True)
         notes.append(line)
+        refugee = _move_refugees(neighbor, home, landed, home)
+        if refugee:
+            notes.append(refugee)
         if any(landed.values()):
             # 警報行不重複寫資金／糧食數字，避免歷史記錄對帳加兩次。
             notes.append(f"警報：{neighbor.name}對本島發動{incoming['label']}")
@@ -303,8 +360,11 @@ def _maybe_attack(home, neighbor, relation: int, cooldown: int) -> Tuple[List[st
     rng_h = turn_rng(int(home.sim_seed), int(home.turn), f"atk:{neighbor.island_id}:out")
     outgoing = _pick_attack(relation, home, rng_h)
     if outgoing is not None:
-        line, _landed = _resolve_attack(home, neighbor, outgoing, False)
+        line, landed = _resolve_attack(home, neighbor, outgoing, False)
         notes.append(line)
+        refugee = _move_refugees(home, neighbor, landed, home)
+        if refugee:
+            notes.append(refugee)
         fired = True
 
     if fired:
@@ -351,7 +411,96 @@ def run_archipelago(home) -> List[str]:
         home.relation_cooldowns[nid] = cool
         _store_neighbor(home, neighbor)
 
+    notes.extend(_settle_neighbor_pairs(home))
     return notes
+
+
+def _pair_key(a: str, b: str) -> str:
+    left, right = sorted((str(a), str(b)))
+    return f"{left}|{right}"
+
+
+def _settle_neighbor_pairs(home) -> List[str]:
+    """Neighbour islands drift and fight each other, not only the home island."""
+    notes: List[str] = []
+    ids = sorted(home.neighbors.keys())
+    start = constant_int("relation_start", 18)
+    pairs = dict(getattr(home, "pair_relations", None) or {})
+    bands = dict(getattr(home, "pair_bands", None) or {})
+    cools = dict(getattr(home, "pair_cooldowns", None) or {})
+    for i, left_id in enumerate(ids):
+        for right_id in ids[i + 1 :]:
+            key = _pair_key(left_id, right_id)
+            left = _load_neighbor(home, left_id)
+            right = _load_neighbor(home, right_id)
+            if left is None or right is None:
+                continue
+            before = int(pairs.get(key, start))
+            after = _clamp_relation(
+                before + relation_drift(_primary_axis(left), _primary_axis(right))
+            )
+            pairs[key] = after
+            label = band_label(after)
+            prev = str(bands.get(key) or band_label(before))
+            bands[key] = label
+            if label != prev:
+                notes.append(
+                    f"島際：{left.name}與{right.name}關係轉為{label}（{after}）"
+                )
+            cool = int(cools.get(key, 0))
+            attack_notes, cool, after = _maybe_pair_attack(
+                home, left, right, after, cool
+            )
+            pairs[key] = after
+            bands[key] = band_label(after)
+            cools[key] = cool
+            notes.extend(attack_notes)
+            _store_neighbor(home, left)
+            _store_neighbor(home, right)
+    home.pair_relations = pairs
+    home.pair_bands = bands
+    home.pair_cooldowns = cools
+    return notes
+
+
+def _maybe_pair_attack(home, left, right, relation: int, cooldown: int):
+    notes: List[str] = []
+    hostile = constant_int("relation_hostile", -40)
+    min_turn = constant_int("relation_attack_min_turn", 8)
+    if int(home.turn) < min_turn or int(relation) > hostile:
+        return notes, cooldown, relation
+    if cooldown > 0:
+        return notes, cooldown - 1, relation
+
+    fired = False
+    rng_l = turn_rng(
+        int(home.sim_seed), int(home.turn), f"pair:{left.island_id}:{right.island_id}"
+    )
+    hit_r = _pick_attack(relation, left, rng_l)
+    if hit_r is not None:
+        line, landed = _resolve_attack(left, right, hit_r, False, peer=True)
+        notes.append(line)
+        refugee = _move_refugees(left, right, landed, home)
+        if refugee:
+            notes.append(refugee)
+        fired = True
+
+    rng_r = turn_rng(
+        int(home.sim_seed), int(home.turn), f"pair:{right.island_id}:{left.island_id}"
+    )
+    hit_l = _pick_attack(relation, right, rng_r)
+    if hit_l is not None:
+        line, landed = _resolve_attack(right, left, hit_l, False, peer=True)
+        notes.append(line)
+        refugee = _move_refugees(right, left, landed, home)
+        if refugee:
+            notes.append(refugee)
+        fired = True
+
+    if fired:
+        cooldown = constant_int("relation_attack_cooldown", 4)
+        relation = _clamp_relation(int(relation) - 3)
+    return notes, cooldown, relation
 
 
 def neighbor_snapshot(home, island_id: str):

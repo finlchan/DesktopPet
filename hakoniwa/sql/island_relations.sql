@@ -64,7 +64,7 @@ INSERT INTO neighbor_islands (
   start_funds, start_food, start_people, start_military, sim_seed, sort
 ) VALUES
   ('npc-coral', '珊瑚灘島', 'trd_08', 'wel_04', 900, 720, 160, 2, 101, 1),
-  ('npc-pine',  '松風島',   'cul_01', 'fai_03', 820, 680, 130, 1, 202, 2),
+  ('npc-pine',  '松風島',   'cul_01', 'fai_03', 820, 680, 130, 3, 202, 2),
   ('npc-iron',  '鐵礁島',   'mil_03', 'exp_05', 1100, 540, 210, 14, 303, 3);
 
 INSERT INTO axis_temper (axis_id, hostility, affinity) VALUES
@@ -127,4 +127,6 @@ INSERT INTO sim_constants (key, value) VALUES
   -- 攻擊扣資金時留下的下限，晚期成就解鎖的手蓋建築才付得起工程費。
   ('relation_funds_floor', '400'),
   -- 軍備放大傷害時最多算到這麼多，避免後期軍備把一次襲擾打成掏空。
-  ('relation_scale_military_cap', '40');
+  ('relation_scale_military_cap', '40'),
+  -- 攻擊打掉的人口裡，有多少以難民身分流到攻方。5000 = 一半。
+  ('relation_refugee_share_bp', '5000');

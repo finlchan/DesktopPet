@@ -5246,9 +5246,12 @@ def test_sql_disaster_marks_map():
             if cell.mark
         }
         fresh = current - previous_marks
-        if fresh:
+        disaster_fresh = [
+            item for item in fresh if disaster_visual(item[2]) is not None
+        ]
+        if disaster_fresh:
             strikes += 1
-            mark = fresh.pop()[2]
+            mark = disaster_fresh[0][2]
             visual = disaster_visual(mark)
             assert str(visual["label"]) in direction, (direction, mark)
             if strikes >= 2:
@@ -5799,7 +5802,7 @@ def test_different_disaster_marks_stay():
             cell.mark
             for row in state.cells
             for cell in row
-            if cell.mark
+            if cell.mark and disaster_visual(cell.mark) is not None
         }
         if len(marks) >= 2:
             break
@@ -5814,7 +5817,11 @@ def test_different_disaster_marks_stay():
                 found.setdefault(cell.mark, []).append((i, j, cell))
         return found
 
-    scars = _scars(state)
+    scars = {
+        mark: places
+        for mark, places in _scars(state).items()
+        if disaster_visual(mark) is not None
+    }
     # Different disasters leave different marks, and none is painted over.
     assert len(scars) >= 2, {k: len(v) for k, v in scars.items()}
     colors = {}
@@ -5843,7 +5850,11 @@ def test_different_disaster_marks_stay():
         save_island(state, path)
         loaded = load_island(path)
     assert loaded is not None
-    kept = _scars(loaded)
+    kept = {
+        mark: places
+        for mark, places in _scars(loaded).items()
+        if disaster_visual(mark) is not None
+    }
     assert set(kept) == set(scars)
     for mark, places in kept.items():
         for i, j, cell in places:
@@ -6489,7 +6500,13 @@ def test_week_history_reconciles_with_reel():
         policy = sum(
             posted(line, "人口") for line in state.history if "方向：" in line
         )
-        assert start_pop + stub - starved + policy == state.population, pair
+        refugees = sum(
+            int(match.group(1))
+            for line in state.history
+            if "島際難民" in line
+            for match in re.finditer(r"人口 \+(\d+)", line)
+        )
+        assert start_pop + stub - starved + policy + refugees == state.population, pair
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:

@@ -1699,6 +1699,10 @@ class IslandState:
     relations: Dict[str, int] = field(default_factory=dict)
     relation_bands: Dict[str, str] = field(default_factory=dict)
     relation_cooldowns: Dict[str, int] = field(default_factory=dict)
+    # 鄰島彼此的關係。鍵是兩個 id 依字母排序後用 | 接起來。
+    pair_relations: Dict[str, int] = field(default_factory=dict)
+    pair_bands: Dict[str, str] = field(default_factory=dict)
+    pair_cooldowns: Dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not str(self.created_at or "").strip():
@@ -1732,6 +1736,16 @@ class IslandState:
         self.relation_cooldowns = {
             str(k): max(0, int(v))
             for k, v in dict(self.relation_cooldowns or {}).items()
+        }
+        self.pair_relations = {
+            str(k): int(v) for k, v in dict(self.pair_relations or {}).items()
+        }
+        self.pair_bands = {
+            str(k): str(v) for k, v in dict(self.pair_bands or {}).items()
+        }
+        self.pair_cooldowns = {
+            str(k): max(0, int(v))
+            for k, v in dict(self.pair_cooldowns or {}).items()
         }
         # 鄰島自己過回合，但不再往下帶一層島際，避免巢狀結算。
         self._skip_archipelago = str(self.island_id or "home") != "home"
@@ -4363,6 +4377,21 @@ class IslandState:
             }
             if str(self.island_id or "home") == "home"
             else {},
+            "pair_relations": {
+                str(k): int(v) for k, v in dict(self.pair_relations or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
+            "pair_bands": {
+                str(k): str(v) for k, v in dict(self.pair_bands or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
+            "pair_cooldowns": {
+                str(k): int(v) for k, v in dict(self.pair_cooldowns or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
         }
 
     @classmethod
@@ -4465,6 +4494,24 @@ class IslandState:
                     raw_cool[str(key)] = max(0, int(value))
                 except (TypeError, ValueError):
                     continue
+        raw_pair_rel: Dict[str, int] = {}
+        if isinstance(data.get("pair_relations"), dict):
+            for key, value in data.get("pair_relations").items():
+                try:
+                    raw_pair_rel[str(key)] = int(value)
+                except (TypeError, ValueError):
+                    continue
+        raw_pair_bands: Dict[str, str] = {}
+        if isinstance(data.get("pair_bands"), dict):
+            for key, value in data.get("pair_bands").items():
+                raw_pair_bands[str(key)] = str(value)
+        raw_pair_cool: Dict[str, int] = {}
+        if isinstance(data.get("pair_cooldowns"), dict):
+            for key, value in data.get("pair_cooldowns").items():
+                try:
+                    raw_pair_cool[str(key)] = max(0, int(value))
+                except (TypeError, ValueError):
+                    continue
         state = cls(
             size=size,
             turn=int(data.get("turn") or 1),
@@ -4512,6 +4559,9 @@ class IslandState:
             relations=raw_relations,
             relation_bands=raw_bands,
             relation_cooldowns=raw_cool,
+            pair_relations=raw_pair_rel,
+            pair_bands=raw_pair_bands,
+            pair_cooldowns=raw_pair_cool,
         )
         # Drop monsters that somehow landed on non-land (corrupt save).
         state.monsters = [

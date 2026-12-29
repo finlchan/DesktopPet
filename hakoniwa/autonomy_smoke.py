@@ -665,6 +665,12 @@ def _test_advisor_history_reconciles() -> None:
         people = sum(
             posted(line, "人口") for line in state.history if "方向：" in line
         )
+        refugees = sum(
+            int(m.group(1))
+            for line in state.history
+            if "島際難民" in line
+            for m in re.finditer(r"人口 \+(\d+)", line)
+        )
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:
@@ -681,7 +687,7 @@ def _test_advisor_history_reconciles() -> None:
         start = IslandState.new_game()
         assert start.food + food == state.food, (pair, start.food + food, state.food)
         assert (
-            start.population + stub - starved + people == state.population
+            start.population + stub - starved + people + refugees == state.population
         ), (pair, state.population)
         start_cash = start.funds + start.bank_deposit
         assert start_cash + cash == state.funds + state.bank_deposit, (
@@ -2028,6 +2034,43 @@ def _test_island_relations_and_attacks() -> None:
     assert snap is not None and snap.island_id == "npc-coral"
     assert snap.turn == peace.neighbors["npc-coral"]["turn"]
     assert peace.relations["npc-coral"] > start_iron or peace.relations["npc-coral"] >= 40
+
+    # Neighbours also fight each other. Iron vs pine drifts hostile on its own.
+    assert relation_drift("mil", "cul") < 0
+    assert relation_drift("trd", "cul") > 0
+    random.seed(0)
+    peers = IslandState.new_game()
+    peers.sim_seed = 11
+    assert peers.set_direction("trd_08", "wel_04") == "ok"
+    peer_notes = []
+    pine_before = None
+    for hour in range(72):
+        peer_notes.extend(peers.next_turn())
+        if hour == 0:
+            pine_before = (
+                int(peers.neighbors["npc-pine"]["funds"]),
+                int(peers.neighbors["npc-pine"]["military"]),
+                int(peers.neighbors["npc-pine"]["population"]),
+            )
+    pair_key = "npc-iron|npc-pine"
+    assert peers.pair_relations[pair_key] <= -40, peers.pair_relations
+    peer_hits = [n for n in peer_notes if n.startswith("島際交戰")]
+    assert peer_hits, peer_notes[-16:]
+    assert any("鐵礁島" in n and "松風島" in n for n in peer_hits), peer_hits
+    pine_after = peers.neighbors["npc-pine"]
+    iron_after = peers.neighbors["npc-iron"]
+    assert int(pine_after["funds"]) >= 0 and int(iron_after["funds"]) >= 0
+    assert (
+        int(pine_after["funds"]),
+        int(pine_after["military"]),
+        int(pine_after["population"]),
+    ) != pine_before
+    assert any("島際交戰" in line for line in peers.history)
+    assert any("島際難民" in line for line in peers.history), peers.history[-20:]
+    # Coral and pine stay friendlier than iron and pine.
+    assert peers.pair_relations["npc-coral|npc-pine"] > peers.pair_relations[pair_key]
+    loaded_peers = IslandState.from_dict(peers.to_dict())
+    assert loaded_peers.pair_relations == peers.pair_relations
 
     # Same seed replays the same relation and the same first attack line.
     random.seed(0)

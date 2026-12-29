@@ -2473,6 +2473,8 @@ def _cell_disaster_line(cell) -> str:
         return ""
     from .simdb import disaster_visual
 
+    if mark == "raid":
+        return "\n戰痕"
     visual = disaster_visual(mark)
     name = str(visual["label"]) if visual is not None else mark
     return f"\n災害：{name}"
