@@ -398,6 +398,20 @@ def _land_tax(state) -> int:
     return constant_int("funds_per_land", 0) * state.land_count()
 
 
+def _autonomy_delta(notes, word: str) -> int:
+    """Meter change posted by this hour's 自主： command lines."""
+    import re
+
+    total = 0
+    for note in notes:
+        text = str(note)
+        if not text.startswith("自主："):
+            continue
+        for match in re.finditer(word + r" ([+-]\d+)", text):
+            total += int(match.group(1))
+    return total
+
+
 def _land_food(state) -> int:
     """每格陸地的基本糧食（SQL：food_per_land）."""
     from hakoniwa.simdb import constant_int
@@ -534,6 +548,8 @@ def test_new_island_and_loop():
 
     food_before = state.food
     funds_before = state.funds
+    land_food = _land_food(state)
+    land_tax = _land_tax(state)
     farms = state.building_count("farm")
     factories = state.building_count("factory")
     notes = state.next_turn()
@@ -545,11 +561,11 @@ def test_new_island_and_loop():
     assert farms == 1
     # pop=100 fills 1 farm (100 slots) → full food yield.
     assert state.food == food_before + _guided_food(
-        farms * FOOD_PER_FARM + _land_food(state)
-    ) - 20
+        farms * FOOD_PER_FARM + land_food
+    ) - 20 + _autonomy_delta(notes, "糧食")
     assert state.funds == funds_before + _alice_funds(
-        factories * FUNDS_PER_FACTORY + _land_tax(state)
-    )
+        factories * FUNDS_PER_FACTORY + land_tax
+    ) + _autonomy_delta(notes, "資金")
     assert state.food > 0
 
 
@@ -1023,21 +1039,26 @@ def test_mountain_quarry_labor():
         state.population = 100
         food_before = state.food
         funds_before = state.funds
+        land_food = _land_food(state)
+        land_tax = _land_tax(state)
         notes = state.next_turn()
         assert any("勞動：" in n and "採掘場 0/" in n for n in notes)
         assert state.food == food_before + _guided_food(
-            FOOD_PER_FARM + _land_food(state)
-        ) - 20
-        assert state.funds == funds_before + _alice_funds(_land_tax(state))
+            FOOD_PER_FARM + land_food
+        ) - 20 + _autonomy_delta(notes, "糧食")
+        assert state.funds == funds_before + _alice_funds(land_tax) + _autonomy_delta(
+            notes, "資金"
+        )
 
         # With spare labor after farm, quarry produces full funds.
         state.population = LABOR_PER_FARM + LABOR_PER_QUARRY  # 600
         funds_before = state.funds
+        land_tax = _land_tax(state)
         notes = state.next_turn()
         assert any("採掘場 500/500" in n for n in notes)
         assert state.funds == funds_before + _alice_funds(
-            FUNDS_PER_QUARRY + _land_tax(state)
-        )
+            FUNDS_PER_QUARRY + land_tax
+        ) + _autonomy_delta(notes, "資金")
     finally:
         (
             model_mod.FIRE_BASE_CHANCE,
@@ -1176,11 +1197,12 @@ def test_breakwater_oilfield_tsunami():
     try:
         oils = state.terrain_count("oilfield")
         funds_before = state.funds
+        land_tax = _land_tax(state)
         notes = state.next_turn()
         assert any(f"海底油田×{oils}" in n for n in notes)
         assert state.funds == funds_before + _alice_funds(
-            oils * FUNDS_PER_OILFIELD + _land_tax(state)
-        )
+            oils * FUNDS_PER_OILFIELD + land_tax
+        ) + _autonomy_delta(notes, "資金")
     finally:
         (
             model_mod.FIRE_BASE_CHANCE,
@@ -1632,13 +1654,14 @@ def test_airport_and_tourism_buffs():
         expected_tour = tourism_funds(1, 180)
         assert expected_tour == TOURISM_FUNDS_BASE + TOURISM_FUNDS_PER_100_POP
         funds_before_turn = state.funds
+        land_tax = _land_tax(state)
         random.seed(1)
         notes = state.next_turn()
         assert any("觀光收入" in n for n in notes)
         assert state.airport_count() == 1
         assert state.funds == funds_before_turn + _alice_funds(
-            expected_tour + _land_tax(state)
-        )
+            expected_tour + land_tax
+        ) + _autonomy_delta(notes, "資金")
 
         # Attract + airport inbound extra.
         state.funds = COST_ATTRACT + 30
@@ -1879,6 +1902,7 @@ def test_hotel_casino_tourism():
             + (CASINO_TOURISM_BASE + CASINO_TOURISM_PER_100_POP)
         )
         funds_before_turn = state.funds
+        land_tax = _land_tax(state)
         random.seed(3)
         notes = state.next_turn()
         assert any("觀光收入" in n for n in notes)
@@ -1887,8 +1911,8 @@ def test_hotel_casino_tourism():
         assert state.hotel_count() == 1
         assert state.casino_count() == 1
         assert state.funds == funds_before_turn + _alice_funds(
-            expected_tour + _land_tax(state)
-        )
+            expected_tour + land_tax
+        ) + _autonomy_delta(notes, "資金")
     finally:
         model_mod.FIRE_BASE_CHANCE = old_fire
         model_mod.TYPHOON_BASE_CHANCE = old_ty
@@ -2123,6 +2147,8 @@ def test_aquafarm_amusement_power():
         state.population = 5000
         funds_before = state.funds
         food_before = state.food
+        land_food = _land_food(state)
+        land_tax = _land_tax(state)
         random.seed(7)
         notes = state.next_turn()
         joined = " ".join(notes)
@@ -2132,8 +2158,8 @@ def test_aquafarm_amusement_power():
         assert "遊樂園×1" in joined and "觀光收入" in joined
         # Food: 農場 0 + 養殖場 30 + 陸地自給；人口 5000 消耗 (5000//500)×100 = 1000.
         assert state.food == food_before + _guided_food(
-            FOOD_PER_AQUAFARM + _land_food(state)
-        ) - 1000
+            FOOD_PER_AQUAFARM + land_food
+        ) - 1000 + _autonomy_delta(notes, "糧食")
         # Funds: 工場滿產 10 × 1.2 = 12、發電廠 15、遊樂園觀光（依人口）.
         expected_tour = tourism_funds(0, 5000, amusement_parks=1)
         assert expected_tour == (
@@ -2143,8 +2169,8 @@ def test_aquafarm_amusement_power():
             int(FUNDS_PER_FACTORY * (1 + POWER_FACTORY_BONUS))
             + FUNDS_PER_POWER_PLANT
             + expected_tour
-            + _land_tax(state)
-        )
+            + land_tax
+        ) + _autonomy_delta(notes, "資金")
     finally:
         model_mod.FIRE_BASE_CHANCE = old_fire
         model_mod.TYPHOON_BASE_CHANCE = old_ty
@@ -6510,6 +6536,9 @@ def test_week_history_reconciles_with_reel():
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:
+                continue
+            # 存提只在流動資金與存款之間搬錢，島上總資金不變。
+            if "銀行存款" in line or "銀行提款" in line:
                 continue
             # 資金超上限捨棄 carries both the word 資金 and its own label;
             # count it once, through the longer name only.
