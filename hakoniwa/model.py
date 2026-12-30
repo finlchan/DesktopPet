@@ -1623,6 +1623,8 @@ _HISTORY_MARKS = (
     "島際",
     "來襲",
     "警報：",
+    # 每小時自主指令。行裡寫資金／糧食實際差額，歷史對帳才加得回去。
+    "自主：",
 )
 
 
@@ -4011,6 +4013,11 @@ class IslandState:
         else:
             self._spend_floor = max(0, int(getattr(self, "_spend_floor", 0) or 0))
             self._military_floor = max(0, int(getattr(self, "_military_floor", 0) or 0))
+        # 開小時先做會影響本小時吃飯與怪獸的指令：提款、買糧、誘致、
+        # 防衛自爆、飛彈或觀望。玩家快捷鍵仍可在結算之間手動做同一批事。
+        from .commands import run_close_commands, run_open_commands
+
+        notes.extend(run_open_commands(self))
         farms = self.building_count("farm")
         factories = self.building_count("factory")
         quarries = self.building_count("quarry")
@@ -4296,6 +4303,9 @@ class IslandState:
         from .autonomy import run_autonomous_turn
 
         notes.extend(run_autonomous_turn(self))
+        # 方針建設先用這一小時的資金，之後再決定研發、建設、地形、移除、
+        # 貿易、存款、火箭，避免自主花費把晚期方針建築卡在資金門外。
+        notes.extend(run_close_commands(self))
         # 顧問每小時給一句建議，依結算後的實際狀態挑（糧食見底、資金過剩、
         # 設施等級低、災害頻繁、土地不足…）。語句本身在 SQL。
         from .advisor import hourly_advice

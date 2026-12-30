@@ -611,6 +611,9 @@ def _test_achievements_grow_and_unlock_buildings() -> None:
     )
     assert state.can_place_building(free[0], free[1], sorted(unlocked)[0])
     kind = sorted(unlocked)[0]
+    # A week of autonomous commands spends the surplus, so the hand placement
+    # is checked with enough cash for the SQL build cost.
+    state.funds = max(int(state.funds), 20000)
     before = state.funds
     assert state.place_building(free[0], free[1], kind) == "ok"
     assert state.funds < before
@@ -674,6 +677,8 @@ def _test_advisor_history_reconciles() -> None:
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:
+                continue
+            if "銀行存款" in line or "銀行提款" in line:
                 continue
             words = (
                 ("資金超上限捨棄",)
@@ -860,6 +865,7 @@ def test_autonomous_turn() -> None:
         _test_new_building_achievements_reach_the_week()
         _test_week_balance_keeps_meters_off_the_edges()
         _test_island_relations_and_attacks()
+        _test_hourly_commands_run_themselves()
     finally:
         reset_cache()
         random.setstate(rng_state)
@@ -2113,6 +2119,155 @@ def _test_island_relations_and_attacks() -> None:
         f"(war hits {len(war_hits)}, peace hits {len(peace_hits)}, "
         f"iron relation {war.relations['npc-iron']}, funds {start_funds}->{war.funds})"
     )
+
+
+def _force_grass(state, count: int = 4):
+    found = []
+    for i in range(state.size):
+        for j in range(state.size):
+            cell = state.cell(i, j)
+            if state.is_land(i, j) and cell.building is None:
+                cell.terrain = "grass"
+                cell.trees = 0
+                found.append((i, j))
+                if len(found) >= count:
+                    return found
+    return found
+
+
+def _test_hourly_commands_run_themselves() -> None:
+    """Each listed command is decided and executed by the hourly settle."""
+    from hakoniwa.commands import run_close_commands, run_open_commands
+    from hakoniwa.model import (
+        COST_ATTRACT,
+        COST_DEFENSE,
+        RESEARCH_GREENHOUSE,
+        Monster,
+    )
+
+    # A fresh hour starts greenhouse research and places a farm without a key.
+    random.seed(0)
+    fresh = IslandState.new_game()
+    fresh.sim_seed = 11
+    notes = fresh.next_turn()
+    assert any(note.startswith("自主：研發溫室") for note in notes), notes
+    assert int(fresh.research[RESEARCH_GREENHOUSE]) > 0 or fresh.research_done(
+        RESEARCH_GREENHOUSE
+    )
+    assert any("自主：建設農場" in note for note in notes), notes
+    assert fresh.building_count("farm") >= 1
+
+    # Player shortcuts still work on the same methods.
+    manual = IslandState.new_game()
+    grass = _force_grass(manual, 1)[0]
+    manual.funds = 2000
+    assert manual.place_building(*grass, "farm") == "ok"
+    assert manual.start_research("drone").startswith("研發中")
+
+    # Open-hour: buy food, attract, missile, wait, defense blast, withdraw.
+    fed = IslandState.new_game()
+    fed.sim_seed = 3
+    spots = _force_grass(fed, 4)
+    fed.funds = 5000
+    fed.food = 40
+    fed.cell(*spots[0]).building = "supermarket"
+    fed.cell(*spots[1]).building = "bank"
+    fed.bank_deposit = 200
+    fed.funds = 100
+    open_notes = run_open_commands(fed)
+    assert any("銀行提款" in note for note in open_notes), open_notes
+    assert any("超市買糧" in note for note in open_notes), open_notes
+    assert fed.food > 40
+
+    lure = IslandState.new_game()
+    lure.turn = 8
+    lure.funds = 5200
+    lure.food = 400
+    lure_notes = run_open_commands(lure)
+    assert any("誘致活動" in note for note in lure_notes), lure_notes
+    assert lure.attract_pending is True
+    # Manual attract still refuses a second booking.
+    assert lure.attract_population() != "ok"
+
+    shot = IslandState.new_game()
+    shot.funds = 800
+    land = _force_grass(shot, 1)[0]
+    shot.monsters = [Monster(i=land[0], j=land[1], hp=1)]
+    shot_notes = run_open_commands(shot)
+    assert any("發射飛彈" in note for note in shot_notes), shot_notes
+    assert not shot.monsters
+
+    wait = IslandState.new_game()
+    wait.funds = 10
+    land = _force_grass(wait, 1)[0]
+    wait.monsters = [Monster(i=land[0], j=land[1], hp=1)]
+    wait_notes = run_open_commands(wait)
+    assert any("觀望怪獸" in note for note in wait_notes), wait_notes
+    assert wait.monsters
+    assert wait.wait_monster() == "ok"
+
+    blast = IslandState.new_game()
+    blast.funds = COST_DEFENSE + 400
+    blast.food = 80  # below the attract threshold, so this hour spends on defense
+    spots = _force_grass(blast, 2)
+    blast.cell(*spots[0]).building = "defense"
+    blast.monsters = [Monster(i=spots[1][0], j=spots[1][1], hp=1)]
+    blast_notes = run_open_commands(blast)
+    assert any("防衛自爆" in note for note in blast_notes), blast_notes
+    assert blast.cell(*spots[0]).building is None
+
+    # Close-hour: terrain, removal, trade, deposit, rocket, leftover research.
+    close = IslandState.new_game()
+    close.sim_seed = 5
+    close.turn = 8
+    close.funds = 9000
+    close.food = 12000
+    spots = _force_grass(close, 6)
+    close.cell(*spots[0]).building = "harbor"
+    close.cell(*spots[1]).building = "bank"
+    close.cell(*spots[2]).building = "rocket_base"
+    close.cell(*spots[3]).building = "decoy"
+    close.cell(*spots[4]).terrain = "dirt"
+    close_notes = run_close_commands(close)
+    joined = "\n".join(close_notes)
+    assert "移除紙糊" in joined, close_notes
+    assert "貿易輸出" in joined, close_notes
+    assert "銀行存款" in joined, close_notes
+    assert "發射火箭" in joined, close_notes
+    assert close.satellite_active
+    # Terrain ran: dirt leveled, or landfill / afforest / raise / harvest / excavate.
+    assert any(
+        word in joined
+        for word in ("整地", "填海", "植林", "造山", "伐採", "掘削")
+    ), close_notes
+    # Manual rocket / trade / deposit still callable after the hour.
+    rich = IslandState.new_game()
+    spots = _force_grass(rich, 3)
+    rich.cell(*spots[0]).building = "harbor"
+    rich.cell(*spots[1]).building = "bank"
+    rich.cell(*spots[2]).building = "rocket_base"
+    rich.food = 400
+    rich.funds = 3000
+    assert rich.export_food(1) == "ok"
+    assert rich.deposit_funds(100) == "ok"
+    assert rich.launch_rocket() == "ok"
+
+    # A week of unattended hours actually uses several command families.
+    random.seed(0)
+    lived = IslandState.new_game()
+    lived.sim_seed = 11
+    assert lived.set_direction("econ_01", "saf_01") == "ok"
+    origin = 1_700_000_000
+    lived.last_settled_at = _utc_from_epoch(origin)
+    lived.settle_due(origin + 48 * SETTLE_INTERVAL_SEC)
+    history = "\n".join(lived.history)
+    assert "自主：" in history
+    assert "自主：研發" in history or lived.research_done("greenhouse") or lived.research_done(
+        "drone"
+    )
+    assert lived.building_count("farm") >= 1
+    assert lived.funds >= 0 and lived.food >= 0 and lived.population > 0
+    print("hourly commands run themselves OK")
 
 
 def _demo() -> None:
