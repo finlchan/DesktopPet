@@ -19,6 +19,9 @@ SQL_REPO_PATH = "hakoniwa/sql/hakoniwa_sim.sql"
 # 留在 SQL，程式只負責解釋。
 ADVISOR_SQL_PATH = Path(__file__).resolve().parent / "sql" / "advisor_content.sql"
 ADVISOR_SQL_REPO_PATH = "hakoniwa/sql/advisor_content.sql"
+# 島際關係與交戰。載在顧問 SQL 之後，同一個記憶體 SQLite。
+RELATIONS_SQL_PATH = Path(__file__).resolve().parent / "sql" / "island_relations.sql"
+RELATIONS_SQL_REPO_PATH = "hakoniwa/sql/island_relations.sql"
 
 # One in-memory database shared by every thread that reads it (the hourly
 # server settles on a worker thread; the UI reads on the main thread). Each
@@ -53,7 +56,9 @@ def _load_root() -> str:
     ``hakoniwa_sim.sql`` creates the turn tables; ``advisor_content.sql`` is
     loaded straight after it in the same memory database, so the advisor pool,
     the advice lines, and the extra achievements live in SQL too and can read
-    ``sim_constants``. Missing advisor file only disables that layer.
+    ``sim_constants``. ``island_relations.sql`` follows, so neighbour islands
+    and attack numbers stay in SQL as well. A missing extra file only disables
+    that layer.
     """
     script = SQL_PATH.read_text(encoding="utf-8")
     _GENERATION[0] += 1
@@ -63,6 +68,8 @@ def _load_root() -> str:
     root.executescript(script)
     if ADVISOR_SQL_PATH.is_file():
         root.executescript(ADVISOR_SQL_PATH.read_text(encoding="utf-8"))
+    if RELATIONS_SQL_PATH.is_file():
+        root.executescript(RELATIONS_SQL_PATH.read_text(encoding="utf-8"))
     root.commit()
     _CACHE["root"] = root
     _CACHE["uri"] = uri
@@ -651,6 +658,73 @@ def achievement_unlocks(achievement_id: str) -> List[sqlite3.Row]:
         """,
         (achievement_id,),
     )
+
+
+def neighbor_island_rows() -> List[sqlite3.Row]:
+    """NPC islands the hourly settle runs beside the home island."""
+    try:
+        return _rows("SELECT * FROM neighbor_islands ORDER BY sort, id")
+    except sqlite3.OperationalError:
+        return []
+
+
+def axis_temper(axis_id: str) -> Tuple[int, int]:
+    """(hostility, affinity) for one policy axis. Missing axis → idle constants."""
+    if not axis_id:
+        return (
+            constant_int("relation_idle_hostility", 1),
+            constant_int("relation_idle_affinity", 1),
+        )
+    try:
+        row = connect().execute(
+            "SELECT hostility, affinity FROM axis_temper WHERE axis_id = ?",
+            (axis_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is None:
+        return (
+            constant_int("relation_idle_hostility", 1),
+            constant_int("relation_idle_affinity", 1),
+        )
+    return int(row["hostility"]), int(row["affinity"])
+
+
+def relation_bands() -> List[sqlite3.Row]:
+    try:
+        return _rows("SELECT * FROM relation_bands ORDER BY sort, id")
+    except sqlite3.OperationalError:
+        return []
+
+
+def relation_band_for(score: int) -> Optional[sqlite3.Row]:
+    score = int(score)
+    for row in relation_bands():
+        if int(row["min_score"]) <= score <= int(row["max_score"]):
+            return row
+    return None
+
+
+def island_attacks() -> List[sqlite3.Row]:
+    try:
+        return _rows("SELECT * FROM island_attacks ORDER BY weight DESC, id")
+    except sqlite3.OperationalError:
+        return []
+
+
+def island_attack_effects(attack_id: str) -> List[sqlite3.Row]:
+    try:
+        return _rows(
+            """
+            SELECT stat, amount, scale_per_10_military
+            FROM island_attack_effects
+            WHERE attack_id = ?
+            ORDER BY stat
+            """,
+            (attack_id,),
+        )
+    except sqlite3.OperationalError:
+        return []
 
 
 def achievement_spawn_weight_bp(building_id: str, earned: Sequence[str]) -> int:

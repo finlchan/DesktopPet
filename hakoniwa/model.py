@@ -1619,6 +1619,10 @@ _HISTORY_MARKS = (
     "顧問",
     "建議：",
     "成就",
+    # 島際關係與交戰。攻擊行帶資金／糧食／人口數字，對帳才加得回去。
+    "島際",
+    "來襲",
+    "警報：",
 )
 
 
@@ -1690,6 +1694,15 @@ class IslandState:
     comments: List[GuestbookEntry] = field(default_factory=list)
     monsters: List[Monster] = field(default_factory=list)
     island_id: str = "home"  # multi-island catalog id (home | demo-* | …)
+    # 鄰島快照、關係分數、稱呼、攻擊冷卻。只有本島（id=home）會跑島際結算。
+    neighbors: Dict[str, Any] = field(default_factory=dict)
+    relations: Dict[str, int] = field(default_factory=dict)
+    relation_bands: Dict[str, str] = field(default_factory=dict)
+    relation_cooldowns: Dict[str, int] = field(default_factory=dict)
+    # 鄰島彼此的關係。鍵是兩個 id 依字母排序後用 | 接起來。
+    pair_relations: Dict[str, int] = field(default_factory=dict)
+    pair_bands: Dict[str, str] = field(default_factory=dict)
+    pair_cooldowns: Dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not str(self.created_at or "").strip():
@@ -1712,7 +1725,32 @@ class IslandState:
             self.military = max(0, int(self.military or 0))
         except (TypeError, ValueError):
             self.military = 0
+        self._spend_floor = 0
+        self._military_floor = 0
         self.codex = _clean_codex(self.codex)
+        self.neighbors = dict(self.neighbors or {})
+        self.relations = {
+            str(k): int(v) for k, v in dict(self.relations or {}).items()
+        }
+        self.relation_bands = {
+            str(k): str(v) for k, v in dict(self.relation_bands or {}).items()
+        }
+        self.relation_cooldowns = {
+            str(k): max(0, int(v))
+            for k, v in dict(self.relation_cooldowns or {}).items()
+        }
+        self.pair_relations = {
+            str(k): int(v) for k, v in dict(self.pair_relations or {}).items()
+        }
+        self.pair_bands = {
+            str(k): str(v) for k, v in dict(self.pair_bands or {}).items()
+        }
+        self.pair_cooldowns = {
+            str(k): max(0, int(v))
+            for k, v in dict(self.pair_cooldowns or {}).items()
+        }
+        # 鄰島自己過回合，但不再往下帶一層島際，避免巢狀結算。
+        self._skip_archipelago = str(self.island_id or "home") != "home"
         fresh = not self.cells
         if fresh:
             self.cells = self._new_map()
@@ -3950,9 +3988,29 @@ class IslandState:
                     total += building_upkeep(cell.building)
         return total
 
+    def war_spend_floor(self) -> int:
+        return max(0, int(getattr(self, "_spend_floor", 0) or 0))
+
+    def spendable_funds(self) -> int:
+        return max(0, int(self.funds) - self.war_spend_floor())
+
+    def take_funds(self, amount: int) -> int:
+        """Spend up to ``amount`` without crossing the war funds floor."""
+        spent = min(max(0, int(amount)), self.spendable_funds())
+        self.funds = int(self.funds) - spent
+        return spent
+
     def next_turn(self) -> List[str]:
         """Advance one turn: economy → forests → settlements → disasters → monsters."""
         notes: List[str] = []
+        # 鄰島的下限由本島島際結算在 next_turn 之前寫上，這裡不能清掉。
+        if str(self.island_id or "") == "home" and not getattr(self, "_skip_archipelago", False):
+            from .relations import war_floors_for
+
+            self._spend_floor, self._military_floor = war_floors_for(self, "home")
+        else:
+            self._spend_floor = max(0, int(getattr(self, "_spend_floor", 0) or 0))
+            self._military_floor = max(0, int(getattr(self, "_military_floor", 0) or 0))
         farms = self.building_count("farm")
         factories = self.building_count("factory")
         quarries = self.building_count("quarry")
@@ -4023,7 +4081,13 @@ class IslandState:
         if bonus_food:
             self.food += bonus_food
             notes.append(f"秘書與農業研發 糧食 +{bonus_food}")
-        self.funds += funds_gain
+        planned_gain = funds_gain
+        if funds_gain >= 0:
+            self.funds += funds_gain
+        else:
+            funds_gain = -self.take_funds(-funds_gain)
+            if late_upkeep and funds_gain > planned_gain:
+                late_upkeep = max(0, late_upkeep - (funds_gain - planned_gain))
         notes.append(
             f"農場×{farms} 產糧 +{food_gain - aqua_food - self_food - late_food}；"
             f"工場×{factories} 產資 +{factory_funds}；"
@@ -4090,16 +4154,21 @@ class IslandState:
             notes.append(f"秘書政務效率 +{efficiency}")
         upkeep = self.secretary_upkeep()
         if upkeep:
-            self.funds += upkeep
-            notes.append(f"秘書維護 {upkeep}")
+            if upkeep < 0:
+                upkeep = -self.take_funds(-upkeep)
+            else:
+                self.funds += upkeep
+            if upkeep:
+                notes.append(f"秘書維護 {upkeep}")
 
         # 都市維護費：抽當回合總收入的一個比例。島越大收入越高，維護費
         # 也越高，所以後期資金不會停在流動上限，也不會被抽到破產。
         gross = max(0, self.funds - funds_at_economy)
         civic = self.civic_upkeep(gross)
         if civic:
-            self.funds = max(0, self.funds - civic)
-            notes.append(f"都市維護費 資金 -{civic}")
+            civic = self.take_funds(civic)
+            if civic:
+                notes.append(f"都市維護費 資金 -{civic}")
 
         # 流動資金軟上限：有銀行緩衝／無銀行捨棄.
         notes.extend(self._apply_funds_cap())
@@ -4232,6 +4301,10 @@ class IslandState:
         from .advisor import hourly_advice
 
         notes.extend(hourly_advice(self))
+        # 鄰島自主過回合、關係漂移、交惡後互相攻擊。玩家不下攻擊令。
+        from .relations import run_archipelago
+
+        notes.extend(run_archipelago(self))
         self.dialogue_dismissed = ""
 
         self.turn += 1
@@ -4321,6 +4394,37 @@ class IslandState:
             "history": list(self.history[-HISTORY_CAP:]),
             "comments": [c.to_dict() for c in self.comments],
             "monsters": [m.to_dict() for m in self.monsters],
+            "neighbors": dict(self.neighbors or {})
+            if str(self.island_id or "home") == "home"
+            else {},
+            "relations": {str(k): int(v) for k, v in dict(self.relations or {}).items()}
+            if str(self.island_id or "home") == "home"
+            else {},
+            "relation_bands": {
+                str(k): str(v) for k, v in dict(self.relation_bands or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
+            "relation_cooldowns": {
+                str(k): int(v) for k, v in dict(self.relation_cooldowns or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
+            "pair_relations": {
+                str(k): int(v) for k, v in dict(self.pair_relations or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
+            "pair_bands": {
+                str(k): str(v) for k, v in dict(self.pair_bands or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
+            "pair_cooldowns": {
+                str(k): int(v) for k, v in dict(self.pair_cooldowns or {}).items()
+            }
+            if str(self.island_id or "home") == "home"
+            else {},
         }
 
     @classmethod
@@ -4404,6 +4508,43 @@ class IslandState:
         except (TypeError, ValueError):
             raw_military = 0
         raw_codex = data.get("codex") if isinstance(data.get("codex"), list) else []
+        raw_neighbors = data.get("neighbors") if isinstance(data.get("neighbors"), dict) else {}
+        raw_relations: Dict[str, int] = {}
+        if isinstance(data.get("relations"), dict):
+            for key, value in data.get("relations").items():
+                try:
+                    raw_relations[str(key)] = int(value)
+                except (TypeError, ValueError):
+                    continue
+        raw_bands: Dict[str, str] = {}
+        if isinstance(data.get("relation_bands"), dict):
+            for key, value in data.get("relation_bands").items():
+                raw_bands[str(key)] = str(value)
+        raw_cool: Dict[str, int] = {}
+        if isinstance(data.get("relation_cooldowns"), dict):
+            for key, value in data.get("relation_cooldowns").items():
+                try:
+                    raw_cool[str(key)] = max(0, int(value))
+                except (TypeError, ValueError):
+                    continue
+        raw_pair_rel: Dict[str, int] = {}
+        if isinstance(data.get("pair_relations"), dict):
+            for key, value in data.get("pair_relations").items():
+                try:
+                    raw_pair_rel[str(key)] = int(value)
+                except (TypeError, ValueError):
+                    continue
+        raw_pair_bands: Dict[str, str] = {}
+        if isinstance(data.get("pair_bands"), dict):
+            for key, value in data.get("pair_bands").items():
+                raw_pair_bands[str(key)] = str(value)
+        raw_pair_cool: Dict[str, int] = {}
+        if isinstance(data.get("pair_cooldowns"), dict):
+            for key, value in data.get("pair_cooldowns").items():
+                try:
+                    raw_pair_cool[str(key)] = max(0, int(value))
+                except (TypeError, ValueError):
+                    continue
         state = cls(
             size=size,
             turn=int(data.get("turn") or 1),
@@ -4447,6 +4588,13 @@ class IslandState:
             comments=_parse_comments(data.get("comments")),
             monsters=_parse_monsters(data.get("monsters"), size),
             island_id=str(raw_id).strip() or "home",
+            neighbors=dict(raw_neighbors),
+            relations=raw_relations,
+            relation_bands=raw_bands,
+            relation_cooldowns=raw_cool,
+            pair_relations=raw_pair_rel,
+            pair_bands=raw_pair_bands,
+            pair_cooldowns=raw_pair_cool,
         )
         # Drop monsters that somehow landed on non-land (corrupt save).
         state.monsters = [

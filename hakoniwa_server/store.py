@@ -301,16 +301,31 @@ class IslandStore:
 
     # --- Multi-island tourism -----------------------------------------------
 
+    def _neighbor_unlocked(self, island_id: str) -> Optional[IslandState]:
+        from hakoniwa.relations import neighbor_snapshot
+
+        return neighbor_snapshot(self._state, island_id)
+
     def _resolve_unlocked(self, island_id: str) -> Optional[IslandState]:
         if island_id == HOME_ID:
             return self._state
-        return self._others.get(island_id)
+        other = self._others.get(island_id)
+        if other is not None:
+            return other
+        return self._neighbor_unlocked(island_id)
 
     def list_islands(self) -> List[dict]:
         with self._lock:
+            from hakoniwa.relations import ensure_neighbors, neighbor_snapshot
+
+            ensure_neighbors(self._state)
             rows = [island_summary(self._state)]
             for iid in sorted(self._others.keys()):
                 rows.append(island_summary(self._others[iid]))
+            for nid in sorted((self._state.neighbors or {}).keys()):
+                neighbor = neighbor_snapshot(self._state, nid)
+                if neighbor is not None:
+                    rows.append(island_summary(neighbor))
             return rows
 
     def get_island(self, island_id: str) -> Optional[dict]:

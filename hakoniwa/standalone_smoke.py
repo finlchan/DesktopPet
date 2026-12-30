@@ -31,6 +31,7 @@ def test_build_paths_bundle_the_sim_sql() -> None:
     # Both build paths also assert the file exists, so a tree that lost it fails
     # the build instead of shipping an EXE with two empty island pages.
     assert (ROOT / "hakoniwa" / "sql" / "advisor_content.sql").is_file()
+    assert (ROOT / "hakoniwa" / "sql" / "island_relations.sql").is_file()
     for rel in (
         "build_hakoniwa_exe.bat",
         ".github/workflows/build-hakoniwa-standalone.yml",

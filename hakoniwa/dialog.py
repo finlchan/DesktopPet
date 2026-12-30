@@ -2473,6 +2473,8 @@ def _cell_disaster_line(cell) -> str:
         return ""
     from .simdb import disaster_visual
 
+    if mark == "raid":
+        return "\n戰痕"
     visual = disaster_visual(mark)
     name = str(visual["label"]) if visual is not None else mark
     return f"\n災害：{name}"
@@ -3656,6 +3658,13 @@ class HakoniwaIslandDialog(QDialog):
             if demo.island_id == self.state.island_id:
                 continue
             rows.append(island_summary(demo))
+        from .relations import ensure_neighbors, neighbor_snapshot
+
+        ensure_neighbors(self.state)
+        for nid in sorted((self.state.neighbors or {}).keys()):
+            neighbor = neighbor_snapshot(self.state, nid)
+            if neighbor is not None:
+                rows.append(island_summary(neighbor))
         return rows
 
     def _load_tourism_island(self, island_id: str) -> Optional[IslandState]:
@@ -3670,7 +3679,9 @@ class HakoniwaIslandDialog(QDialog):
         for demo in local_demo_islands():
             if demo.island_id == island_id:
                 return demo
-        return None
+        from .relations import neighbor_snapshot
+
+        return neighbor_snapshot(self.state, island_id)
 
     def _open_tourism(self) -> None:
         catalog = self._tourism_catalog()

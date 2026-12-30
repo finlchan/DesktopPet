@@ -665,6 +665,12 @@ def _test_advisor_history_reconciles() -> None:
         people = sum(
             posted(line, "人口") for line in state.history if "方向：" in line
         )
+        refugees = sum(
+            int(m.group(1))
+            for line in state.history
+            if "島際難民" in line
+            for m in re.finditer(r"人口 \+(\d+)", line)
+        )
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:
@@ -681,7 +687,7 @@ def _test_advisor_history_reconciles() -> None:
         start = IslandState.new_game()
         assert start.food + food == state.food, (pair, start.food + food, state.food)
         assert (
-            start.population + stub - starved + people == state.population
+            start.population + stub - starved + people + refugees == state.population
         ), (pair, state.population)
         start_cash = start.funds + start.bank_deposit
         assert start_cash + cash == state.funds + state.bank_deposit, (
@@ -853,6 +859,7 @@ def test_autonomous_turn() -> None:
         _test_disaster_mitigation_reaches_the_week()
         _test_new_building_achievements_reach_the_week()
         _test_week_balance_keeps_meters_off_the_edges()
+        _test_island_relations_and_attacks()
     finally:
         reset_cache()
         random.setstate(rng_state)
@@ -1958,6 +1965,153 @@ def _test_stomp_food_budget() -> None:
     print(
         f"stomp food budget leaves the starved pairs alone OK "
         f"({totals['stomps']} stomps, {totals['free']} free)"
+    )
+
+
+def _test_island_relations_and_attacks() -> None:
+    """Neighbour islands run themselves. Hostility produces real attacks."""
+    from hakoniwa.relations import band_label, ensure_neighbors, relation_drift
+    from hakoniwa.simdb import (
+        RELATIONS_SQL_PATH,
+        connect,
+        constant_int,
+        neighbor_island_rows,
+    )
+
+    assert RELATIONS_SQL_PATH.is_file(), RELATIONS_SQL_PATH
+    rows = neighbor_island_rows()
+    assert len(rows) >= 3, rows
+    ids = {str(row["id"]) for row in rows}
+    assert {"npc-coral", "npc-pine", "npc-iron"} <= ids
+
+    # Military vs military drifts hostile; trade vs welfare stays friendly.
+    assert relation_drift("mil", "mil") < 0
+    assert relation_drift("trd", "wel") > 0
+    assert relation_drift("mil", "wel") < relation_drift("cul", "fai")
+
+    random.seed(0)
+    peace = IslandState.new_game()
+    peace.sim_seed = 11
+    assert peace.set_direction("trd_08", "wel_04") == "ok"
+    ensure_neighbors(peace)
+    assert set(peace.neighbors) == ids
+    start_iron = peace.relations["npc-iron"]
+    peace_notes = []
+    for _ in range(24):
+        peace_notes.extend(peace.next_turn())
+    assert peace.neighbors["npc-coral"]["turn"] > 1
+    assert peace.relations["npc-iron"] < start_iron
+    # A trade／welfare home should stay clearer of war than a military home.
+    peace_hits = [n for n in peace_notes if n.startswith("島際來襲") or n.startswith("島際出擊")]
+
+    random.seed(0)
+    war = IslandState.new_game()
+    war.sim_seed = 11
+    assert war.set_direction("mil_03", "exp_05") == "ok"
+    war_notes = []
+    start_funds = war.funds
+    start_mil_iron = None
+    for hour in range(48):
+        war_notes.extend(war.next_turn())
+        if start_mil_iron is None and war.neighbors.get("npc-iron"):
+            start_mil_iron = int(war.neighbors["npc-iron"]["military"])
+    war_hits = [n for n in war_notes if n.startswith("島際來襲") or n.startswith("島際出擊")]
+    assert war.relations["npc-iron"] <= -40, war.relations
+    assert band_label(war.relations["npc-iron"]) in ("交惡", "交戰")
+    assert war_hits, war_notes[-12:]
+    assert any("島際來襲" in line or "島際出擊" in line for line in war.history)
+    # Damage actually moved a meter: funds or military or food changed beyond
+    # what a quiet hour would do, and the history names the hit.
+    assert any("資金" in line or "糧食" in line or "軍備" in line for line in war_hits)
+    assert war.funds >= 0 and war.food >= 0 and war.population > 0
+    iron = war.neighbors["npc-iron"]
+    assert int(iron["funds"]) >= 0 and int(iron["population"]) > 0
+    # Peace pair should not out-fight the military pair.
+    assert len(war_hits) >= len(peace_hits)
+
+    from hakoniwa.relations import neighbor_snapshot
+
+    snap = neighbor_snapshot(peace, "npc-coral")
+    assert snap is not None and snap.island_id == "npc-coral"
+    assert snap.turn == peace.neighbors["npc-coral"]["turn"]
+    assert peace.relations["npc-coral"] > start_iron or peace.relations["npc-coral"] >= 40
+
+    # Neighbours also fight each other. Iron vs pine drifts hostile on its own.
+    assert relation_drift("mil", "cul") < 0
+    assert relation_drift("trd", "cul") > 0
+    random.seed(0)
+    peers = IslandState.new_game()
+    peers.sim_seed = 11
+    assert peers.set_direction("trd_08", "wel_04") == "ok"
+    peer_notes = []
+    pine_before = None
+    for hour in range(72):
+        peer_notes.extend(peers.next_turn())
+        if hour == 0:
+            pine_before = (
+                int(peers.neighbors["npc-pine"]["funds"]),
+                int(peers.neighbors["npc-pine"]["military"]),
+                int(peers.neighbors["npc-pine"]["population"]),
+            )
+    pair_key = "npc-iron|npc-pine"
+    assert peers.pair_relations[pair_key] <= -40, peers.pair_relations
+    peer_hits = [n for n in peer_notes if n.startswith("島際交戰")]
+    assert peer_hits, peer_notes[-16:]
+    assert any("鐵礁島" in n and "松風島" in n for n in peer_hits), peer_hits
+    pine_after = peers.neighbors["npc-pine"]
+    iron_after = peers.neighbors["npc-iron"]
+    funds_floor = constant_int("relation_funds_floor", 400)
+    military_floor = constant_int("relation_military_floor", 2)
+    assert int(pine_after["funds"]) >= 0 and int(iron_after["funds"]) >= 0
+    assert int(pine_after["military"]) >= military_floor, pine_after["military"]
+    assert int(iron_after["military"]) >= military_floor, iron_after["military"]
+    assert (
+        int(pine_after["funds"]),
+        int(pine_after["military"]),
+        int(pine_after["population"]),
+    ) != pine_before
+    assert any("島際交戰" in line for line in peers.history)
+    assert any("島際難民" in line for line in peers.history), peers.history[-20:]
+    # Coral and pine stay friendlier than iron and pine.
+    assert peers.pair_relations["npc-coral|npc-pine"] > peers.pair_relations[pair_key]
+    loaded_peers = IslandState.from_dict(peers.to_dict())
+    assert loaded_peers.pair_relations == peers.pair_relations
+
+    # Same seed replays the same relation and the same first attack line.
+    random.seed(0)
+    again = IslandState.new_game()
+    again.sim_seed = 11
+    assert again.set_direction("mil_03", "exp_05") == "ok"
+    again_notes = []
+    for _ in range(48):
+        again_notes.extend(again.next_turn())
+    assert again.relations == war.relations
+    assert [n for n in again_notes if n.startswith("島際")] == [
+        n for n in war_notes if n.startswith("島際")
+    ]
+
+    # Save／load keeps neighbour meters and relation scores.
+    blob = war.to_dict()
+    loaded = IslandState.from_dict(blob)
+    assert loaded.relations == war.relations
+    assert loaded.neighbors["npc-iron"]["turn"] == war.neighbors["npc-iron"]["turn"]
+
+    # SQL is the source: renaming the iron island changes the attack line.
+    live = connect()
+    live.execute("UPDATE neighbor_islands SET name = '試礁島' WHERE id = 'npc-iron'")
+    try:
+        probe = IslandState.new_game()
+        probe.sim_seed = 11
+        probe.set_direction("mil_03", "exp_05")
+        ensure_neighbors(probe)
+        assert probe.neighbors["npc-iron"]["name"] == "試礁島"
+    finally:
+        live.execute("UPDATE neighbor_islands SET name = '鐵礁島' WHERE id = 'npc-iron'")
+
+    print(
+        f"island relations and attacks OK "
+        f"(war hits {len(war_hits)}, peace hits {len(peace_hits)}, "
+        f"iron relation {war.relations['npc-iron']}, funds {start_funds}->{war.funds})"
     )
 
 
