@@ -1,4 +1,4 @@
-"""箱庭 grid: 1:1 square diamonds + v9 stagger. Screen H/W = 1.
+"""箱庭 grid: 1:1 logical diamonds + v9 stagger.
 
 Lattice (see docs/hakoniwa-oblique-view.md, internal v13 notes):
   pos(i, j) = i·u + j·v + (i odd ? ½v : 0)
@@ -7,17 +7,17 @@ Lattice (see docs/hakoniwa-oblique-view.md, internal v13 notes):
 Odd strips shift +½ along v so vertices meet mid-edges (brick stagger).
 
 View invariant:
-  Logical cell top is a 1:1 square diamond (W_logical == H_logical).
-  Screen diamond height equals width:
-      H_screen = W_screen * OBLIQUE_Y_SCALE   # OBLIQUE_Y_SCALE = 1.0
-  so AI art can lock equal diagonals. Tiles stay flat: no under-tile
-  thickness and no side walls. Prior foreshortening (0.65 / 0.707) is
-  obsolete.
+  Logical cell top is a 1:1 diamond (W_logical == H_logical).
+  Screen cell height comes from the solar-farm ground tips:
+      left–right tip distance, then vertical distance from that
+      line to the bottom tip, times 2.
+      H_screen = W_screen * OBLIQUE_Y_SCALE
+  Tiles stay flat: no under-tile thickness and no side walls.
 
 Logical adjacency is 6-neighbor (hex), matching Hakoniwa Islands topology.
 
-After any map/view change: measure one cell and confirm H/W == 1
-(see smoke_test).
+After any map/view change: measure one cell and confirm
+H/W == OBLIQUE_Y_SCALE (see smoke_test).
 """
 
 from __future__ import annotations
@@ -27,35 +27,42 @@ from typing import Dict, Iterable, List, Sequence, Tuple, Union
 
 GRID_SIZE = 20
 
-# Screen diamond width (pixels). Height equals width (H/W = 1).
+# Screen diamond width (pixels). Height follows the solar-farm tips.
 DEFAULT_CELL = 120
 
+# Solar-farm ground tips on the keyed sprite (pixels).
+# Left (2.0, 112.5), right (319.0, 115.5), bottom (161.0, 211.0).
+SOLAR_FARM_LR_DISTANCE = 317.0141952657641
+SOLAR_FARM_LR_TO_BOTTOM = 96.99092488342137
+
 # Formal screen diamond: H = W · OBLIQUE_Y_SCALE.
-# User-locked H/W = 1 (equal height and width). Scale is authoritative.
-OBLIQUE_Y_SCALE = 1.0
+# Height = 2 × (left–right line to bottom tip), after left/right match cell width.
+OBLIQUE_Y_SCALE = (2.0 * SOLAR_FARM_LR_TO_BOTTOM) / SOLAR_FARM_LR_DISTANCE
 # Diagnostic elevation equivalent (degrees); not used to derive y_scale.
-OBLIQUE_ELEVATION_DEG = math.degrees(math.asin(OBLIQUE_Y_SCALE))
+OBLIQUE_ELEVATION_DEG = math.degrees(math.asin(min(1.0, OBLIQUE_Y_SCALE)))
 
 Coord = Tuple[int, int]
 
 
 def oblique_projection_params() -> Dict[str, Union[float, str]]:
-    """Export the locked square-diamond projection for tests / diagnostics.
+    """Export the locked solar-farm diamond projection for tests / diagnostics.
 
-    Invariant: y_scale == 1.0 (formal H/W), and screen diamond height equals
-    width. Flattened foreshortening (0.65 / 0.707) is forbidden.
+    Invariant: y_scale equals twice the scaled left–right-to-bottom distance
+    divided by cell width. Tiles stay flat.
     """
     return {
-        "kind": "square_diamond",
+        "kind": "solar_farm_diamond",
         "elevation_deg": OBLIQUE_ELEVATION_DEG,
         "y_scale": OBLIQUE_Y_SCALE,
         "logical_top": "1:1",
-        "forbidden": "foreshortened_hw_not_1",
+        "forbidden": "cell_height_ignores_solar_farm_tips",
+        "solar_farm_lr_distance": SOLAR_FARM_LR_DISTANCE,
+        "solar_farm_lr_to_bottom": SOLAR_FARM_LR_TO_BOTTOM,
     }
 
 
 def cell_screen_size(cell: float = DEFAULT_CELL) -> Tuple[float, float]:
-    """Return (width, height) of one cell diamond. Height equals width."""
+    """Return (width, height) of one cell diamond. Height is width × y_scale."""
     w = float(cell)
     h = float(cell) * OBLIQUE_Y_SCALE
     return w, h

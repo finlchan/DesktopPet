@@ -2,7 +2,7 @@
 
 Bundled under ``hakoniwa/assets/tiles/`` (from project store
 ``media/tiles/active/``). Logical 1:1 diamond art is drawn into square
-screen diamonds (H = W · OBLIQUE_Y_SCALE, 1.0) via clip — never under-tile thickness.
+screen diamonds (H = W · OBLIQUE_Y_SCALE) via clip — never under-tile thickness.
 
 Optional user overrides (``Data/hakoniwa/user/`` or ``assets/user/``) are
 checked first via :mod:`hakoniwa.user_art`; missing files keep bundled tops.
@@ -39,6 +39,7 @@ ELEVATED_SPRITE_FILES: Dict[str, str] = {
 # Buildings that ship a bundled sprite. User drop still wins.
 BUNDLED_BUILDING_SPRITES: Dict[str, str] = {
     "onsen_village": "onsen_village.png",
+    "solar_farm": "solar_farm.png",
 }
 
 # Primary terrain → active top PNG (flat diamond on black; black keyed out).
@@ -236,8 +237,8 @@ class TileAtlas:
     def building_pixmap(self, kind: str) -> Optional[QPixmap]:
         """User building art, else a shipped sprite, else None (color diamond).
 
-        ``onsen_village`` ships at ``assets/sprites/``. A drop of the same
-        name in the user-art folders still replaces it.
+        ``onsen_village`` and ``solar_farm`` ship at ``assets/sprites/``. A drop
+        of the same name in the user-art folders still replaces them.
         """
         user_pix = USER_ART.building_pixmap(kind)
         if user_pix is not None and not user_pix.isNull():

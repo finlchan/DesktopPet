@@ -4,17 +4,18 @@ Desktop Pet mini-program: local 箱庭斜視 map + simplified island loop.
 
 ## 箱庭斜視 (mandatory view)
 
-Official player view uses **square diamonds with equal height and width (H/W = 1)**.
+Official player view uses diamonds whose **cell height is twice the solar-farm left–right-to-bottom distance** after those left and right tips match cell width.
 Tiles stay flat: no under-tile thickness and no side walls.
 
 | | |
 |---|---|
-| Projection | Logical 1:1 diamond tops → screen `H = W · 1.0` (`grid.OBLIQUE_Y_SCALE`) |
+| Projection | Logical 1:1 diamond tops → screen `H = W · OBLIQUE_Y_SCALE` (`grid.OBLIQUE_Y_SCALE`, from solar-farm tips) |
 | Lattice | v9 diagonal-strip stagger, 20×20, same-layer 海／淺灘／mud／grass |
 | Terrain | Flat top PNGs in `assets/tiles/` (dirt／grass／shallow／sea／oilfield／crater；森＝草面＋綠洗); 淺灘＝原海面貼圖、海＝同圖加深藍；油田＝海面＋油膜、彈坑＝荒地＋圓坑（皆無色洗、菱形 clip）; ocean backdrop optional |
 | User art | Optional PNGs in `Data/hakoniwa/user/` or `assets/user/` replace building／monster color blocks and optionally terrain (see below); missing → color blocks / bundled tops |
 | Building art | User PNGs align by **alpha content AABB** (ignore canvas padding): content left↔right = diamond W↔E (full cell `W`); content bottom = S tip; top may rise above N; **no** diamond clip. Flat art（防波堤 etc.）included. Terrain tops stay diamond-clipped. `mountain.png` uses this same unclipped placement on top of the mountain ground tile (not a diamond fill). `tall=True` marks portrait-friendly keys |
-| Cell size | `DEFAULT_CELL=120`; wheel zoom `MIN_CELL…MAX_CELL` (12…256); `OBLIQUE_Y_SCALE=1.0` |
+| Cell size | `DEFAULT_CELL=120` (width); wheel zoom `MIN_CELL…MAX_CELL` (12…256); height = width × `OBLIQUE_Y_SCALE` |
+| Solar farm | Bundled `assets/sprites/solar_farm.png`. Ground left／right tips match cell west／east; bottom tip sits on the south tip. User drop of `solar_farm.png` still wins |
 | Forest | 植林 50→森(100本)；每回合+100本(上限20000)；伐採免費瞬售 100本≈5資金 |
 | Mountain | 造山 100／噴火→山；整地山→荒地；地面仍是山格（泥面＋色洗），可見高度是 `sprites/mountain.png`（建築放置、不裁切）；採掘場 300（僅山上，含溫泉山）產資 |
 | Onsen mountain | 普通山每回合 2% 異變為溫泉山（`onsen_mountain`）；地面仍是山格，高度是 `sprites/onsen_mountain.png`（同一套不裁切放置）；分數與採掘場視同山 |
@@ -147,7 +148,7 @@ optional override for the missile pit.
 | Terrain | `sea.png` `shallow.png` `oilfield.png` `dirt.png` `crater.png` `grass.png` `forest.png` `mountain.png` `onsen_mountain.png` |
 | Backdrop | `ocean-background.png` |
 
-| Buildings | `farm.png` `factory.png` `quarry.png` `village.png` `town.png` `city.png` `defense.png` `missile_base.png` `undersea_base.png` `decoy.png` `harbor.png` `shipyard.png` `breakwater.png` `monument.png` `bank.png` `supermarket.png` `shrine.png` `park.png` `airport.png` `rocket_base.png` `hotel.png` `casino.png` `university.png` `research_lab.png` `aquafarm.png` `amusement_park.png` `power_plant.png` `onsen_village.png` |
+| Buildings | `farm.png` `factory.png` `quarry.png` `village.png` `town.png` `city.png` `defense.png` `missile_base.png` `undersea_base.png` `decoy.png` `harbor.png` `shipyard.png` `breakwater.png` `monument.png` `bank.png` `supermarket.png` `shrine.png` `park.png` `airport.png` `rocket_base.png` `hotel.png` `casino.png` `university.png` `research_lab.png` `aquafarm.png` `amusement_park.png` `power_plant.png` `onsen_village.png` `solar_farm.png` |
 
 | Monsters | `inora.png` |
 
@@ -158,8 +159,8 @@ Fallback when a file is absent: buildings／monsters → solid color; terrain �
 ## Checklist after any map/view change
 
 1. Open the island map (or render the offscreen preview).
-2. Measure one cell: diamond **height equals width** (H/W = 1).
-3. If the map looks flattened (H/W ≈ 0.65 or 0.707), **fix immediately**.
+2. Measure one cell: height equals width × `OBLIQUE_Y_SCALE` (solar-farm tips).
+3. Confirm solar-farm ground left／bottom／right tips sit on the cell west／south／east tips.
 4. Run `python -m hakoniwa.smoke_test` — must pass `test_oblique_foreshortening_invariant`.
 5. Keep v9 stagger, 20×20, same-layer tops, no under-tile skirts.
 6. Confirm HUD overlays still sit on the map (not outside columns).
@@ -167,4 +168,4 @@ Fallback when a file is absent: buildings／monsters → solid color; terrain �
 8. Without user PNGs, buildings／monsters stay color blocks; with drops, those keys swap.
 9. Building user art spans W↔E tips, sits on the S tip, and may exceed the N tip (no diamond clip on sprites). Mountain and 溫泉山 cells draw their sprites the same way, above the mountain ground tile. 溫泉村 uses the building path, not a terrain top.
 
-CI/local smoke fails if the projection regresses away from H/W = 1.
+CI/local smoke fails if the projection regresses away from the solar-farm cell height.

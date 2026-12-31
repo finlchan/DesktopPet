@@ -187,49 +187,53 @@ def test_grid_geometry():
 
 
 def test_oblique_foreshortening_invariant():
-    """Screen diamonds must be square: height equals width (H/W = 1).
+    """Screen cell height follows the solar-farm ground tips.
 
-    Correct: screen diamond H/W == OBLIQUE_Y_SCALE == 1.0.
-    Wrong regression: flattened foreshortening (0.65 / 0.707).
+    After left and right tips match cell width, height is twice the
+    vertical distance from that left–right line to the bottom tip.
     """
     import math
 
+    from hakoniwa.grid import SOLAR_FARM_LR_DISTANCE, SOLAR_FARM_LR_TO_BOTTOM
+
+    expected = (2.0 * SOLAR_FARM_LR_TO_BOTTOM) / SOLAR_FARM_LR_DISTANCE
     params = oblique_projection_params()
-    assert params["kind"] == "square_diamond"
-    assert params["forbidden"] == "foreshortened_hw_not_1"
-    assert OBLIQUE_Y_SCALE == 1.0
-    assert abs(float(params["y_scale"]) - 1.0) < 1e-12
+    assert params["kind"] == "solar_farm_diamond"
+    assert params["forbidden"] == "cell_height_ignores_solar_farm_tips"
+    assert abs(OBLIQUE_Y_SCALE - expected) < 1e-12, OBLIQUE_Y_SCALE
+    assert abs(float(params["y_scale"]) - expected) < 1e-12
     assert abs(params["elevation_deg"] - OBLIQUE_ELEVATION_DEG) < 1e-12
-    assert abs(OBLIQUE_ELEVATION_DEG - math.degrees(math.asin(1.0))) < 1e-12
-    assert abs(OBLIQUE_Y_SCALE - 1.0) < 1e-12, OBLIQUE_Y_SCALE
+    assert abs(OBLIQUE_ELEVATION_DEG - math.degrees(math.asin(expected))) < 1e-12
 
     cell = 64.0
     w, h = cell_screen_size(cell)
     assert abs(w - cell) < 1e-9
-    assert abs(h - w) < 1e-9
+    assert abs(h - w * expected) < 1e-9
     assert abs(h / w - OBLIQUE_Y_SCALE) < 1e-9
+    # Default cell: height is twice the aligned left–right-to-bottom distance.
+    dw, dh = cell_screen_size(120.0)
+    aligned_half = SOLAR_FARM_LR_TO_BOTTOM * (120.0 / SOLAR_FARM_LR_DISTANCE)
+    assert abs(dh - 2.0 * aligned_half) < 1e-9, (dh, aligned_half)
 
     n, e, s, west = diamond_vertices(0.0, 0.0, cell)
     width = e[0] - west[0]
     height = s[1] - n[1]
     ratio = height / width
     assert abs(ratio - OBLIQUE_Y_SCALE) < 1e-6, (ratio, OBLIQUE_Y_SCALE)
-    assert abs(ratio - 1.0) < 1e-9, ratio
-    assert abs(height - width) < 1e-9, (height, width)
+    assert abs(height - width * expected) < 1e-9, (height, width)
 
-    # Lattice Y basis must match the square diamond (not only the polygon).
+    # Lattice Y basis must match the diamond (not only the polygon).
     # Even→even along j: step is v = (W/2, −H/2).
     c00 = cell_center(0, 0, cell)
     c01 = cell_center(0, 1, cell)
     assert abs((c01[0] - c00[0]) - w / 2.0) < 1e-6
     assert abs((c01[1] - c00[1]) - (-h / 2.0)) < 1e-6
-    # Map height span matches width span for equal-diagonal cells.
     from hakoniwa.grid import map_bounds
 
     min_x, min_y, max_x, max_y = map_bounds(GRID_SIZE, cell)
     span_x = max_x - min_x
     span_y = max_y - min_y
-    assert abs(span_y - span_x) / span_x < 0.05, (span_x, span_y)
+    assert abs((span_y / span_x) - expected) < 0.08, (span_x, span_y, expected)
 
 
 def test_catalog_costs():
@@ -4624,9 +4628,9 @@ def test_oblique_preview_png_if_possible():
 
 
 def _write_foreshorten_proof_png(path: Path) -> None:
-    """PNG proving the formal diamond has equal height and width.
+    """PNG proving the formal diamond uses the solar-farm cell height.
 
-    Left: obsolete flattened foreshortening (H/W=0.65). Right: square diamond (H/W=1).
+    Left: obsolete flattened foreshortening (H/W=0.65). Right: current cell H/W.
     Minimal uncompressed RGB PNG, no third-party deps.
     """
     import struct
@@ -4645,7 +4649,7 @@ def _write_foreshorten_proof_png(path: Path) -> None:
                 fill = (70, 130, 200)
             else:
                 cx, cy = 240.0, 80.0
-                hw, hh = 48.0, 48.0 * OBLIQUE_Y_SCALE  # H/W = 1 (good)
+                hw, hh = 48.0, 48.0 * OBLIQUE_Y_SCALE  # solar-farm cell height
                 bg = (28, 48, 72)
                 fill = (64, 160, 210)
             # Point-in-diamond via Manhattan in scaled axes.
