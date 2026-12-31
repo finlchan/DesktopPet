@@ -2,6 +2,11 @@
 
 Desktop Pet mini-program: local 箱庭斜視 map + simplified island loop.
 
+Web view (first version, separate from the EXE): `hakoniwa/web/`. Serve
+`python3 -m http.server 8765 --directory hakoniwa` and open
+`http://127.0.0.1:8765/web/`. Three.js WebGPU with WebGL fallback; rules stay
+in the existing island program.
+
 ## 箱庭斜視 (mandatory view)
 
 Official player view is **箱庭斜視 with depth foreshortening H/W ≈ 0.65**,
