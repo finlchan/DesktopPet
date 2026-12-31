@@ -1,4 +1,4 @@
-/** Hakoniwa web v1: locked oblique camera, pan/zoom, cell pick, animated casino. */
+/** Hakoniwa web v1: solar-farm cell height, pan/zoom, cell pick, animated casino. */
 
 import * as THREE from "three/webgpu";
 import {
@@ -27,6 +27,7 @@ import {
 } from "./meshes.js";
 
 let canvas = document.getElementById("view");
+const spriteCanvas = document.getElementById("sprites");
 const statusEl = document.getElementById("status");
 const cellInfoEl = document.getElementById("cell-info");
 const iconBarEl = document.getElementById("icon-bar");
@@ -73,6 +74,7 @@ let scene;
 let casino;
 let selection;
 let origin = { x: 0, y: 0 };
+let solarArt = null;
 const timer = new THREE.Timer();
 
 function formatDigits(value) {
@@ -164,12 +166,18 @@ function applyCamera() {
   camera.bottom = -h / 2;
   camera.updateProjectionMatrix();
 
-  const elev = Math.asin(OBLIQUE_Y_SCALE);
+  const elev = Math.asin(Math.min(1, Math.max(-1, OBLIQUE_Y_SCALE)));
   const dist = Math.max(w, h) * 1.8;
   // Screen: +X right, +Y down. World: +X right, +Z south (screen down).
   // Lattice (0,0) should land on screen (origin.x, origin.y).
   const target = new THREE.Vector3(w / 2 - origin.x, 0, h / 2 - origin.y);
-  camera.up.set(0, 1, 0);
+  // Looking straight down (H/W = 1) makes camera.up (0,1,0) parallel to the
+  // view axis, so use world −Z as screen-up.
+  if (elev >= Math.PI / 2 - 1e-6) {
+    camera.up.set(0, 0, -1);
+  } else {
+    camera.up.set(0, 1, 0);
+  }
   camera.position.set(
     target.x,
     target.y + dist * Math.sin(elev),
@@ -317,7 +325,7 @@ async function boot() {
   await createRenderer();
 
   const backend = renderer.backend?.isWebGPUBackend ? "WebGPU" : "WebGL";
-  backendEl.textContent = `${backend} · 斜視 H/W≈0.65 · 格 ${DEFAULT_CELL}`;
+  backendEl.textContent = `${backend} · 太陽能農場格高 · 格寬 ${DEFAULT_CELL}`;
 
   scene = new THREE.Scene();
   camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 8000);
@@ -351,6 +359,8 @@ async function boot() {
         casino = makeCasino(DEFAULT_CELL);
         placeOnCell(casino, i, j);
         scene.add(casino);
+      } else if (cell.building === "solar_farm") {
+        // Drawn on the 2D overlay so ground tips can match the projected cell.
       } else if (cell.building) {
         const block = makeColorBlock(BUILDINGS[cell.building].color, DEFAULT_CELL);
         placeOnCell(block, i, j);
@@ -368,10 +378,12 @@ async function boot() {
   selection = makeSelection(DEFAULT_CELL);
   scene.add(selection);
 
+  solarArt = await loadSolarFarmArt();
   fitOrigin();
   applyCamera();
   renderStatus();
   renderIcons();
+  drawSolarFarms();
 
   window.__hakoniwa = {
     measureDiamond,
@@ -379,6 +391,8 @@ async function boot() {
     selectCell: (i, j) => selectCell({ i, j }),
     island,
     state,
+    solarTips: () => solarArt?.tips || null,
+    measureSolarFarm: () => measureSolarFarm(),
     hitTestScreen: (px, py) => hitTest(px, py, GRID_SIZE, state.cell, origin),
     screenCenter: (i, j) => {
       const c = worldFromCell(i, j);
@@ -400,6 +414,7 @@ async function boot() {
     const t = timer.getElapsed();
     if (casino) updateCasino(casino, t, MAX_ANIMATED_LIGHTS > 0);
     renderer.render(scene, camera);
+    drawSolarFarms();
   });
 }
 
@@ -430,6 +445,145 @@ function onResize() {
   renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
   fitOrigin();
   applyCamera();
+  drawSolarFarms();
+}
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`無法載入 ${url}`));
+    img.src = url;
+  });
+}
+
+function measureArtTips(image) {
+  const probe = document.createElement("canvas");
+  probe.width = image.width;
+  probe.height = image.height;
+  const ctx = probe.getContext("2d");
+  ctx.drawImage(image, 0, 0);
+  const { data, width, height } = ctx.getImageData(0, 0, probe.width, probe.height);
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (data[(y * width + x) * 4 + 3] > 8) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const ysAt = (x) => {
+    const ys = [];
+    for (let y = 0; y < height; y += 1) {
+      if (data[(y * width + x) * 4 + 3] > 8) ys.push(y);
+    }
+    return ys;
+  };
+  const leftYs = ysAt(minX);
+  const rightYs = ysAt(maxX);
+  const left = { x: minX, y: leftYs.reduce((a, b) => a + b, 0) / leftYs.length };
+  const right = { x: maxX, y: rightYs.reduce((a, b) => a + b, 0) / rightYs.length };
+  const bottomXs = [];
+  for (let x = 0; x < width; x += 1) {
+    if (data[(maxY * width + x) * 4 + 3] > 8) bottomXs.push(x);
+  }
+  const bottom = {
+    x: bottomXs.reduce((a, b) => a + b, 0) / bottomXs.length,
+    y: maxY,
+  };
+  return { left, right, bottom, width, height };
+}
+
+async function loadSolarFarmArt() {
+  const image = await loadImage("./assets/solar_farm.png");
+  return { image, tips: measureArtTips(image) };
+}
+
+function resizeSpriteCanvas() {
+  if (!spriteCanvas) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (spriteCanvas.width !== Math.round(w * dpr) || spriteCanvas.height !== Math.round(h * dpr)) {
+    spriteCanvas.width = Math.round(w * dpr);
+    spriteCanvas.height = Math.round(h * dpr);
+  }
+  const ctx = spriteCanvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return ctx;
+}
+
+function solarPlacement(i, j) {
+  if (!solarArt) return null;
+  const c = worldFromCell(i, j);
+  const verts = diamondVerticesWorld(c.x, c.z, DEFAULT_CELL);
+  const east = screenOfWorld(verts[1].x, verts[1].y, verts[1].z);
+  const south = screenOfWorld(verts[2].x, verts[2].y, verts[2].z);
+  const west = screenOfWorld(verts[3].x, verts[3].y, verts[3].z);
+  const cellW = Math.hypot(east.x - west.x, east.y - west.y);
+  const tipSpan = Math.max(1, solarArt.tips.right.x - solarArt.tips.left.x);
+  const scale = cellW / tipSpan;
+  return {
+    west,
+    east,
+    south,
+    scale,
+    dx: west.x - solarArt.tips.left.x * scale,
+    dy: south.y - solarArt.tips.bottom.y * scale,
+    dw: solarArt.image.width * scale,
+    dh: solarArt.image.height * scale,
+  };
+}
+
+function drawSolarFarms() {
+  const ctx = resizeSpriteCanvas();
+  if (!ctx || !solarArt) return;
+  ctx.imageSmoothingEnabled = true;
+  for (let i = 0; i < island.size; i += 1) {
+    for (let j = 0; j < island.size; j += 1) {
+      if (island.cells[i][j].building !== "solar_farm") continue;
+      const place = solarPlacement(i, j);
+      if (!place) continue;
+      ctx.drawImage(solarArt.image, place.dx, place.dy, place.dw, place.dh);
+    }
+  }
+}
+
+function measureSolarFarm() {
+  if (!island.solarFarm || !solarArt) return null;
+  const place = solarPlacement(island.solarFarm.i, island.solarFarm.j);
+  if (!place) return null;
+  const left = {
+    x: place.dx + solarArt.tips.left.x * place.scale,
+    y: place.dy + solarArt.tips.left.y * place.scale,
+  };
+  const right = {
+    x: place.dx + solarArt.tips.right.x * place.scale,
+    y: place.dy + solarArt.tips.right.y * place.scale,
+  };
+  const bottom = {
+    x: place.dx + solarArt.tips.bottom.x * place.scale,
+    y: place.dy + solarArt.tips.bottom.y * place.scale,
+  };
+  return {
+    cell: island.solarFarm,
+    west: place.west,
+    east: place.east,
+    south: place.south,
+    left,
+    right,
+    bottom,
+    leftErr: Math.hypot(left.x - place.west.x, left.y - place.west.y),
+    rightErr: Math.hypot(right.x - place.east.x, right.y - place.east.y),
+    bottomErr: Math.hypot(bottom.x - place.south.x, bottom.y - place.south.y),
+  };
 }
 
 function zoomAt(factor, clientX, clientY) {

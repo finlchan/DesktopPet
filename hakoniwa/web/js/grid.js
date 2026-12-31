@@ -1,8 +1,10 @@
-/** 箱庭斜視 lattice — same constants as hakoniwa/grid.py. */
+/** 箱庭 lattice — same constants as hakoniwa/grid.py. Cell height from solar-farm tips. */
 
 export const GRID_SIZE = 20;
 export const DEFAULT_CELL = 120;
-export const OBLIQUE_Y_SCALE = 0.65;
+export const SOLAR_FARM_LR_DISTANCE = 317.0141952657641;
+export const SOLAR_FARM_LR_TO_BOTTOM = 96.99092488342137;
+export const OBLIQUE_Y_SCALE = (2 * SOLAR_FARM_LR_TO_BOTTOM) / SOLAR_FARM_LR_DISTANCE;
 export const MIN_CELL = 12;
 export const MAX_CELL = 256;
 export const ZOOM_STEP = 1.12;
@@ -31,7 +33,7 @@ export function cellCenterScreen(i, j, cell = DEFAULT_CELL) {
 /**
  * World XZ center. Logical 1:1 diamond on the ground:
  * i steps down-right, j steps up-right, odd i shifts +½ along v.
- * Camera elevation asin(0.65) then yields screen H/W ≈ 0.65.
+ * Camera elevation asin(OBLIQUE_Y_SCALE) then yields the solar-farm cell height.
  */
 export function cellCenterWorld(i, j, cell = DEFAULT_CELL) {
   const half = Number(cell) / 2;
