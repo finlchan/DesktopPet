@@ -343,9 +343,12 @@ def _monster_gates() -> Tuple[int, int]:
         return MONSTER_MIN_TURN, MONSTER_MIN_POP
     if not rows:
         return MONSTER_MIN_TURN, MONSTER_MIN_POP
+    natural = [row for row in rows if int(row["spawn_weight"]) > 0]
+    if not natural:
+        return MONSTER_MIN_TURN, MONSTER_MIN_POP
     return (
-        min(int(row["min_turn"]) for row in rows),
-        min(int(row["min_pop"]) for row in rows),
+        min(int(row["min_turn"]) for row in natural),
+        min(int(row["min_pop"]) for row in natural),
     )
 
 # Settlement evolution (catalog 村／町／都市 as buildings; pop thresholds scaled).
@@ -707,6 +710,30 @@ MONSTERS = {
         "color": (96, 148, 196),
         "glyph": "tri",
         "hp": 1,
+    },
+    "sanjira": {
+        "label": "珊吉拉",
+        "color": (200, 70, 70),
+        "glyph": "ring",
+        "hp": 2,
+    },
+    "dark_inora": {
+        "label": "暗伊諾拉",
+        "color": (40, 50, 90),
+        "glyph": "square",
+        "hp": 2,
+    },
+    "ghost_inora": {
+        "label": "霧影伊諾拉",
+        "color": (180, 190, 210),
+        "glyph": "tri",
+        "hp": 1,
+    },
+    "mecha_inora": {
+        "label": "機巧伊諾拉",
+        "color": (120, 120, 130),
+        "glyph": "diamond",
+        "hp": 2,
     },
 }
 
@@ -1641,6 +1668,10 @@ _HISTORY_MARKS = (
     "礦脈",
     "飢荒毀損",
     "友好貿易",
+    "硬化",
+    "連走兩格",
+    "怪獸派遣",
+    "雷雪停射",
 )
 
 
@@ -3353,6 +3384,15 @@ class IslandState:
             c.building = None
 
         m = self.monster_at(i, j)
+        if m is not None:
+            from .monster_cost import monster_hardened
+
+            if monster_hardened(m.kind, int(self.turn)):
+                self._log(
+                    f"回合 {self.turn}：飛彈打在硬化的{m.label()}上 ({i},{j})"
+                    f"{base_note}（−{cost} 資金，怪獸仍在）"
+                )
+                return "ok"
         if m is None:
             if decoy_hit:
                 self._log(
@@ -3588,19 +3628,28 @@ class IslandState:
         (``dwell_turns``) both come from the ``monsters`` row, so a slow
         wrecker and a quick gleaner behave differently without any branch here.
         """
-        from .monster_cost import kind_move_bp
+        from .monster_cost import kind_extra_step_bp, kind_move_bp
 
         notes: List[str] = []
         for m in list(self.monsters):
-            opts = [
-                (ni, nj)
-                for ni, nj in neighbors(m.i, m.j, self.size)
-                if self.is_land(ni, nj) and self.monster_at(ni, nj) is None
-            ]
-            move_bp = kind_move_bp(m.kind)
-            if opts and move_bp > 0 and random.random() * 10000 < move_bp:
-                ni, nj = random.choice(opts)
-                m.i, m.j = ni, nj
+            def _step(monster) -> bool:
+                opts = [
+                    (ni, nj)
+                    for ni, nj in neighbors(monster.i, monster.j, self.size)
+                    if self.is_land(ni, nj) and self.monster_at(ni, nj) is None
+                ]
+                move_bp = kind_move_bp(monster.kind)
+                if opts and move_bp > 0 and random.random() * 10000 < move_bp:
+                    ni, nj = random.choice(opts)
+                    monster.i, monster.j = ni, nj
+                    return True
+                return False
+
+            walked = _step(m)
+            extra_bp = kind_extra_step_bp(m.kind)
+            if extra_bp > 0 and random.random() * 10000 < extra_bp:
+                if _step(m) and walked:
+                    notes.append(f"{m.label()}連走兩格 ({m.i},{m.j})")
             notes.extend(self._stomp_cell(m.i, m.j, m))
             m.turns_on_map += 1
             stay = m.dwell_turns()
@@ -4046,9 +4095,9 @@ class IslandState:
         # 防衛自爆、飛彈或觀望。玩家快捷鍵仍可在結算之間手動做同一批事。
         from .commands import run_close_commands, run_open_commands
 
-        notes.extend(run_open_commands(self))
         from .events import apply_weather
 
+        notes.extend(run_open_commands(self))
         notes.extend(apply_weather(self))
         farms = self.building_count("farm")
         factories = self.building_count("factory")

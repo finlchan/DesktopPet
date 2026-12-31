@@ -177,7 +177,10 @@ CREATE TABLE monsters (
   spawn_weight INTEGER NOT NULL DEFAULT 1,
   min_turn INTEGER NOT NULL DEFAULT 3,
   min_pop INTEGER NOT NULL DEFAULT 150,
-  blurb TEXT NOT NULL
+  blurb TEXT NOT NULL,
+  -- 箱庭諸島2：有的種類一回合可能再走一格；奇數或偶數回合硬化擋飛彈。
+  extra_step_bp INTEGER NOT NULL DEFAULT 0,
+  harden_parity INTEGER NOT NULL DEFAULT -1
 );
 
 -- 每種怪獸對每種損失的倍率（10000 = 原樣，0 = 完全不碰）。
@@ -1188,16 +1191,24 @@ INSERT INTO monster_stomp_effects (
 -- 以及 monster_stomp_mods 裡的踐踏倍率。程式不認識任何一種怪獸的名字。
 INSERT INTO monsters (
   id, label, color_r, color_g, color_b, glyph, hp, move_bp, dwell_turns,
-  spawn_weight, min_turn, min_pop, blurb
+  spawn_weight, min_turn, min_pop, blurb, extra_step_bp, harden_parity
 ) VALUES
   ('inora', '伊諾拉', 70, 200, 90, 'square', 1, 7500, 12, 30, 3, 150,
-   '一般的怪獸：走得勤、什麼都踩，待十二個回合就走'),
+   '一般的怪獸：走得勤、什麼都踩，待十二個回合就走', 0, -1),
   ('gleaner', '拾穗鬼', 214, 168, 40, 'diamond', 1, 9000, 6, 26, 4, 200,
-   '只吃糧食的怪：跑得快，資金幾乎不碰，糧食吃得凶，待六個回合'),
+   '只吃糧食的怪：跑得快，資金幾乎不碰，糧食吃得凶，待六個回合', 0, -1),
   ('wrecker', '拆屋魔', 168, 92, 178, 'ring', 1, 4000, 5, 24, 5, 220,
-   '專拆設施的怪：走得慢，待五個回合就走，專打設施等級'),
+   '專拆設施的怪：走得慢，待五個回合就走，專打設施等級', 0, -1),
   ('loiterer', '滯留靈', 96, 148, 196, 'tri', 1, 0, 7, 20, 6, 250,
-   '不肯走的怪：站著不動，待七個回合，資金損失特別重');
+   '不肯走的怪：站著不動，待七個回合，資金損失特別重', 0, -1),
+  ('sanjira', '珊吉拉', 200, 70, 70, 'ring', 2, 6200, 9, 8, 88, 260,
+   '奇數回合硬化：飛彈打不穿，要等偶數回合', 0, 1),
+  ('dark_inora', '暗伊諾拉', 40, 50, 90, 'square', 2, 8000, 8, 7, 92, 280,
+   '有時一回合走兩格，體力比伊諾拉厚', 3800, -1),
+  ('ghost_inora', '霧影伊諾拉', 180, 190, 210, 'tri', 1, 4800, 6, 6, 96, 300,
+   '步伐不定：可能不動，也可能連走兩格', 7200, -1),
+  ('mecha_inora', '機巧伊諾拉', 120, 120, 130, 'diamond', 2, 7000, 7, 0, 1, 0,
+   '交戰時由鄰島派來，不會自己出現', 0, -1);
 
 -- 每種怪獸對每種損失的倍率（10000 = 原樣，0 = 完全不碰）。
 -- funds／food 乘在損失量上；level 乘在「掉一級」的機率上。
@@ -1215,7 +1226,19 @@ INSERT INTO monster_stomp_mods (monster_id, stat, scale_bp) VALUES
   ('wrecker', 'level', 25000),
   ('loiterer', 'funds', 30000),
   ('loiterer', 'food', 4000),
-  ('loiterer', 'level', 5000);
+  ('loiterer', 'level', 5000),
+  ('sanjira', 'funds', 9000),
+  ('sanjira', 'food', 11000),
+  ('sanjira', 'level', 4000),
+  ('dark_inora', 'funds', 12000),
+  ('dark_inora', 'food', 8000),
+  ('dark_inora', 'level', 14000),
+  ('ghost_inora', 'funds', 7000),
+  ('ghost_inora', 'food', 6000),
+  ('ghost_inora', 'level', 2000),
+  ('mecha_inora', 'funds', 11000),
+  ('mecha_inora', 'food', 5000),
+  ('mecha_inora', 'level', 9000);
 
 INSERT INTO seasons (id, label, sort, hours, food_bp, funds_bp, disaster_chance_bp, blurb) VALUES
   ('spring', '春', 1, 42, 10000, 10000, 0, '產出與災害機率維持原樣'),
@@ -1282,7 +1305,10 @@ INSERT INTO sim_constants (key, value) VALUES
   ('friendly_trade_min_relation', '40'),
   ('friendly_trade_chance_bp', '1200'),
   ('friendly_trade_food', '24'),
-  ('friendly_trade_funds', '10');
+  ('friendly_trade_funds', '10'),
+  -- 交戰時鄰島可能派來機巧伊諾拉。
+  ('mecha_dispatch_chance_bp', '400'),
+  ('mecha_dispatch_relation', '-40');
 
 -- 箱庭諸島2／S.E 補上的每小時變化。數字只在這些表裡，程式只負責執行。
 -- 天氣每小時抽一次；島嶼事件各自擲機率。季節改天氣權重與事件權重。

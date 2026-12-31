@@ -6264,10 +6264,13 @@ def test_monster_kinds_look_different_on_the_map():
             from hakoniwa.hud_art import monster_portrait
 
             pix = monster_portrait(kind)
-            assert pix is not None and not pix.isNull(), kind
-            assert not dlg.hud.sel_portrait.isHidden(), kind
-            shown = dlg.hud.sel_portrait.pixmap()
-            assert shown is not None and not shown.isNull(), kind
+            if pix is None or pix.isNull():
+                # New kinds keep the color block until a portrait is drawn.
+                assert dlg.hud.sel_portrait.isHidden(), kind
+            else:
+                assert not dlg.hud.sel_portrait.isHidden(), kind
+                shown = dlg.hud.sel_portrait.pixmap()
+                assert shown is not None and not shown.isNull(), kind
         dlg.state.monsters = []
         from hakoniwa.session import drop_session
 

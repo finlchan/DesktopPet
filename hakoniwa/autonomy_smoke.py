@@ -1927,6 +1927,80 @@ def _test_monster_kinds_are_sql_driven() -> None:
             """
         )
     assert Monster(kind="inora").label() == "伊諾拉"
+
+    # Classic later kinds: harden, extra step, and war dispatch stay in SQL.
+    by_id = {str(row["id"]): row for row in rows}
+    assert int(by_id["sanjira"]["harden_parity"]) == 1
+    assert int(by_id["dark_inora"]["extra_step_bp"]) > 0
+    assert int(by_id["ghost_inora"]["extra_step_bp"]) > 0
+    assert int(by_id["mecha_inora"]["spawn_weight"]) == 0
+    from hakoniwa.model import _monster_gates
+
+    assert _monster_gates() == (3, 150), _monster_gates()
+    grown.turn = 20
+    grown.population = 900
+    assert "mecha_inora" not in {kind for kind, _w in mc.spawnable_kinds(grown)}
+    grown.turn = 100
+    grown.population = 900
+    late = {kind for kind, _w in mc.spawnable_kinds(grown)}
+    assert {"sanjira", "dark_inora", "ghost_inora"} <= late, late
+
+    hard = IslandState.new_game()
+    hard.turn = 1
+    hard.funds = 500
+    spot = next(
+        (i, j)
+        for i in range(hard.size)
+        for j in range(hard.size)
+        if hard.is_land(i, j)
+    )
+    hard.spawn_monster(spot[0], spot[1], kind="sanjira")
+    hp = hard.monsters[0].hp
+    assert hard.fire_missile(*spot) == "ok"
+    assert hard.monsters and hard.monsters[0].hp == hp, "odd-turn sanjira must harden"
+    hard.turn = 2
+    assert hard.fire_missile(*spot) == "ok"
+    assert (not hard.monsters) or hard.monsters[0].hp < hp
+
+    walker = IslandState.new_game()
+    walker.turn = 20
+    walker.funds = 4000
+    walker.food = 4000
+    land = next(
+        (i, j)
+        for i in range(walker.size)
+        for j in range(walker.size)
+        if walker.is_land(i, j)
+    )
+    walker.spawn_monster(land[0], land[1], kind="dark_inora")
+    extra_seen = False
+    random.seed(1)
+    for _ in range(40):
+        if not walker.monsters:
+            walker.spawn_monster(land[0], land[1], kind="dark_inora")
+        notes = walker._advance_monsters()
+        if any("連走兩格" in note for note in notes):
+            extra_seen = True
+            break
+    assert extra_seen, "dark inora never took a second step"
+
+    from hakoniwa.commands import run_open_commands
+
+    storm = IslandState.new_game()
+    storm.turn = 8
+    storm.funds = 800
+    storm.weather = "thunder"
+    storm_land = next(
+        (i, j)
+        for i in range(storm.size)
+        for j in range(storm.size)
+        if storm.is_land(i, j)
+    )
+    storm.spawn_monster(storm_land[0], storm_land[1], kind="inora")
+    before = len(storm.monsters)
+    storm_notes = run_open_commands(storm)
+    assert len(storm.monsters) == before
+    assert any("雷雪停射" in note for note in storm_notes), storm_notes
     print(f"monster kinds are SQL-driven OK ({len(ids)} kinds)")
 
 

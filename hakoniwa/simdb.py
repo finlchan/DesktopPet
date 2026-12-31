@@ -482,7 +482,8 @@ def monster_rows() -> List[sqlite3.Row]:
     return _rows(
         """
         SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
-               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb,
+               extra_step_bp, harden_parity
         FROM monsters
         ORDER BY spawn_weight DESC, id
         """
@@ -495,7 +496,8 @@ def monster_row(monster_id: str) -> Optional[sqlite3.Row]:
     return connect().execute(
         """
         SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
-               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb,
+               extra_step_bp, harden_parity
         FROM monsters
         WHERE id = ?
         """,

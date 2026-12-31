@@ -86,6 +86,7 @@ The player picks **one primary and one secondary** policy. The island then runs 
 | Seed | `sim_seed` is stored on the island. Same seed + same two policies replay the same autonomous rolls |
 | Neighbours | After the home hour, SQL neighbour islands (`island_relations.sql`) take their own turn. Relation drifts from both primary axes, including between neighbour pairs. At 交惡 the system rolls raids, blockades, and strikes; the player does not order the attack. Damage lands on 資金／糧食／人口／軍備, half the people driven off move as refugees, and a raid or strike leaves a scar or crater. The history records 島際來襲／出擊／交戰 and 島際難民. At 友好 a harbour island may swap food for funds with that neighbour |
 | Weather / classic events | Each hour draws SQL weather (`weathers`: 晴／曇／雨／雷／雪). Rain grows forests, thunder may black out funds, snow may cut quarry income, clear skies may cost city population. Classic 箱庭 events also roll from `island_events`: 隕石, 巨大隕石, 地盤沈下, 埋藏金, 礦脈, and 飢荒毀損. Autumn raises typhoon chance; cloudy or rainy hours raise it further. Logs and 方格資訊 name the weather and any scar |
+| Classic monsters | Later 箱庭 kinds live in `monsters`: 珊吉拉 hardens on odd turns, 暗伊諾拉 and 霧影伊諾拉 may walk two cells, and 機巧伊諾拉 arrives only when a hostile neighbour dispatches her. Thunder or snow makes the hourly command wait instead of firing. Missing portraits stay color blocks |
 
 Check: `python -m hakoniwa.autonomy_smoke`
 
