@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hakoniwa · WebGL ocean (Three.js skill fallback)</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0a3a48; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #status {
+      display: none;
+      position: fixed; left: 8px; bottom: 8px; z-index: 2;
+      font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: rgba(220, 245, 255, 0.72); pointer-events: none;
+      text-shadow: 0 1px 2px rgba(0,0,0,0.55);
+    }
+    body.debug #status { display: block; }
+  </style>
+</head>
+<body>
+  <div id="status">boot…</div>
+  <!--
+    Living aerial ocean for Qt WebEngine when WebGPU is unavailable.
+    Techniques from ocean-water / ocean-foam skills (Gerstner spectrum,
+    fold foam, dissolve) rewritten for classic Three.js WebGLRenderer —
+    same look-down camera (OBLIQUE_Y≈0.65), always animating uTime.
+  -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three.module.js"
+    }
+  }
+  </script>
+  <script type="module">
+    import * as THREE from 'three';
+
+    const statusEl = document.getElementById('status');
+    const setStatus = (t) => { statusEl.textContent = t; };
+
+    const params = new URLSearchParams(location.search);
+    const PRESET = params.get('preset') || 'Coastal breeze';
+    // Match hakoniwa MapWidget OBLIQUE_Y ≈ 0.65 (look-down, not shoreline).
+    const OBLIQUE_Y = Number(params.get('oblique') || '0.65');
+    // Optional freeze for still proofs: ?freeze=2.5 locks uTime (seconds).
+    const FREEZE = params.has('freeze') ? Number(params.get('freeze')) : null;
+    if (params.get('debug') === '1') document.body.classList.add('debug');
+
+    // Preset knobs aligned with wolffe ocean-water Coastal breeze defaults.
+    const PRESETS = {
+      'Coastal breeze': { amp: 0.38, chop: 1.45, foam: 0.72, speed: 1.05, deep: '#0a4a5c', shallow: '#2a9bb0' },
+      'Stormy seas':    { amp: 0.72, chop: 2.1,  foam: 0.92, speed: 1.35, deep: '#062a38', shallow: '#1a7a90' },
+      'Mirror lake':    { amp: 0.12, chop: 0.85, foam: 0.28, speed: 0.55, deep: '#0c5568', shallow: '#3ab0c4' },
+    };
+    const P = PRESETS[PRESET] || PRESETS['Coastal breeze'];
+
+    window.__HAKONIWA_OCEAN__ = {
+      skill: 'ocean-water-webgl-fallback',
+      preset: PRESET,
+      webgpu: false,
+      webgl: false,
+      backend: null,
+      frames: 0,
+      time: 0,
+      err: null,
+    };
+
+    const vert = /* glsl */`
+      precision highp float;
+      uniform float uTime;
+      uniform float uAmp;
+      uniform float uChop;
+      uniform float uSpeed;
+      varying vec3 vWorld;
+      varying vec3 vN;
+      varying float vFold;
+      varying float vHeight;
+
+      // 16-component Gerstner (skill spectrum shape, WebGL port).
+      void gerstner(
+        inout vec3 pos, inout vec3 nrm, inout float fold,
+        vec2 dir, float steep, float wavelength, float speed, float phase
+      ) {
+        float k = 6.28318530718 / max(wavelength, 0.01);
+        float a = steep / k * uAmp;
+        float c = sqrt(9.8 / k) * speed * uSpeed;
+        vec2 d = normalize(dir);
+        float f = k * (dot(d, pos.xz) - c * uTime + phase);
+        float sinF = sin(f);
+        float cosF = cos(f);
+        pos.x += d.x * a * cosF * uChop;
+        pos.z += d.y * a * cosF * uChop;
+        pos.y += a * sinF;
+        nrm.x -= d.x * steep * cosF * uChop;
+        nrm.z -= d.y * steep * cosF * uChop;
+        nrm.y += steep * sinF * 0.35;
+        fold += steep * sinF;
+      }
+
+      void main() {
+        vec3 pos = position;
+        vec3 nrm = vec3(0.0, 1.0, 0.0);
+        float fold = 0.0;
+
+        gerstner(pos, nrm, fold, vec2( 1.0, 0.15), 0.32, 14.0, 1.00, 0.0);
+        gerstner(pos, nrm, fold, vec2( 0.7, 0.70), 0.28,  9.5, 1.12, 1.1);
+        gerstner(pos, nrm, fold, vec2(-0.4, 0.90), 0.22,  6.2, 0.95, 2.3);
+        gerstner(pos, nrm, fold, vec2( 0.9,-0.35), 0.18,  4.8, 1.20, 0.7);
+        gerstner(pos, nrm, fold, vec2(-0.8, 0.25), 0.16,  3.6, 0.88, 1.9);
+        gerstner(pos, nrm, fold, vec2( 0.2, 1.00), 0.14,  2.9, 1.05, 2.8);
+        gerstner(pos, nrm, fold, vec2(-0.6,-0.70), 0.12,  2.2, 1.30, 0.4);
+        gerstner(pos, nrm, fold, vec2( 1.0, 0.55), 0.10,  1.7, 0.92, 1.5);
+        gerstner(pos, nrm, fold, vec2(-0.3, 0.50), 0.09, 12.0, 0.80, 3.1);
+        gerstner(pos, nrm, fold, vec2( 0.55,-0.80),0.08,  7.4, 1.15, 0.9);
+        gerstner(pos, nrm, fold, vec2(-0.95,0.10), 0.07,  5.1, 1.00, 2.0);
+        gerstner(pos, nrm, fold, vec2( 0.35, 0.85),0.06,  3.3, 1.25, 1.3);
+        gerstner(pos, nrm, fold, vec2( 0.80,-0.10),0.05,  2.5, 0.70, 2.6);
+        gerstner(pos, nrm, fold, vec2(-0.15,-0.95),0.05,  1.9, 1.40, 0.2);
+        gerstner(pos, nrm, fold, vec2( 0.45, 0.40),0.04,  1.4, 1.10, 1.7);
+        gerstner(pos, nrm, fold, vec2(-0.70, 0.60),0.04,  1.1, 0.98, 2.4);
+
+        vWorld = (modelMatrix * vec4(pos, 1.0)).xyz;
+        vN = normalize(normalMatrix * normalize(nrm));
+        vFold = fold;
+        vHeight = pos.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `;
+
+    const frag = /* glsl */`
+      precision highp float;
+      uniform float uTime;
+      uniform float uFoam;
+      uniform vec3 uDeep;
+      uniform vec3 uShallow;
+      uniform vec3 uSunDir;
+      varying vec3 vWorld;
+      varying vec3 vN;
+      varying float vFold;
+      varying float vHeight;
+
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        float a = hash(i);
+        float b = hash(i + vec2(1.0, 0.0));
+        float c = hash(i + vec2(0.0, 1.0));
+        float d = hash(i + vec2(1.0, 1.0));
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(a, b, u.x) + (c - a) * u.y * (1.0 - u.x) + (d - b) * u.x * u.y;
+      }
+      // ocean-foam dissolve / fold foam (skill recipe).
+      float crestFoam(vec2 xz, float fold, float h) {
+        float n1 = noise(xz * 0.35 + uTime * 0.12);
+        float n2 = noise(xz * 0.9 - uTime * 0.18);
+        float dissolve = smoothstep(0.35, 0.85, n1 * 0.65 + n2 * 0.45);
+        float crest = smoothstep(0.15, 0.85, fold) * smoothstep(-0.05, 0.55, h);
+        float streak = smoothstep(0.55, 0.95, noise(xz * vec2(0.15, 0.8) + vec2(uTime * 0.08, 0.0)));
+        return clamp(crest * dissolve * uFoam + streak * 0.18 * uFoam, 0.0, 1.0);
+      }
+
+      void main() {
+        vec3 N = normalize(vN);
+        vec3 V = normalize(cameraPosition - vWorld);
+        vec3 L = normalize(uSunDir);
+
+        float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        float ndl = max(dot(N, L), 0.0);
+        float depthTint = clamp(0.45 + vHeight * 0.55 + N.y * 0.2, 0.0, 1.0);
+        vec3 water = mix(uDeep, uShallow, depthTint);
+        water = mix(water, water * 1.15 + vec3(0.05, 0.12, 0.14), fres * 0.55);
+        water += vec3(0.55, 0.72, 0.78) * pow(max(dot(reflect(-L, N), V), 0.0), 48.0) * 0.55;
+        water += water * ndl * 0.18;
+
+        float foam = crestFoam(vWorld.xz, vFold, vHeight);
+        vec3 foamCol = vec3(0.92, 0.97, 1.0);
+        vec3 col = mix(water, foamCol, foam);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    try {
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: false,
+        powerPreference: 'high-performance',
+        preserveDrawingBuffer: true, // needed for Qt WebEngine grab() blit
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setClearColor(new THREE.Color(P.deep), 1);
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(new THREE.Color(P.deep).getHex(), 0.008);
+
+      // Aerial look-down matching MapWidget foreshortening.
+      const cam = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 500);
+      const camY = 42 * OBLIQUE_Y + 18; // ~45 at 0.65
+      cam.position.set(0, camY, camY * 0.55);
+      cam.lookAt(0, 0, 0);
+
+      const uniforms = {
+        uTime: { value: 0 },
+        uAmp: { value: P.amp },
+        uChop: { value: P.chop },
+        uSpeed: { value: P.speed },
+        uFoam: { value: P.foam },
+        uDeep: { value: new THREE.Color(P.deep) },
+        uShallow: { value: new THREE.Color(P.shallow) },
+        uSunDir: { value: new THREE.Vector3(0.35, 0.85, 0.25).normalize() },
+      };
+
+      const mat = new THREE.ShaderMaterial({
+        uniforms,
+        vertexShader: vert,
+        fragmentShader: frag,
+      });
+
+      // Dense grid so Gerstner displaces continuously under aerial view.
+      const geo = new THREE.PlaneGeometry(160, 160, 220, 220);
+      geo.rotateX(-Math.PI / 2);
+      const mesh = new THREE.Mesh(geo, mat);
+      scene.add(mesh);
+
+      scene.add(new THREE.AmbientLight(0x88c8d8, 0.55));
+      const sun = new THREE.DirectionalLight(0xfff2d6, 1.1);
+      sun.position.set(30, 80, 20);
+      scene.add(sun);
+
+      window.__HAKONIWA_OCEAN__.webgl = true;
+      window.__HAKONIWA_OCEAN__.backend = 'WebGL';
+      setStatus(`WebGL ocean · ${PRESET} · OBLIQUE_Y=${OBLIQUE_Y}`);
+
+      const clock = new THREE.Clock();
+      function frame() {
+        const t = Number.isFinite(FREEZE) ? FREEZE : clock.getElapsedTime();
+        uniforms.uTime.value = t;
+        mesh.rotation.y = t * 0.01; // slow drift so grab diffs stay obvious
+        renderer.render(scene, cam);
+        window.__HAKONIWA_OCEAN__.frames += 1;
+        window.__HAKONIWA_OCEAN__.time = t;
+        if (Number.isFinite(FREEZE)) {
+          // Still render a few frames so Qt grab / headless screenshot catch a painted buffer.
+          if (window.__HAKONIWA_OCEAN__.frames < 8) requestAnimationFrame(frame);
+          return;
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+
+      window.addEventListener('resize', () => {
+        cam.aspect = window.innerWidth / window.innerHeight;
+        cam.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+    } catch (e) {
+      window.__HAKONIWA_OCEAN__.err = String(e);
+      setStatus('WebGL ocean failed: ' + e);
+      console.error(e);
+    }
+  </script>
+</body>
+</html>

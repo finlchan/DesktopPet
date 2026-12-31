@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Ocean foam: Three.js WebGPU + TSL</title>
+<meta name="robots" content="noindex">
+<link rel="canonical" href="https://vault80.com/blog/ocean-foam/">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05090b; }
+  canvas { display: block; touch-action: none; }
+
+  .lil-gui .note { padding: 4px var(--padding) 6px; font-size: var(--font-size); line-height: 1.5; color: var(--text-color); opacity: .72; }
+  .lil-gui .note b { font-weight: 600; }
+  .lil-gui .controller.readout { opacity: 1; }
+  .lil-gui .controller.readout input { background: none; }
+
+  #nogpu {
+    position: fixed; inset: 0; display: none; place-content: center;
+    padding: 32px; background: #05090b; color: #cfe3e6;
+    font: 13px/1.7 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace; z-index: 50;
+  }
+  #nogpu div { max-width: 44ch; margin: auto; }
+  #nogpu b { color: #7fdfd4; display: block; margin-bottom: 12px; letter-spacing: .16em; text-transform: uppercase; font-size: 11px; }
+</style>
+</head>
+<body>
+
+<div id="nogpu"><div>
+  <b>WebGPU unavailable</b>
+  This page needs WebGPU. Chrome, Edge or Safari. Served over http.
+</div></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three":          "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.webgpu.js",
+    "three/webgpu":   "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.webgpu.js",
+    "three/tsl":      "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.tsl.js",
+    "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+/* ==========================================================================
+   Ocean surface. Three.js 0.186.1, WebGPURenderer, shading written in TSL.
+
+   Surface model
+     - 16 Gerstner components drawn from a Phillips-like spectrum, summed in
+       the vertex stage with analytic tangent/binormal (exact normals)
+     - MaterialX fractal noise for ripple normals, advected through its third
+       axis by time so no scroll direction is baked in
+     - Schlick Fresnel between a true planar reflection (oblique-clipped
+       mirror camera) and the refracted seabed
+     - Beer-Lambert absorption per channel, thickness from the depth buffer
+     - crest foam from wave folding, shore foam from thickness
+     - projected caustics, backlit subsurface term, GGX-ish sun glint
+
+   Everything below uses only TSL names present in 0.186.1's three.tsl.js.
+   Note `mix( a, b, t )` is used as a free function throughout: the method
+   form reorders its arguments so the receiver becomes the blend factor.
+   ========================================================================== */
+
+import * as THREE from 'three/webgpu';
+import {
+  Fn, float, vec2, vec3, uniform, varying, pass, texture, attribute, vertexColor,
+  positionLocal, positionWorld, cameraPosition,
+  screenUV, viewportSharedTexture,
+  reflector, mx_fractal_noise_float, mx_worley_noise_float,
+  mix, max, dot, cross, normalize, pow, exp, length, sin, cos, asin, step, fract, oneMinus
+} from 'three/tsl';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+
+/* Set false to bypass RenderPipeline and draw straight to the canvas. Bloom is
+   only there to let sun glints spill; the water itself does not depend on it. */
+const USE_BLOOM = true;
+
+const WAVE_COUNT = 16;
+const WATER_LEVEL = 0;
+
+if ( navigator.gpu === undefined ) {
+  document.getElementById( 'nogpu' ).style.display = 'grid';
+  throw new Error( 'WebGPU not available' );
+}
+
+/* ----- tunable state ---------------------------------------------------- */
+
+const P = {
+  amplitude: 1.0, choppiness: 0.62, timeScale: 1.0, windDir: 34, windSpread: 90,
+  roughness: 0.11, rippleScale: 0.055, rippleStrength: 0.35,
+  reflectivity: 1.0, refractDistort: 0.055, specular: 1.6,
+  absorb: 0.115, deep: '#052a3a', shallow: '#1f8f9a',
+  crestFoam: 1.0, shoreFoam: 4.25, foam: '#e8f4f4',
+  sunAz: 128, sunEl: 22, exposure: 0.55, glow: 0.22,
+  fog: 0.0016, caustics: 0.55, sss: 0.9,
+
+  // shoreline
+  shoreFadeOn: true, shoreFade: 0.65,
+  wetOn: true, wetDark: 0.80, wetRough: 0.28, dryTime: 4.0, runupBoost: 1.15,
+  sheenOn: true, sheen: 0.85,
+
+  // foam detail
+  foamDissolveOn: true, foamCell: 2.0, foamTight: 1.0, foamSoft: 0.50,
+  foamFlowOn: true, foamFlow: 4.0,
+  bubblesOn: true, bubbleScale: 4.5, bubbleDensity: 0.18, bubbleContrast: 0.35,
+  rockFoam: 0.20,
+
+  // crest foam
+  crestBreakOn: true, crestBreakup: 0.8, crestCell: 0.7, crestSkew: 1.8, crestDrift: 0.82,
+  crestThresh: 0.18
+};
+
+const PRESETS = {
+  'Glassy calm':         { crestThresh:.3, crestBreakup:.6, crestCell:1.4, crestSkew:1.2, crestDrift:.82, shoreFade:.4, dryTime:2.8, wetDark:.85, foamFlow:1.4, foamCell:2.6, foamTight:1.4, foamSoft:.42, bubbleScale:5.5, bubbleDensity:.08, bubbleContrast:.22, rockFoam:.1, amplitude:.28, choppiness:.25, roughness:.045, rippleStrength:.16, rippleScale:.08, absorb:.075, crestFoam:.2, shoreFoam:2.6, sunEl:34, sunAz:120, deep:'#04283c', shallow:'#2a97a4', fog:.0011, caustics:.7, sss:.6, specular:1.3, windSpread:40, exposure:.55, glow:.16 },
+  'Coastal breeze':      { crestThresh:.18, crestBreakup:.8, crestCell:1.1, crestSkew:1.8, crestDrift:.82, shoreFade:.65, dryTime:4, wetDark:.8, foamFlow:4, foamCell:2, foamTight:1, foamSoft:.5, bubbleScale:4.5, bubbleDensity:.18, bubbleContrast:.35, rockFoam:.2, amplitude:1, choppiness:.62, roughness:.11, rippleStrength:.35, rippleScale:.055, absorb:.115, crestFoam:1, shoreFoam:4.25, sunEl:22, sunAz:128, deep:'#052a3a', shallow:'#1f8f9a', fog:.0016, caustics:.55, sss:.9, specular:1.6, windSpread:90, exposure:.55, glow:.22 },
+  'Tropical shallows':   { crestThresh:.22, crestBreakup:.75, crestCell:1.3, crestSkew:1.5, crestDrift:.82, shoreFade:.55, dryTime:3.2, wetDark:.78, foamFlow:3, foamCell:2.4, foamTight:1.1, foamSoft:.48, bubbleScale:5, bubbleDensity:.24, bubbleContrast:.34, rockFoam:.16, amplitude:.6, choppiness:.5, roughness:.08, rippleStrength:.3, rippleScale:.07, absorb:.055, crestFoam:.7, shoreFoam:5, sunEl:52, sunAz:96, deep:'#046277', shallow:'#48d6c2', fog:.0012, caustics:1.1, sss:1.3, specular:1.5, windSpread:70, exposure:.5, glow:.18 },
+  'Open ocean':          { crestThresh:.15, crestBreakup:.85, crestCell:.9, crestSkew:2.2, crestDrift:.8, shoreFade:.8, dryTime:5, wetDark:.76, foamFlow:5.5, foamCell:1.8, foamTight:.9, foamSoft:.52, bubbleScale:4, bubbleDensity:.26, bubbleContrast:.38, rockFoam:.28, amplitude:1.9, choppiness:.72, roughness:.14, rippleStrength:.44, rippleScale:.05, absorb:.17, crestFoam:1, shoreFoam:3.6, sunEl:28, sunAz:200, deep:'#03202f', shallow:'#166f80', fog:.002, caustics:.28, sss:.85, specular:1.7, windSpread:60, exposure:.55, glow:.24 },
+  'Storm swell':         { crestThresh:.1, crestBreakup:1, crestCell:.65, crestSkew:2.8, crestDrift:.76, shoreFade:1.2, dryTime:7, wetDark:.7, foamFlow:7.5, foamCell:1.4, foamTight:.7, foamSoft:.6, bubbleScale:3.2, bubbleDensity:.4, bubbleContrast:.5, rockFoam:.45, amplitude:3.4, choppiness:.86, roughness:.26, rippleStrength:.62, rippleScale:.045, absorb:.24, crestFoam:1.4, shoreFoam:7, sunEl:11, sunAz:236, deep:'#0a1a1e', shallow:'#2c5a60', fog:.0034, caustics:.1, sss:.55, specular:1.1, windSpread:120, exposure:.6, glow:.3 },
+  'Golden hour':         { crestThresh:.18, crestBreakup:.8, crestCell:1.1, crestSkew:1.8, crestDrift:.82, shoreFade:.62, dryTime:4.2, wetDark:.8, foamFlow:3.8, foamCell:2, foamTight:1, foamSoft:.5, bubbleScale:4.5, bubbleDensity:.18, bubbleContrast:.36, rockFoam:.2, amplitude:1.15, choppiness:.6, roughness:.1, rippleStrength:.33, rippleScale:.058, absorb:.14, crestFoam:.85, shoreFoam:4.25, sunEl:4, sunAz:268, deep:'#07202c', shallow:'#276f74', fog:.0022, caustics:.3, sss:1.5, specular:2.3, windSpread:85, exposure:.6, glow:.42 },
+  'Moonlit':             { crestThresh:.2, crestBreakup:.7, crestCell:1.2, crestSkew:1.6, crestDrift:.82, shoreFade:.55, dryTime:3.6, wetDark:.82, foamFlow:3.2, foamCell:2.1, foamTight:1.05, foamSoft:.48, bubbleScale:4.8, bubbleDensity:.12, bubbleContrast:.3, rockFoam:.16, amplitude:.85, choppiness:.55, roughness:.07, rippleStrength:.28, rippleScale:.06, absorb:.19, crestFoam:.75, shoreFoam:3.8, sunEl:36, sunAz:312, deep:'#030c17', shallow:'#0e3a52', fog:.0019, caustics:.14, sss:.35, specular:2.6, windSpread:75, exposure:1.5, glow:.12 },
+  'Arctic':              { crestThresh:.13, crestBreakup:.95, crestCell:.8, crestSkew:2.5, crestDrift:.8, shoreFade:.95, dryTime:5.6, wetDark:.74, foamFlow:6, foamCell:1.6, foamTight:.8, foamSoft:.55, bubbleScale:3.6, bubbleDensity:.32, bubbleContrast:.45, rockFoam:.34, amplitude:1.5, choppiness:.68, roughness:.16, rippleStrength:.4, rippleScale:.05, absorb:.1, crestFoam:1.2, shoreFoam:5.6, sunEl:14, sunAz:170, deep:'#0b3b4a', shallow:'#79c6cd', fog:.0027, caustics:.4, sss:1.1, specular:1.4, windSpread:100, exposure:.55, glow:.2 }
+};
+
+/* ----- wave spectrum ---------------------------------------------------- */
+/* Wavelengths are geometric from swell down to chop. Amplitude falls off with
+   wavelength (a stand-in for the Phillips roll-off) and short components are
+   spread more widely around the wind bearing than long ones, which is what
+   stops the sum from looking like a few tidy sine waves. */
+
+function buildWaveSet( count, windDeg, spreadDeg, seed ) {
+  let s = seed >>> 0;
+  const rnd = () => ( ( s = ( Math.imul( s, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 );
+
+  const base = THREE.MathUtils.degToRad( windDeg );
+  const spread = THREE.MathUtils.degToRad( spreadDeg );
+  const Lmax = 140, Lmin = 5.5;
+
+  const out = [];
+  let total = 0;
+  for ( let i = 0; i < count; i ++ ) {
+    const t = count > 1 ? i / ( count - 1 ) : 0;
+    const L = Lmax * Math.pow( Lmin / Lmax, t );
+    const amp = Math.pow( L / Lmax, 0.85 ) * ( 0.65 + 0.7 * rnd() );
+    const ang = base + ( rnd() * 2 - 1 ) * spread * ( 0.35 + 0.85 * t );
+    out.push( {
+      dx: Math.cos( ang ), dz: Math.sin( ang ),
+      L, amp, phase: rnd() * Math.PI * 2,
+      k: ( 2 * Math.PI ) / L,
+      c: Math.sqrt( 9.81 / ( ( 2 * Math.PI ) / L ) )   // deep-water phase speed
+    } );
+    total += amp;
+  }
+  const norm = 2.35 / total;
+  for ( const w of out ) w.amp *= norm;
+  return out;
+}
+
+let WAVES = buildWaveSet( WAVE_COUNT, P.windDir, P.windSpread, 0x5eed );
+
+/* ----- uniforms --------------------------------------------------------- */
+
+const u = {
+  time:      uniform( 0 ),
+  amp:       uniform( P.amplitude ),
+  chop:      uniform( P.choppiness ),
+  ripple:    uniform( P.rippleStrength ),
+  rippleSc:  uniform( P.rippleScale ),
+  rough:     uniform( P.roughness ),
+  reflect:   uniform( P.reflectivity ),
+  distort:   uniform( P.refractDistort ),
+  spec:      uniform( P.specular ),
+  absorb:    uniform( P.absorb ),
+  crest:     uniform( P.crestFoam ),
+  shore:     uniform( P.shoreFoam ),
+  sss:       uniform( P.sss ),
+  caustics:  uniform( P.caustics ),
+  fog:       uniform( P.fog ),
+  deep:      uniform( new THREE.Color( P.deep ) ),
+  shallow:   uniform( new THREE.Color( P.shallow ) ),
+  foam:      uniform( new THREE.Color( P.foam ) ),
+  horizon:   uniform( new THREE.Color( '#9fc2cf' ) ),
+  sunDir:    uniform( new THREE.Vector3( 0, 1, 0 ) ),
+  sunColor:  uniform( new THREE.Color( 0xffffff ) ),
+
+  // shoreline
+  shoreFadeOn: uniform( 1 ), shoreFade: uniform( P.shoreFade ),
+  wetOn:       uniform( 1 ), wetDark:   uniform( P.wetDark ),
+  wetRough:    uniform( P.wetRough ),  dryTime: uniform( P.dryTime ),
+  runupAmp:    uniform( 1 ),
+  sheenOn:     uniform( 1 ), sheen:     uniform( P.sheen ),
+
+  // foam detail
+  foamDissolveOn: uniform( 1 ), foamCell: uniform( P.foamCell ),
+  foamTight:      uniform( P.foamTight ), foamSoft: uniform( P.foamSoft ),
+  foamFlowOn:     uniform( 1 ), foamFlow: uniform( P.foamFlow ),
+  bubblesOn:      uniform( 1 ), bubbleScale: uniform( P.bubbleScale ),
+  bubbleDensity:  uniform( P.bubbleDensity ), rockFoam: uniform( P.rockFoam ),
+
+  // crest foam
+  crestBreakOn: uniform( 1 ), crestBreakup: uniform( P.crestBreakup ),
+  crestCell:    uniform( P.crestCell ), crestSkew: uniform( P.crestSkew ),
+  crestDrift:   uniform( P.crestDrift ), crestThresh: uniform( P.crestThresh ),
+  bubbleContrast: uniform( P.bubbleContrast )
+};
+
+/* Total amplitude that buildWaveSet() normalises the spectrum to. Run-up reach
+   is derived from it, so the wet mark tracks the wave height slider. */
+const TOTAL_AMP = 2.35;
+const OMEGA0 = WAVES[ 0 ].k * WAVES[ 0 ].c;   // rad/s of the dominant component
+const WAVE0_C = WAVES[ 0 ].c;                 // m/s phase speed of that component
+
+/* Largest fold the spectrum can produce, i.e. sum of A*k. The fold term is
+   Q*A*k*sin(), so with explicit amplitudes rather than normalised steepness its
+   natural range is nowhere near 1 — for this spectrum it caps at 0.36. Dividing
+   by this puts the crest threshold on a scale that means something, while
+   leaving the amplitude and choppiness dependence intact so steeper seas really
+   do break more. */
+const FOLD_SUM = WAVES.reduce( ( a, w ) => a + w.amp * w.k, 0 );
+
+/* Bubble-raft pattern. mx_worley_noise_float hardcodes metric 1, which returns
+   squared distance with no sqrt, so it reads 0 at cell centres — inverting it
+   gives blobs rather than cell walls. Higher `tight` shrinks the blobs. */
+function cells( xz, scale, tight ) {
+  return oneMinus( mx_worley_noise_float( xz.mul( scale ), 1.0 ).mul( tight ).clamp( 0, 1 ) );
+}
+
+/* Turn a coverage fraction into foam *area* by thresholding a pattern against
+   it. The band is remapped so zero coverage sits entirely above the pattern's
+   maximum: a plain `1 - cover` centre leaves the band at [0.82, 1.18] when
+   coverage is zero, and cell centres reach exactly 1.0, so specks survive over
+   the whole ocean with no wave underneath them. */
+function dissolve( pattern, cover, soft ) {
+  /* Coerce the scalars: these are called with uniforms in some places and plain
+     numbers in others, and a bare number has no .mul(). float() is an identity
+     conversion for a node, so this is safe either way. */
+  const c = float( cover );
+  const w = float( soft );
+  const span = float( 1 ).add( w.mul( 2 ) );
+  const centre = oneMinus( c ).mul( span ).sub( w );
+  return pattern.smoothstep( centre.sub( w ), centre.add( w ) ).clamp( 0, 1 );
+}
+
+function refreshRunup() {
+  u.runupAmp.value = Math.max( 0.05, TOTAL_AMP * P.amplitude * P.runupBoost );
+}
+refreshRunup();
+
+/* ----- wetness ---------------------------------------------------------- */
+/* How recently the water covered this point, without storing any history.
+   The swash on a reflective beach is dominated by the incident period, so for
+   the leading component A*sin(phi) a point at height y is submerged whenever
+   sin(phi) > y/A. That window has closed-form edges, so the phase elapsed
+   since the water last left this point is available directly — which is all a
+   drying curve needs. Returns 1 under water, decaying to 0 as it dries. */
+function wetnessAt( worldPos ) {
+  const A = u.runupAmp;
+  const w0 = waveUniforms[ 0 ];
+
+  const s = worldPos.y.div( A ).clamp( - 1, 1 );
+  const theta = asin( s );
+  const phi = dot( worldPos.xz, w0.dir ).mul( w0.k ).sub( u.time.mul( OMEGA0 ) ).add( w0.phase );
+
+  const submerged = step( s, sin( phi ) );
+
+  /* phi runs backwards in time, so the water last left this point at phi = theta */
+  const elapsed = theta.sub( phi ).div( Math.PI * 2 );
+  const since = fract( elapsed ).mul( Math.PI * 2 ).div( OMEGA0 );   // seconds
+  const dried = exp( since.div( u.dryTime ).negate() );
+
+  const reach = step( worldPos.y, A );        // nothing above the highest run-up
+  return mix( dried, float( 1 ), submerged ).mul( reach ).mul( u.wetOn ).clamp( 0, 1 );
+}
+
+/* Wave constants are baked into the node graph rather than passed as an array
+   uniform, so the sum is unrolled at build time. Changing the wind bearing or
+   the component count rebuilds the material. */
+const waveUniforms = WAVES.map( w => ( {
+  amp:   uniform( w.amp ),
+  dir:   uniform( new THREE.Vector2( w.dx, w.dz ) ),
+  k:     w.k,
+  c:     w.c,
+  phase: w.phase
+} ) );
+
+function refreshWaveUniforms() {
+  WAVES = buildWaveSet( WAVE_COUNT, P.windDir, P.windSpread, 0x5eed );
+  WAVES.forEach( ( w, i ) => {
+    waveUniforms[ i ].amp.value = w.amp;
+    waveUniforms[ i ].dir.value.set( w.dx, w.dz );
+    // k, c and phase are compiled constants; wavelength set is fixed by design
+  } );
+}
+
+/* ----- renderer, scene, camera ----------------------------------------- */
+
+/* MSAA must stay off: viewportSharedTexture copies the framebuffer, and WebGPU
+   forbids a multisampled texture as a copy source. FXAA in the pipeline instead. */
+const renderer = new THREE.WebGPURenderer( { antialias: false } );
+renderer._getFallback = null;
+renderer.setPixelRatio( Math.min( devicePixelRatio, 2 ) );
+renderer.setSize( innerWidth, innerHeight );
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = P.exposure;
+renderer.setClearColor( 0x000000, 1 );   // r185 premultiplied-alpha change
+document.body.appendChild( renderer.domElement );
+
+try {
+  await renderer.init();
+  if ( ! renderer.backend?.isWebGPUBackend ) throw new Error( 'WebGPU backend did not start' );
+} catch ( err ) {
+  console.error( err );
+  document.getElementById( 'nogpu' ).style.display = 'grid';
+  throw err;
+}
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera( 52, innerWidth / innerHeight, 1, 15000 );
+camera.position.set( 46, 22, 46 );
+
+const controls = new OrbitControls( camera, renderer.domElement );
+controls.target.set( 0, 1.5, 0 );
+controls.maxPolarAngle = Math.PI * 0.495;   // stay above the surface
+controls.minDistance = 9;
+controls.maxDistance = 420;
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.update();
+
+/* ----- sky and sun ------------------------------------------------------ */
+
+const sky = new SkyMesh();
+sky.scale.setScalar( 10000 );
+sky.turbidity.value = 8;
+sky.rayleigh.value = 2;
+sky.mieCoefficient.value = 0.005;
+sky.mieDirectionalG.value = 0.82;
+sky.cloudCoverage.value = 0.45;
+sky.cloudDensity.value = 0.5;
+sky.cloudElevation.value = 0.5;
+scene.add( sky );
+
+const sunLight = new THREE.DirectionalLight( 0xffffff, 2.6 );
+scene.add( sunLight );
+scene.add( new THREE.HemisphereLight( 0x9fc2cf, 0x1a2b30, 0.6 ) );
+
+const pmrem = new THREE.PMREMGenerator( renderer );
+const envScene = new THREE.Scene();
+let envTarget = null;
+const sunVec = new THREE.Vector3();
+
+function applySun() {
+  const az = THREE.MathUtils.degToRad( P.sunAz );
+  const el = THREE.MathUtils.degToRad( P.sunEl );
+  sunVec.set( Math.cos( el ) * Math.sin( az ), Math.sin( el ), Math.cos( el ) * Math.cos( az ) ).normalize();
+
+  sky.sunPosition.value.copy( sunVec );
+  u.sunDir.value.copy( sunVec );
+  sunLight.position.copy( sunVec ).multiplyScalar( 400 );
+
+  // warmer and weaker as it drops toward the horizon
+  const low = 1 - THREE.MathUtils.smoothstep( P.sunEl, - 2, 26 );
+  const k = THREE.MathUtils.lerp( 0.55, 1.25, 1 - low );
+  u.sunColor.value.setRGB( k, k * ( 1 - 0.32 * low ), k * ( 1 - 0.66 * low ) );
+  sunLight.color.copy( u.sunColor.value );
+  sunLight.intensity = THREE.MathUtils.lerp( 1.1, 2.8, 1 - low );
+
+  // horizon tint drives the water's distance fog, so read it off the sky
+  u.horizon.value.setRGB(
+    THREE.MathUtils.lerp( 0.42, 0.62, 1 - low ),
+    THREE.MathUtils.lerp( 0.40, 0.72, 1 - low ) * ( 1 - 0.10 * low ),
+    THREE.MathUtils.lerp( 0.46, 0.81, 1 - low ) * ( 1 - 0.28 * low )
+  );
+
+  if ( envTarget !== null ) envTarget.dispose();
+  envScene.add( sky );
+  envTarget = pmrem.fromScene( envScene );
+  scene.add( sky );
+  scene.environment = envTarget.texture;
+  scene.environmentIntensity = 0.7;
+}
+
+/* ----- seabed, shore, rocks -------------------------------------------- */
+
+function hash2d( x, z ) {
+  const n = Math.sin( x * 127.1 + z * 311.7 ) * 43758.5453123;
+  return n - Math.floor( n );
+}
+function vnoise( x, z ) {
+  const xi = Math.floor( x ), zi = Math.floor( z );
+  const xf = x - xi, zf = z - zi;
+  const su = xf * xf * ( 3 - 2 * xf ), sv = zf * zf * ( 3 - 2 * zf );
+  const a = hash2d( xi, zi ), b = hash2d( xi + 1, zi );
+  const c = hash2d( xi, zi + 1 ), d = hash2d( xi + 1, zi + 1 );
+  return ( a * ( 1 - su ) + b * su ) * ( 1 - sv ) + ( c * ( 1 - su ) + d * su ) * sv;
+}
+function fbm2d( x, z ) {
+  let v = 0, a = 0.5, fx = x, fz = z;
+  for ( let i = 0; i < 4; i ++ ) { v += a * vnoise( fx, fz ); fx *= 2.03; fz *= 2.03; a *= 0.5; }
+  return v;
+}
+
+function bedHeight( x, z ) {
+  const d1 = Math.hypot( x - 26, z + 16 );
+  let h = - 18 + 22.5 * Math.exp( - ( d1 * d1 ) / ( 2 * 44 * 44 ) );
+  const d2 = Math.hypot( x + 62, z + 54 );
+  h += 15 * Math.exp( - ( d2 * d2 ) / ( 2 * 26 * 26 ) );
+  const ring = Math.hypot( x + 30, z - 44 ) - 26;             // submerged sandbar
+  h += 8.5 * Math.exp( - ( ring * ring ) / ( 2 * 13 * 13 ) );
+  h -= 0.016 * Math.max( 0, Math.hypot( x, z ) - 120 );        // offshore shelf
+  h += ( fbm2d( x * 0.035, z * 0.035 ) - 0.5 ) * 7.0;
+  h += ( fbm2d( x * 0.22, z * 0.22 ) - 0.5 ) * 1.1;
+  return h;
+}
+
+/* ----- one material for everything solid ------------------------------- */
+/* Seabed, rocks and buoy share a single MeshPhysicalNodeMaterial. Every
+   distinct node material is another program for the GPU to compile, twice
+   here because the mirror draws the scene again, and the physical shader is
+   the heaviest on the page. What differs per surface rides in two vertex
+   attributes: the colour, and surf = (foam collar, dry roughness, wetness
+   weight, metalness). */
+const solidMat = new THREE.MeshPhysicalNodeMaterial();
+{
+  const surf = attribute( 'surf', 'vec4' );
+  /* A wet surface is not merely darker. Water fills the pores, dropping the
+     refractive-index contrast so light penetrates and is absorbed — hence the
+     albedo fall — but what actually reads as "wet" is the specular film, which
+     is a clearcoat lobe over a rough substrate. */
+  const wet = wetnessAt( positionWorld ).mul( surf.z );
+  /* Foam gathers in a collar where the swash washes around a rock. Worley noise
+     returns squared distance to the nearest cell centre, so invert it to get
+     blobs rather than cell walls. */
+  const collarCell = cells( positionWorld.xz, u.foamCell.mul( 1.6 ), u.foamTight );
+  /* Weight the collar by how much of the wave cycle this height spends under
+     water: it peaks at the mean waterline and falls to nothing both above the
+     highest run-up and below the surface, so a permanently submerged rock is
+     not painted white. */
+  const sNorm = positionWorld.y.div( u.runupAmp ).clamp( - 1, 1 );
+  const fracWet = float( Math.PI ).sub( asin( sNorm ).mul( 2 ) ).div( Math.PI * 2 );
+  const swashBand = oneMinus( fracWet.mul( 2 ).sub( 1 ).abs() );
+  const collarCover = swashBand.mul( wet ).mul( u.rockFoam ).mul( surf.x ).clamp( 0, 1 );
+  const collar = dissolve( collarCell, collarCover, u.foamSoft );
+  solidMat.colorNode = mix( vertexColor().rgb.mul( mix( float( 1 ), u.wetDark, wet ) ), u.foam, collar );
+  solidMat.roughnessNode = mix( mix( surf.y, u.wetRough, wet ), float( 0.85 ), collar );
+  solidMat.metalnessNode = surf.w;
+  solidMat.clearcoatNode = wet.mul( u.sheen ).mul( u.sheenOn ).mul( oneMinus( collar ) );
+  solidMat.clearcoatRoughnessNode = float( 0.06 );
+}
+
+/* Tags a geometry for solidMat: one colour and one surf value on every vertex. */
+function solid( geo, hex, collar, roughness, wet, metalness = 0 ) {
+  const n = geo.attributes.position.count;
+  const { r, g, b } = new THREE.Color( hex );
+  geo.setAttribute( 'color', new THREE.BufferAttribute( new Float32Array( n * 3 ).map( ( _, i ) => [ r, g, b ][ i % 3 ] ), 3 ) );
+  geo.setAttribute( 'surf', new THREE.BufferAttribute( new Float32Array( n * 4 ).map( ( _, i ) => [ collar, roughness, wet, metalness ][ i % 4 ] ), 4 ) );
+  return geo;
+}
+
+{
+  const geo = solid( new THREE.PlaneGeometry( 760, 760, 240, 240 ), 0, 0, 0.92, 1 );
+  geo.rotateX( - Math.PI / 2 );
+  const pos = geo.attributes.position;
+  const col = geo.attributes.color.array;
+  const sand = new THREE.Color( '#c9b291' );
+  const rock = new THREE.Color( '#5d6b62' );
+  const silt = new THREE.Color( '#243a3c' );
+  const c = new THREE.Color();
+  for ( let i = 0; i < pos.count; i ++ ) {
+    const x = pos.getX( i ), z = pos.getZ( i );
+    const y = bedHeight( x, z );
+    pos.setY( i, y );
+    c.copy( silt ).lerp( sand, THREE.MathUtils.smoothstep( y, - 9, 1.5 ) );
+    if ( y > 1 ) c.lerp( rock, THREE.MathUtils.smoothstep( y, 1, 5 ) * 0.8 );
+    c.multiplyScalar( 0.85 + 0.3 * fbm2d( x * 0.6, z * 0.6 ) );
+    col[ i * 3 ] = c.r; col[ i * 3 + 1 ] = c.g; col[ i * 3 + 2 ] = c.b;
+  }
+  geo.computeVertexNormals();
+  scene.add( new THREE.Mesh( geo, solidMat ) );
+}
+
+{
+  const spots = [ [ - 14, 22, 3.2 ], [ - 22, 27, 2.1 ], [ 40, 26, 4.4 ],
+                  [ 46, 31, 2.4 ], [ 8, - 34, 3.6 ], [ - 46, - 8, 2.8 ] ];
+  spots.forEach( ( [ x, z, r ], i ) => {
+    const g = solid( new THREE.IcosahedronGeometry( r, 1 ), '#4c5750', 1, 0.95, 1 );
+    const p = g.attributes.position;
+    for ( let v = 0; v < p.count; v ++ ) {
+      const s = 0.72 + 0.55 * hash2d( p.getX( v ) * 9.1 + i * 31, p.getZ( v ) * 7.3 + i * 17 );
+      p.setXYZ( v, p.getX( v ) * s, p.getY( v ) * s * 0.8, p.getZ( v ) * s );
+    }
+    g.computeVertexNormals();   // non-indexed, so these are face normals: the faceted look
+    const m = new THREE.Mesh( g, solidMat );
+    m.position.set( x, bedHeight( x, z ) + r * 0.55, z );
+    m.rotation.y = i * 1.31;
+    scene.add( m );
+  } );
+}
+
+/* ----- seabed height, baked for the water shader ----------------------- */
+/* Water thickness used to come from the depth buffer, which meant a per-frame
+   depth copy — fragile, and illegal under MSAA. The seabed is static and we
+   already have it in closed form, so bake it once and sample it directly.
+   It is also more faithful: this gives a true water column rather than a
+   depth difference measured along the view ray. */
+
+const BED_EXTENT = 800;   // world units covered, centred on the origin
+const BED_RES = 512;      // finer than the 240-segment seabed mesh
+
+const _f32 = new Float32Array( 1 );
+const _i32 = new Int32Array( _f32.buffer );
+function toHalfFloat( val ) {
+  _f32[ 0 ] = val;
+  const x = _i32[ 0 ];
+  let bits = ( x >> 16 ) & 0x8000;
+  let m = ( x >> 12 ) & 0x07ff;
+  const e = ( x >> 23 ) & 0xff;
+  if ( e < 103 ) return bits;
+  if ( e > 142 ) return bits | 0x7c00;
+  if ( e < 113 ) { m |= 0x0800; return bits | ( ( m >> ( 114 - e ) ) + ( ( m >> ( 113 - e ) ) & 1 ) ); }
+  bits |= ( ( e - 112 ) << 10 ) | ( m >> 1 );
+  return bits + ( m & 1 );
+}
+
+const bedTexture = new THREE.DataTexture( new Uint16Array( BED_RES * BED_RES ), BED_RES, BED_RES, THREE.RedFormat, THREE.HalfFloatType );
+bedTexture.minFilter = bedTexture.magFilter = THREE.LinearFilter;   // r16float is filterable in core WebGPU
+bedTexture.wrapS = bedTexture.wrapT = THREE.ClampToEdgeWrapping;    // edges are already deep water
+
+/* Baked a few rows per frame from the render loop, while the shaders are still
+   compiling, so a quarter-second of noise never shows as a stall. */
+let bedRows = 0;
+function bakeBed( rows ) {
+  const data = bedTexture.image.data;
+  for ( const end = Math.min( BED_RES, bedRows + rows ); bedRows < end; bedRows ++ ) {
+    const z = ( ( bedRows + 0.5 ) / BED_RES - 0.5 ) * BED_EXTENT;
+    for ( let i = 0; i < BED_RES; i ++ ) {
+      const x = ( ( i + 0.5 ) / BED_RES - 0.5 ) * BED_EXTENT;
+      data[ bedRows * BED_RES + i ] = toHalfFloat( bedHeight( x, z ) );
+    }
+  }
+  bedTexture.needsUpdate = true;
+}
+
+const buoy = new THREE.Group();
+{
+  const body = geo => solid( geo, '#c4402f', 0, 0.55, 0, 0.1 );
+  const cap  = geo => solid( geo, '#f0e6d2', 0, 0.6, 0 );
+  const hull = new THREE.Mesh( body( new THREE.CylinderGeometry( 1.15, 0.85, 2.2, 18 ) ), solidMat );
+  hull.position.y = 0.35;
+  const dome = new THREE.Mesh( cap( new THREE.SphereGeometry( 1.15, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2 ) ), solidMat );
+  dome.position.y = 1.45;
+  const mast = new THREE.Mesh( cap( new THREE.CylinderGeometry( 0.08, 0.08, 3.2, 8 ) ), solidMat );
+  mast.position.y = 3.0;
+  const lamp = new THREE.Mesh( body( new THREE.SphereGeometry( 0.32, 12, 8 ) ), solidMat );
+  lamp.position.y = 4.7;
+  buoy.add( hull, dome, mast, lamp );
+  buoy.position.set( - 6, 0, - 12 );
+}
+scene.add( buoy );
+
+/* CPU evaluation of the same field, for buoyancy */
+const _tg = new THREE.Vector3(), _bn = new THREE.Vector3();
+function sampleSurface( x, z, t ) {
+  let dy = 0;
+  _tg.set( 1, 0, 0 );
+  _bn.set( 0, 0, 1 );
+  for ( const w of WAVES ) {
+    const f = w.k * ( w.dx * x + w.dz * z ) - w.k * w.c * t + w.phase;
+    const sf = Math.sin( f ), cf = Math.cos( f );
+    const A = w.amp * P.amplitude;
+    const WA = A * w.k, Q = P.choppiness;
+    dy += A * sf;
+    _tg.x -= Q * WA * w.dx * w.dx * sf; _tg.y += WA * w.dx * cf; _tg.z -= Q * WA * w.dx * w.dz * sf;
+    _bn.x -= Q * WA * w.dx * w.dz * sf; _bn.y += WA * w.dz * cf; _bn.z -= Q * WA * w.dz * w.dz * sf;
+  }
+  return { height: dy, normal: _bn.clone().cross( _tg ).normalize() };
+}
+
+/* ----- water geometry: grid warped so detail sits near the viewer ------- */
+
+function makeWaterGeometry( segments, inner, outer, frac ) {
+  const g = new THREE.PlaneGeometry( 2, 2, segments, segments );
+  g.rotateX( - Math.PI / 2 );
+  const p = g.attributes.position;
+  for ( let i = 0; i < p.count; i ++ ) {
+    const x = p.getX( i ), z = p.getZ( i );
+    const r = Math.max( Math.abs( x ), Math.abs( z ) );
+    if ( r < 1e-6 ) continue;
+    let nr;
+    if ( r <= frac ) nr = ( r / frac ) * inner;
+    else {
+      const t = ( r - frac ) / ( 1 - frac );
+      nr = inner + ( outer - inner ) * Math.pow( t, 2.2 );
+    }
+    const s = nr / r;
+    p.setX( i, x * s );
+    p.setZ( i, z * s );
+  }
+  g.computeBoundingSphere();
+  return g;
+}
+
+/* ----- the surface, in TSL --------------------------------------------- */
+
+/* Gerstner sum, unrolled over the spectrum at graph-build time.
+   Displacement and its analytic derivatives, so the normal matches the
+   geometry exactly instead of being reconstructed from screen derivatives. */
+function gerstner( xz, t ) {
+  let dx = float( 0 ), dy = float( 0 ), dz = float( 0 );
+  let tx = float( 1 ), ty = float( 0 ), tz = float( 0 );
+  let bx = float( 0 ), by = float( 0 ), bz = float( 1 );
+  let fold = float( 0 );
+
+  for ( const w of waveUniforms ) {
+    const A  = u.amp.mul( w.amp );
+    const WA = A.mul( w.k );
+    const Q  = u.chop;
+
+    const f  = dot( xz, w.dir ).mul( w.k ).sub( t.mul( w.k * w.c ) ).add( w.phase );
+    const sf = sin( f );
+    const cf = cos( f );
+
+    const dirX = w.dir.x, dirZ = w.dir.y;
+    const QWAs = Q.mul( WA ).mul( sf );
+
+    dx = dx.add( Q.mul( A ).mul( dirX ).mul( cf ) );
+    dy = dy.add( A.mul( sf ) );
+    dz = dz.add( Q.mul( A ).mul( dirZ ).mul( cf ) );
+
+    tx = tx.sub( QWAs.mul( dirX ).mul( dirX ) );
+    ty = ty.add( WA.mul( dirX ).mul( cf ) );
+    tz = tz.sub( QWAs.mul( dirX ).mul( dirZ ) );
+
+    bx = bx.sub( QWAs.mul( dirX ).mul( dirZ ) );
+    by = by.add( WA.mul( dirZ ).mul( cf ) );
+    bz = bz.sub( QWAs.mul( dirZ ).mul( dirZ ) );
+
+    fold = fold.add( QWAs );
+  }
+
+  const tangent  = vec3( tx, ty, tz );
+  const binormal = vec3( bx, by, bz );
+  return {
+    disp:     vec3( dx, dy, dz ),
+    tangent:  normalize( tangent ),
+    binormal: normalize( binormal ),
+    normal:   normalize( cross( binormal, tangent ) ),
+    fold
+  };
+}
+
+const restXZ = positionLocal.xz;            // mesh sits at the origin, unrotated
+const vertFade = oneMinus( length( restXZ.sub( cameraPosition.xz ) ).smoothstep( 140, 620 ) );
+const wave = gerstner( restXZ, u.time );
+
+/* Carried through the interpolator rather than recomputed per fragment —
+   sixteen components per pixel would be wasteful. */
+const vNormal   = varying( wave.normal );
+const vTangent  = varying( wave.tangent );
+const vBinormal = varying( wave.binormal );
+const vFold     = varying( wave.fold.mul( vertFade ) );
+const vHeight   = varying( wave.disp.y.mul( vertFade ) );
+
+const waterMat = new THREE.MeshBasicNodeMaterial();
+waterMat.transparent = true;                // draw after the opaque seabed
+waterMat.positionNode = positionLocal.add( wave.disp.mul( vertFade ) );
+
+/* Planar reflection. The reflector renders the scene from an oblique-clipped
+   mirror camera and hides this material while doing so, so no self-reflection. */
+const mirror = reflector( { resolutionScale: 0.75 } );
+mirror.target.rotateX( - Math.PI / 2 );      // plane normal -> +Y
+mirror.target.position.y = WATER_LEVEL;
+scene.add( mirror.target );
+
+const mirrorBaseUV = mirror.uvNode;   // captured so the assignment below is idempotent
+
+/* Hoisted so both colorNode and opacityNode can read the water column. */
+const bedUVw = positionWorld.xz.div( BED_EXTENT ).add( 0.5 );
+const columnW = positionWorld.y.sub( texture( bedTexture, bedUVw ).r ).max( 0 );
+
+/* Soft waterline. Without this the water plane simply intersects the beach and
+   leaves a hard geometric line; fading the last few centimetres of depth turns
+   it into a thin translucent sheet running up the sand. */
+waterMat.opacityNode = mix( float( 1 ), columnW.smoothstep( 0, u.shoreFade ), u.shoreFadeOn );
+
+waterMat.colorNode = Fn( () => {
+
+  const Pw = positionWorld;
+  const V = normalize( cameraPosition.sub( Pw ) );
+  const L = normalize( u.sunDir );
+  const dist = length( cameraPosition.xz.sub( Pw.xz ) ).toVar();
+  const detail = oneMinus( dist.smoothstep( 90, 560 ) ).toVar();
+
+  /* --- ripple normals ------------------------------------------------- */
+  /* Third noise axis is time, so ripples evolve rather than slide. */
+  const np = vec3( Pw.xz.mul( u.rippleSc ), u.time.mul( 0.35 ) );
+  const e = 0.09;
+  const h0 = mx_fractal_noise_float( np, 4, 2.0, 0.55, 1.0 );
+  const hx = mx_fractal_noise_float( np.add( vec3( e, 0, 0 ) ), 4, 2.0, 0.55, 1.0 );
+  const hz = mx_fractal_noise_float( np.add( vec3( 0, e, 0 ) ), 4, 2.0, 0.55, 1.0 );
+  const gx = hx.sub( h0 ).div( e );
+  const gz = hz.sub( h0 ).div( e );
+
+  const bent = vNormal.sub(
+    vTangent.mul( gx ).add( vBinormal.mul( gz ) ).mul( u.ripple ).mul( detail )
+  );
+  const N = normalize( vec3( bent.x, max( bent.y, 0.06 ), bent.z ) ).toVar();
+
+  const NoV = dot( N, V ).clamp( 0, 1 );
+  const NoL = dot( N, L ).clamp( 0, 1 ).toVar();
+
+  /* --- Fresnel -------------------------------------------------------- */
+  const F = float( 0.02 ).add( pow( oneMinus( NoV ), 5 ).mul( 0.98 ) ).mul( u.reflect ).clamp( 0, 1 ).toVar();
+
+  /* --- reflection ----------------------------------------------------- */
+  mirror.uvNode = mirrorBaseUV.add( N.xz.mul( u.distort ).mul( 0.55 ).mul( detail ) );
+  const reflCol = mirror.rgb;
+
+  /* --- water column and view path length ------------------------------ */
+  const column = columnW.toVar();                            // vertical depth
+  /* A grazing view travels further through the water than a plan view. */
+  const thick = column.div( max( V.y, 0.22 ) ).toVar();
+
+  /* --- refraction ----------------------------------------------------- */
+  /* Fading distortion out across the shallows is what the old depth-buffer
+     validity test was really for: only near the shoreline can a displaced tap
+     land on something standing in front of the surface. */
+  const shallowFade = column.smoothstep( 0.0, 2.0 );
+  const off = N.xz.mul( u.distort ).mul( shallowFade ).mul( detail );
+  const refrUV = screenUV.add( off ).clamp( vec2( 0.002 ), vec2( 0.998 ) );
+
+  let bottom = viewportSharedTexture( refrUV ).rgb;
+
+  /* --- caustics ------------------------------------------------------- */
+  const cw = mx_fractal_noise_float( vec3( Pw.xz.mul( 0.32 ), u.time.mul( 0.22 ) ), 3, 2.0, 0.5, 1.0 );
+  const caus = pow( oneMinus( cw.abs().mul( 2.1 ) ).clamp( 0, 1 ), 3 );
+  bottom = bottom.add( u.sunColor.mul( caus ).mul( u.caustics ).mul( exp( column.mul( - 0.10 ) ) ).mul( NoL ) );
+
+  /* --- absorption ----------------------------------------------------- */
+  /* Red is absorbed fastest, so the seabed cools and desaturates with depth. */
+  const trans = exp( thick.mul( u.absorb ).negate().mul( vec3( 1.0, 0.42, 0.28 ) ) );
+  const inScatter = oneMinus( exp( thick.mul( u.absorb ).mul( - 0.55 ) ) );
+  const body = mix( u.deep, u.shallow, exp( thick.mul( u.absorb ).mul( - 0.65 ) ) );
+  const refrCol = bottom.mul( trans ).add( body.mul( inScatter ) );
+
+  /* --- sun glint ------------------------------------------------------ */
+  const H = normalize( L.add( V ) );
+  const a = max( u.rough, 0.02 );
+  const a2 = a.mul( a ).mul( a ).mul( a );
+  const NoH = dot( N, H ).clamp( 0, 1 );
+  const den = NoH.mul( NoH ).mul( a2.sub( 1 ) ).add( 1 );
+  const ggx = a2.div( den.mul( den ).mul( Math.PI ).add( 1e-5 ) );
+  const spec = ggx.mul( F ).mul( NoL ).mul( u.spec ).min( 24 );
+
+  /* --- subsurface through wave peaks ---------------------------------- */
+  const lift = vHeight.mul( 0.30 ).clamp( 0, 1 );
+  const backLit = pow( dot( V, L.negate() ).mul( 0.5 ).add( 0.5 ).clamp( 0, 1 ), 3 );
+  const sss = u.shallow.mul( u.sunColor ).mul( lift ).mul( backLit ).mul( u.sss );
+
+  /* --- foam ----------------------------------------------------------- */
+  const w0 = waveUniforms[ 0 ];
+  const phi0 = dot( Pw.xz, w0.dir ).mul( w0.k ).sub( u.time.mul( OMEGA0 ) ).add( w0.phase );
+
+  /* Crest foam belongs to the wave that threw it, so sample the noise in a frame
+     drifting along the wave direction. At drift 1 the pattern is locked to the
+     crest; a little under that and it slips backwards down the face, which is
+     what a spilling breaker actually does. */
+  const crestUV = Pw.xz.sub( w0.dir.mul( u.time.mul( u.crestDrift ).mul( WAVE0_C ) ) );
+
+  const grain = mx_fractal_noise_float( vec3( crestUV.mul( 0.5 ), u.time.mul( 0.08 ) ), 3, 2.0, 0.5, 1.0 )
+    .mul( 0.5 ).add( 0.5 );
+
+  /* Foam sits on the back of a crest, not on its advancing face. Phase measured
+     from the crest, where the dominant component peaks at pi/2. */
+  const sinceCrest = fract( float( Math.PI * 0.5 ).sub( phi0 ).div( Math.PI * 2 ) );
+  const skew = exp( sinceCrest.mul( u.crestSkew ).negate() );
+
+  const foldNorm = vFold.div( FOLD_SUM ).mul( u.crest );
+  const crestCover = foldNorm.smoothstep( u.crestThresh, u.crestThresh.add( 0.12 ) )
+    .mul( skew ).mul( grain.mul( 0.55 ).add( 0.6 ) ).clamp( 0, 1 );
+
+  /* The smooth fold ramp is what made this look airbrushed. Threshold it against
+     a cellular field instead so the sheet breaks into rafts, thinning to
+     isolated clumps as coverage falls. */
+  const clump = cells( crestUV, u.crestCell, u.foamTight );
+  const crestLace = dissolve( clump, crestCover, u.foamSoft );
+  const crest = mix( crestCover, crestLace, u.crestBreakup.mul( u.crestBreakOn ) );
+
+  /* Seaward direction from the seabed gradient: foam rides up the beach on the
+     surge and drains back down it, rather than sitting still and pulsing. */
+  const gEps = 2.0 / BED_EXTENT;
+  const bedGx = texture( bedTexture, bedUVw.add( vec2( gEps, 0 ) ) ).r
+    .sub( texture( bedTexture, bedUVw.sub( vec2( gEps, 0 ) ) ).r );
+  const bedGz = texture( bedTexture, bedUVw.add( vec2( 0, gEps ) ) ).r
+    .sub( texture( bedTexture, bedUVw.sub( vec2( 0, gEps ) ) ).r );
+  const grad = vec2( bedGx, bedGz );
+  const downhill = grad.negate().div( length( grad ).max( 1e-4 ) );
+
+  const surge = cos( phi0 );                        // +1 running up, -1 draining
+  const flowUV = Pw.xz.add( downhill.mul( surge.mul( u.foamFlow ).mul( u.foamFlowOn ) ) );
+
+  /* Coverage falls away as the swash retreats and the dissolve threshold rises
+     to meet it, so the sheet erodes into lace from its edges instead of fading
+     out uniformly. Worley returns squared distance to the nearest cell centre,
+     inverted here so the blobs read as bubble rafts and not as cell walls. */
+  const near = oneMinus( column.div( max( u.shore, 0.01 ) ).clamp( 0, 1 ) );
+  const cover = near.mul( mix( float( 1 ), wetnessAt( Pw ), u.foamDissolveOn ) ).clamp( 0, 1 );
+  const lace = cells( flowUV, u.foamCell, u.foamTight );
+  const shore = dissolve( lace, cover, u.foamSoft );
+
+  const foam = crest.max( shore ).clamp( 0, 1 ).toVar();
+
+  /* Bubble specks. Real foam bubbles are millimetres across, far under a pixel
+     at this scale, so this is a high-frequency cellular layer inside the foam
+     rather than a particle system — cheaper, and it reads better at distance. */
+  /* Bubble texture inside the foam. This used to be added as white on top of
+     foam that is already near-white, so after tone mapping it was invisible and
+     both its sliders looked dead. It now modulates the foam's own brightness —
+     dark gaps between bright bubble clumps, i.e. visible structure — and its
+     coverage runs through dissolve(), so the density slider maps to the
+     fraction of the foam that is bright bubble. */
+  const speck = cells( crestUV.add( vec2( 11.3, 5.7 ) ), u.bubbleScale, 1.6 );
+  const froth = dissolve( speck, u.bubbleDensity, 0.3 );
+  const bubbleTone = float( 1 ).add(
+    froth.mul( 2 ).sub( 1 ).mul( u.bubbleContrast ).mul( u.bubblesOn )
+  );
+
+  /* --- composite ------------------------------------------------------ */
+  let col = mix( refrCol, reflCol, F );
+  col = col.add( sss );
+  col = col.add( u.sunColor.mul( spec ).mul( oneMinus( foam.mul( 0.75 ) ) ) );
+  const foamLit = u.foam.mul( max( NoL, 0.25 ).mul( 0.85 ).add( 0.55 ) ).mul( bubbleTone );
+  col = mix( col, foamLit, foam );
+
+  const fog = oneMinus( exp( dist.mul( u.fog ).negate() ) ).clamp( 0, 1 );
+  return mix( col, u.horizon, fog );
+
+} )();
+
+const water = new THREE.Mesh( makeWaterGeometry( 400, 170, 1500, 0.55 ), waterMat );
+water.frustumCulled = false;
+scene.add( water );
+
+/* ----- render pipeline -------------------------------------------------- */
+
+let pipeline = null, bloomPass = null;
+
+if ( USE_BLOOM ) {
+  pipeline = new THREE.RenderPipeline( renderer );
+  const scenePass = pass( scene, camera );
+  const scenePassColor = scenePass.getTextureNode( 'output' );
+  bloomPass = bloom( scenePassColor );
+  bloomPass.threshold.value = 0.85;
+  bloomPass.strength.value = P.glow;
+  bloomPass.radius.value = 0.5;
+  pipeline.outputNode = fxaa( scenePassColor.add( bloomPass ) );
+}
+
+applySun();
+
+/* ----- shaders compile off the main thread ------------------------------ */
+/* The water and the physical shader take seconds to compile on Windows, and a
+   pipeline made with createRenderPipeline stalls the page until it is done.
+   For the first frames every pipeline is made with createRenderPipelineAsync
+   instead, so the compile runs on worker threads; a draw whose pipeline is
+   still compiling is skipped, the sea fills in as the programs land, and the
+   hooks come off once the last one has. The sky probe above is already drawn,
+   so the hooks never skip it. */
+const pipelines = renderer._pipelines, backend = renderer.backend;
+const getForRender = pipelines.getForRender.bind( pipelines );
+const draw = backend.draw.bind( backend );
+let compiling = 0, requested = false;
+pipelines.getForRender = renderObject => {
+  const promises = [];
+  getForRender( renderObject, promises );
+  for ( const p of promises ) { compiling ++; requested = true; p.then( () => compiling -- ); }
+};
+backend.draw = ( renderObject, info ) => {
+  if ( backend.get( renderObject.pipeline ).pipeline ) draw( renderObject, info );
+};
+function shadersReady() {
+  if ( ! requested || compiling > 0 ) return false;
+  pipelines.getForRender = getForRender;
+  backend.draw = draw;
+  return true;
+}
+
+/* ----- panel ------------------------------------------------------------ */
+
+const SPEC = [
+  [ 'Waves', [
+    [ 'amplitude', 'Height', 0, 4.5, .01 ], [ 'choppiness', 'Choppiness', 0, 1, .01 ],
+    [ 'windDir', 'Wind bearing', 0, 360, 1 ], [ 'windSpread', 'Directional spread', 0, 140, 1 ],
+    [ 'timeScale', 'Time scale', 0, 3, .01 ]
+  ] ],
+  [ 'Surface', [
+    [ 'rippleStrength', 'Ripple depth', 0, 1.2, .01 ], [ 'rippleScale', 'Ripple scale', .01, .16, .002 ],
+    [ 'roughness', 'Roughness', .01, .6, .005 ], [ 'reflectivity', 'Reflectivity', 0, 1.4, .01 ],
+    [ 'refractDistort', 'Refraction bend', 0, .18, .002 ], [ 'specular', 'Sun glint', 0, 5, .05 ]
+  ] ],
+  [ 'Water body', [
+    [ 'absorb', 'Absorption', .01, .5, .005 ], [ 'caustics', 'Caustics', 0, 2, .02 ],
+    [ 'sss', 'Subsurface', 0, 2.5, .02 ]
+  ], [ [ 'deep', 'Deep' ], [ 'shallow', 'Shallow' ] ] ],
+  [ 'Foam', [
+    [ 'crestFoam', 'Wave crests', 0, 3, .02 ], [ 'shoreFoam', 'Shoreline', 0, 12, .05 ]
+  ], [ [ 'foam', 'Foam' ] ] ],
+  [ 'Crest foam', [
+    [ 'crestThresh', 'Breaking threshold', .02, .6, .005 ],
+    [ 'crestBreakup', 'Break-up', 0, 1, .01 ],
+    [ 'crestCell', 'Raft frequency', .1, 4, .01 ],
+    [ 'crestSkew', 'Trail behind crest', 0, 6, .05 ],
+    [ 'crestDrift', 'Foam slip', 0, 1.2, .01 ]
+  ], [], [
+    [ 'crestBreakOn', 'Break up crest foam' ]
+  ] ],
+  [ 'Shoreline', [
+    [ 'shoreFade', 'Waterline softness', .02, 2.5, .01 ],
+    [ 'wetDark', 'Wet darkening', .2, 1, .01 ],
+    [ 'wetRough', 'Wet roughness', .02, .9, .01 ],
+    [ 'sheen', 'Wet sheen', 0, 1, .01 ],
+    [ 'dryTime', 'Drying time', .3, 10, .1 ],
+    [ 'runupBoost', 'Run-up reach', .8, 2, .01 ]
+  ], [], [
+    [ 'shoreFadeOn', 'Soft waterline' ],
+    [ 'wetOn', 'Wet trail' ],
+    [ 'sheenOn', 'Specular sheen' ]
+  ] ],
+  [ 'Foam detail', [
+    [ 'foamCell', 'Cell frequency', .1, 4, .01 ],
+    [ 'foamTight', 'Cell tightness', .3, 8, .05 ],
+    [ 'foamSoft', 'Dissolve softness', .02, .9, .01 ],
+    [ 'foamFlow', 'Swash advection', 0, 8, .05 ],
+    [ 'bubbleScale', 'Speck frequency', .5, 24, .1 ],
+    [ 'bubbleDensity', 'Speck coverage', 0, 1, .01 ],
+    [ 'bubbleContrast', 'Speck contrast', 0, 1, .01 ],
+    [ 'rockFoam', 'Foam on rocks', 0, 2, .05 ]
+  ], [], [
+    [ 'foamDissolveOn', 'Dissolve over time' ],
+    [ 'foamFlowOn', 'Carry foam with swash' ],
+    [ 'bubblesOn', 'Bubble specks' ]
+  ] ],
+  [ 'Light & air', [
+    [ 'sunAz', 'Sun bearing', 0, 360, 1 ], [ 'sunEl', 'Sun elevation', - 3, 80, .5 ],
+    [ 'exposure', 'Exposure', .05, 2, .01 ], [ 'glow', 'Bloom', 0, 1, .01 ],
+    [ 'fog', 'Haze', 0, .008, .0001 ]
+  ] ]
+];
+
+/* P keys whose uniform has another name. Toggles and colours share their key. */
+const UNIFORM_OF = {
+  amplitude: 'amp', choppiness: 'chop', rippleStrength: 'ripple', rippleScale: 'rippleSc',
+  roughness: 'rough', reflectivity: 'reflect', refractDistort: 'distort', specular: 'spec',
+  absorb: 'absorb', caustics: 'caustics', sss: 'sss', crestFoam: 'crest', shoreFoam: 'shore',
+  fog: 'fog',
+  shoreFade: 'shoreFade', wetDark: 'wetDark', wetRough: 'wetRough', sheen: 'sheen',
+  dryTime: 'dryTime', foamCell: 'foamCell', foamTight: 'foamTight', foamSoft: 'foamSoft',
+  foamFlow: 'foamFlow', bubbleScale: 'bubbleScale', bubbleDensity: 'bubbleDensity',
+  rockFoam: 'rockFoam',
+  crestBreakup: 'crestBreakup', crestCell: 'crestCell', crestSkew: 'crestSkew',
+  crestDrift: 'crestDrift', crestThresh: 'crestThresh',
+  bubbleContrast: 'bubbleContrast'
+};
+
+function push( key ) {
+  const value = P[ key ];
+  if ( typeof value === 'boolean' ) u[ key ].value = value ? 1 : 0;
+  else if ( typeof value === 'string' ) u[ key ].value.set( value );
+  else if ( UNIFORM_OF[ key ] ) { u[ UNIFORM_OF[ key ] ].value = value; if ( key === 'amplitude' ) refreshRunup(); }
+  else if ( key === 'runupBoost' ) refreshRunup();
+  else if ( key === 'sunAz' || key === 'sunEl' ) applySun();
+  else if ( key === 'exposure' ) renderer.toneMappingExposure = value;
+  else if ( key === 'glow' && bloomPass ) bloomPass.strength.value = value;
+  else if ( key === 'windDir' || key === 'windSpread' ) refreshWaveUniforms();
+}
+
+const gui = new GUI( { title: 'Ocean foam' } );
+const note = ( parent, html ) => { const el = document.createElement( 'div' ); el.className = 'note'; el.innerHTML = html; parent.$children.appendChild( el ); return el; };
+const readout = ( parent, obj, key, label ) => { const c = parent.add( obj, key ).name( label ).listen().disable(); c.domElement.classList.add( 'readout' ); return c; };
+
+const S = { renderer: 'WebGPU', fps: 0, status: 'compiling shaders' };
+const stats = gui.addFolder( 'Stats' );
+readout( stats, S, 'renderer', 'renderer' );
+readout( stats, S, 'fps', 'fps' );
+readout( stats, S, 'status', 'status' );
+
+gui.add( { preset: 'Coastal breeze' }, 'preset', Object.keys( PRESETS ) ).name( 'Sea state' ).onChange( name => {
+  Object.assign( P, PRESETS[ name ] );
+  for ( const key in PRESETS[ name ] ) push( key );
+  gui.controllersRecursive().forEach( c => c.updateDisplay() );
+} );
+
+for ( const [ title, sliders, colors = [], toggles = [] ] of SPEC ) {
+  const folder = gui.addFolder( title );
+  for ( const [ key, label, min, max, step ] of sliders ) folder.add( P, key, min, max, step ).name( label ).onChange( () => push( key ) );
+  for ( const [ key, label ] of colors ) folder.addColor( P, key ).name( label ).onChange( () => push( key ) );
+  for ( const [ key, label ] of toggles ) folder.add( P, key ).name( label ).onChange( () => push( key ) );
+  if ( title !== 'Waves' ) folder.close();
+}
+
+note( gui, '<b>drag</b> orbit · <b>scroll</b> zoom' );
+if ( innerWidth < 600 ) gui.close();
+
+/* ----- resize ----------------------------------------------------------- */
+
+addEventListener( 'resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  if ( innerWidth > 0 && innerHeight > 0 ) renderer.setSize( innerWidth, innerHeight );
+} );
+
+/* ----- frame ------------------------------------------------------------ */
+
+const timer = new THREE.Timer();
+let simTime = 0, frames = 0, fpsClock = 0;
+const up = new THREE.Vector3( 0, 1, 0 );
+const q = new THREE.Quaternion();
+
+renderer.setAnimationLoop( () => {
+
+  if ( innerWidth === 0 || innerHeight === 0 ) return;   // nothing to draw into
+
+  timer.update();
+  const dt = Math.min( timer.getDelta(), 0.05 );
+  simTime += dt * P.timeScale;
+  u.time.value = simTime;
+
+  controls.update();
+  if ( bedRows < BED_RES ) bakeBed( 32 );
+
+  const s = sampleSurface( buoy.position.x, buoy.position.z, simTime );
+  buoy.position.y = s.height - 0.55;
+  q.setFromUnitVectors( up, s.normal );
+  buoy.quaternion.slerp( q, 0.18 );
+
+  if ( pipeline !== null ) pipeline.render();
+  else renderer.render( scene, camera );
+
+  if ( S.status !== 'ready' && shadersReady() ) S.status = 'ready';
+
+  frames ++; fpsClock += dt;
+  if ( fpsClock > 0.5 ) {
+    S.fps = Math.round( frames / fpsClock );
+    frames = 0; fpsClock = 0;
+  }
+
+} );
+</script>
+</body>
+</html>

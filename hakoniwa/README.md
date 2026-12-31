@@ -104,7 +104,7 @@ optional override for the missile pit.
 | Category | Filenames |
 |---|---|
 | Terrain | `sea.png` `shallow.png` `oilfield.png` `dirt.png` `crater.png` `grass.png` `forest.png` `mountain.png` `onsen_mountain.png` |
-| Backdrop | `ocean-background.png` |
+| Backdrop | Living Three.js ocean in the margins outside the diamond lattice (`OceanWebWidget`): WebGPU wolffe `ocean-water` when available, else animated WebGL Gerstner/foam fallback (`webgl-ocean.html`). In-grid sea／shallow tiles stay textured. Static PNG/wash only if WebEngine is missing or both skill pages fail |
 
 | Buildings | `farm.png` `factory.png` `quarry.png` `village.png` `town.png` `city.png` `defense.png` `missile_base.png` `undersea_base.png` `decoy.png` `harbor.png` `shipyard.png` `breakwater.png` `monument.png` `bank.png` `supermarket.png` `shrine.png` `park.png` `airport.png` `rocket_base.png` `hotel.png` `casino.png` `university.png` `research_lab.png` `aquafarm.png` `amusement_park.png` `power_plant.png` `onsen_village.png` |
 
@@ -113,6 +113,16 @@ optional override for the missile pit.
 Fallback when a file is absent: buildings／monsters → solid color; terrain → bundled
 `assets/tiles/{sea,shallow,dirt,grass,oilfield,crater}-01.png` (or color if that is missing too). Hook:
 `hakoniwa.user_art` + `TileAtlas` / map paint in `view.py`.
+
+## Living margin ocean (Desktop Pet → 箱庭島)
+
+Primary user path: run **Desktop Pet** on Windows → mini-programs →
+**箱庭島（未完成）／Hakoniwa (WIP)**. Margins use WebGPU `ocean-water` when
+Qt WebEngine has WebGPU; otherwise a living Three.js **WebGL** Gerstner/foam
+fallback. Static PNG only if WebEngine is missing.
+
+Optional helper (no tray): `run_hakoniwa_island.bat` / `python -m hakoniwa`.
+See `hakoniwa/ACCEPTANCE.md`.
 
 ## Checklist after any map/view change
 

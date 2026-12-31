@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hakoniwa margin ocean — wolffe ocean-water skill (Three.js WebGPU TSL)</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #052a3a; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #status {
+    position: fixed; left: 12px; bottom: 12px; z-index: 5;
+    font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace;
+    color: #cfe3e6; background: rgba(5,20,28,.72); padding: 8px 10px; border-radius: 4px;
+    max-width: 42ch;
+  }
+  #nogpu {
+    position: fixed; inset: 0; display: none; place-content: center;
+    padding: 32px; background: #05090b; color: #cfe3e6;
+    font: 13px/1.7 ui-monospace, Menlo, Consolas, monospace; z-index: 50;
+  }
+  #nogpu b { color: #7fdfd4; display: block; margin-bottom: 12px; letter-spacing: .14em; text-transform: uppercase; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="nogpu"><div>
+  <b>WebGPU unavailable</b>
+  This page is the wolffe <code>ocean-water</code> Three.js skill (WebGPU / TSL only).
+  Open in Chrome/Edge/Safari over <code>http://</code>.
+</div></div>
+<div id="status">loading ocean-water skill…</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three":          "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/webgpu":   "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/tsl":      "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
+    "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+/**
+ * Aerial look-down host for the AI+Three.js ocean-water skill.
+ * Wave / foam / Fresnel / Beer-Lambert all come from scripts/ocean.tsl.js —
+ * not a custom GLSL port. Camera is fixed look-down for Hakoniwa margins.
+ */
+import * as THREE from 'three/webgpu';
+import { Ocean } from './scripts/ocean.tsl.js';
+
+const statusEl = document.getElementById('status');
+const params = new URLSearchParams(location.search);
+const preset = params.get('preset') || 'Coastal breeze';
+const aerial = params.get('aerial') !== '0';
+
+if (navigator.gpu === undefined) {
+  document.getElementById('nogpu').style.display = 'grid';
+  statusEl.textContent = 'WebGPU missing';
+  throw new Error('WebGPU not available');
+}
+
+const renderer = new THREE.WebGPURenderer({ antialias: false, alpha: false });
+renderer._getFallback = null;
+await renderer.init();
+if (renderer.backend?.name !== 'WebGPU') {
+  document.getElementById('nogpu').style.display = 'grid';
+  statusEl.textContent = 'backend is not WebGPU';
+  throw new Error('WebGPU backend required');
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x052a3a);
+scene.fog = new THREE.Fog(0x9fc2cf, 80, 900);
+
+const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.5, 4000);
+if (aerial) {
+  // Look-down for Hakoniwa oblique map margins (no shoreline horizon band).
+  camera.position.set(0, 95, 0.01);
+  camera.lookAt(0, 0, 0);
+  camera.up.set(0, 0, -1);
+} else {
+  camera.position.set(46, 22, 46);
+  camera.lookAt(0, 0, 0);
+}
+
+const sunDir = new THREE.Vector3(-0.35, 0.55, 0.75).normalize();
+const hemi = new THREE.HemisphereLight(0xb8d4e0, 0x1a3038, 0.55);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+sun.position.copy(sunDir).multiplyScalar(200);
+scene.add(sun);
+
+// Deep flat seabed so Beer-Lambert / shore foam from the skill have a column.
+const SEA = 0;
+function heightAt(x, z) {
+  return -18.0;
+}
+
+const ocean = new Ocean(scene, {
+  heightAt,
+  seaLevel: 0,
+  focus: { x: 0, z: 0 }, // ring waves toward island centre (skill option)
+  fog: { color: scene.fog.color, far: 900 },
+  sheet: { segments: 280, inner: 140, outer: 1100, frac: 0.55 },
+  mirror: { resolutionScale: 0.45 },
+  preset,
+  params: {
+    // HUD teal–cyan bias while staying inside skill presets/params.
+    deep: '#052a3a',
+    shallow: '#1f8f9a',
+    foam: '#e8f4f4',
+  },
+});
+ocean.setReflectionLayers(1 << SEA);
+hemi.layers.enable(SEA);
+sun.layers.enable(SEA);
+ocean.bakeBedNow(camera.position.x, camera.position.z);
+
+const clock = new THREE.Clock();
+statusEl.textContent = `ocean-water skill · ${preset} · aerial=${aerial ? '1' : '0'} · WebGPU`;
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  ocean.update(camera, dt, sunDir);
+  ocean.renderMirror(renderer, camera);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Handshake for Qt WebEngine / Chrome automation.
+window.__HAKONIWA_OCEAN__ = {
+  skill: 'wolffe/outdoor/ocean-water',
+  preset,
+  aerial,
+  webgpu: true,
+};
+</script>
+</body>
+</html>

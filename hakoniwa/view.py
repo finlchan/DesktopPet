@@ -19,6 +19,7 @@ from typing import Optional, Tuple
 from PySide6.QtCore import Qt, Signal, QPointF, QPoint, QRect, QRectF
 from PySide6.QtGui import (
     QColor,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
@@ -69,6 +70,11 @@ class HakoniwaMapWidget(QWidget):
         self._panning = False
         self._pan_last: Optional[QPoint] = None
         self._atlas = ATLAS
+        # Latest Three.js skill frame from OceanWebWidget (blit path).
+        self._ocean_frame: Optional[QImage] = None
+        self.live_ocean_background = False
+        # When True, skip PNG wash so QWebEngineView under the map shows through.
+        self.ocean_passthrough = False
         self.setMinimumSize(420, 420)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -157,8 +163,47 @@ class HakoniwaMapWidget(QWidget):
         super().resizeEvent(event)
         self.update()
 
+    def set_ocean_frame(self, image: Optional[QImage]) -> None:
+        """Push a Three.js skill framebuffer for the next paint (or None)."""
+        self._ocean_frame = image
+        self.live_ocean_background = (
+            (image is not None and not image.isNull()) or self.ocean_passthrough
+        )
+        self.update()
+
+    def set_ocean_passthrough(self, enabled: bool) -> None:
+        """Let the WebEngine ocean under this map show through (no static PNG)."""
+        enabled = bool(enabled)
+        if self.ocean_passthrough == enabled:
+            if enabled:
+                self.live_ocean_background = True
+            return
+        self.ocean_passthrough = enabled
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, enabled)
+        self.setAutoFillBackground(not enabled)
+        if enabled:
+            self.setStyleSheet("background: transparent;")
+            self.live_ocean_background = True
+        else:
+            self.setStyleSheet("")
+            frame = self._ocean_frame
+            self.live_ocean_background = frame is not None and not frame.isNull()
+        self.update()
+
     def _paint_background(self, painter: QPainter) -> None:
-        """Sea backdrop (ocean texture) or dark-teal wash; sea cells still tiled."""
+        """Sea backdrop: live Three.js skill frame, see-through WebEngine, PNG, or wash.
+
+        Sea *cells* are still tiled on top either way. Living ocean is margins only.
+        """
+        frame = self._ocean_frame
+        if frame is not None and not frame.isNull():
+            painter.drawImage(self.rect(), frame)
+            # Slight darken so HUD text stays readable over bright water.
+            painter.fillRect(self.rect(), QColor(8, 24, 36, 50))
+            return
+        if self.ocean_passthrough:
+            # Leave transparent so OceanWebWidget under the map is visible.
+            return
         bg = self._atlas.ocean_background()
         if bg is not None and not bg.isNull():
             painter.drawPixmap(self.rect(), bg)
@@ -252,6 +297,8 @@ class HakoniwaMapWidget(QWidget):
             verts = diamond_vertices(cx, cy, self.cell)
             poly = QPolygonF([QPointF(x, y) for x, y in verts])
 
+            # In-grid sea／shallow／land keep their normal tile paint. The living
+            # Three.js ocean is only the backdrop *outside* the diamond lattice.
             self._paint_terrain_top(painter, paint_terrain, cx, cy, poly)
 
             # Mountain family (山／溫泉山): bundled/user PNG as a building sprite
