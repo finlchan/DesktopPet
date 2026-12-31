@@ -414,6 +414,7 @@ def _autonomy_delta(notes, word: str) -> int:
         "豐漁",
         "豐作",
         "移住希望",
+        "觀光熱潮",
     )
     total = 0
     for note in notes:

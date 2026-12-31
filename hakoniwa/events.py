@@ -414,6 +414,16 @@ def _apply_sea_events(state) -> List[str]:
         if gain:
             state.population = int(state.population) + gain
             notes.append(f"移住希望 人口 +{gain}")
+    boom = _roll_event(state, "tourism_boom")
+    sights = (
+        state.building_count("airport")
+        + state.building_count("hotel")
+        + state.building_count("amusement_park")
+        + state.building_count("casino")
+    )
+    if boom is not None and sights > 0:
+        gain = _grant_funds(state, boom, _rng(state, "tourism-boom"))
+        notes.append(f"觀光熱潮 資金 +{gain}")
     return notes
 
 

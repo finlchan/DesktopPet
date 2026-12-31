@@ -1410,7 +1410,9 @@ INSERT INTO island_events (
   ('good_harvest', '豐作', 75, 0, 8, 0, 1, 0, 14, 32,
    '有農場時，田裡可能多收一季'),
   ('immigrants', '移住希望', 55, 0, 16, 0, 1, 0, 2, 6,
-   '糧食有餘時，可能有人想搬來島上');
+   '糧食有餘時，可能有人想搬來島上'),
+  ('tourism_boom', '觀光熱潮', 50, 0, 20, 0, 1, 0, 18, 40,
+   '有空港、酒店或遊樂園時，遊客可能忽然變多');
 
 INSERT INTO season_event_mods (season_id, event_id, chance_delta_bp) VALUES
   ('summer', 'subsidence', 40),
@@ -1424,5 +1426,7 @@ INSERT INTO season_event_mods (season_id, event_id, chance_delta_bp) VALUES
   ('spring', 'good_catch', 15),
   ('summer', 'good_harvest', 20),
   ('autumn', 'good_harvest', 25),
-  ('spring', 'immigrants', 15);
+  ('spring', 'immigrants', 15),
+  ('summer', 'tourism_boom', 20),
+  ('autumn', 'tourism_boom', 10);
 

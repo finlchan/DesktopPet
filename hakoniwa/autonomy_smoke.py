@@ -2249,6 +2249,7 @@ def _test_island_events_are_sql_driven() -> None:
         "good_catch",
         "good_harvest",
         "immigrants",
+        "tourism_boom",
     ):
         assert event_id in event_ids, event_id
         assert island_event(event_id) is not None
@@ -2369,6 +2370,7 @@ def _test_island_events_are_sql_driven() -> None:
                 "豐漁",
                 "豐作",
                 "移住希望",
+                "觀光熱潮",
             )
         ):
             saw_event = True
