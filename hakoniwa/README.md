@@ -16,6 +16,7 @@ Tiles stay flat: no under-tile thickness and no side walls.
 | Building art | User PNGs align by **alpha content AABB** (ignore canvas padding): content left↔right = diamond W↔E (full cell `W`); content bottom = S tip; top may rise above N; **no** diamond clip. Flat art（防波堤 etc.）included. Terrain tops stay diamond-clipped. `mountain.png` uses this same unclipped placement on top of the mountain ground tile (not a diamond fill). `tall=True` marks portrait-friendly keys |
 | Cell size | `DEFAULT_CELL=120` (width); wheel zoom `MIN_CELL…MAX_CELL` (12…256); height = width × `OBLIQUE_Y_SCALE` |
 | Solar farm | Bundled `assets/sprites/solar_farm.png`. Ground left／right tips match cell west／east; bottom tip sits on the south tip. User drop of `solar_farm.png` still wins |
+| Production sprites | Bundled `farm.png` `factory.png` `mine.png` (採掘場) `aquaculture.png` (養殖場) `power_plant.png` `industrial_park.png` `seed_vault.png`. User drop of the catalog filename still wins |
 | Forest | 植林 50→森(100本)；每回合+100本(上限20000)；伐採免費瞬售 100本≈5資金 |
 | Mountain | 造山 100／噴火→山；整地山→荒地；地面仍是山格（泥面＋色洗），可見高度是 `sprites/mountain.png`（建築放置、不裁切）；採掘場 300（僅山上，含溫泉山）產資 |
 | Onsen mountain | 普通山每回合 2% 異變為溫泉山（`onsen_mountain`）；地面仍是山格，高度是 `sprites/onsen_mountain.png`（同一套不裁切放置）；分數與採掘場視同山 |

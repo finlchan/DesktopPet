@@ -4765,6 +4765,44 @@ def _center_matches_building(map_widget, i: int, j: int, kind: str) -> bool:
     x = max(0, min(image.width() - 1, int(map_widget.width() / 2)))
     y = max(0, min(image.height() - 1, int(map_widget.height() / 2)))
     got = image.pixelColor(x, y)
+    from hakoniwa.grid import cell_screen_size
+    from hakoniwa.tiles import ATLAS, alpha_content_rect
+
+    pix = ATLAS.building_pixmap(kind)
+    if pix is not None and not pix.isNull():
+        # Sprite paint: sample the same content point the map draws at cell center.
+        content = alpha_content_rect(pix)
+        if not content.isValid() or content.isEmpty():
+            return False
+        _bw, bh = cell_screen_size(map_widget.cell)
+        cw = max(1.0, float(content.width()))
+        ch = max(1.0, float(content.height()))
+        tip_align = kind == "solar_farm"
+        scale = _bw / (max(1.0, cw - 1.0) if tip_align else cw)
+        sprite_h = ch * scale
+        v = 1.0 - (bh / 2.0) / max(sprite_h, 1.0)
+        v = min(1.0, max(0.0, v))
+        sx = int(content.x() + content.width() * 0.5)
+        sy = int(content.y() + content.height() * v)
+        sprite = pix.toImage()
+        sx = max(0, min(sprite.width() - 1, sx))
+        sy = max(0, min(sprite.height() - 1, sy))
+        best = 10**9
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                px = max(0, min(sprite.width() - 1, sx + dx))
+                py = max(0, min(sprite.height() - 1, sy + dy))
+                wantc = sprite.pixelColor(px, py)
+                if wantc.alpha() < 128:
+                    continue
+                dist = (
+                    abs(got.red() - wantc.red())
+                    + abs(got.green() - wantc.green())
+                    + abs(got.blue() - wantc.blue())
+                )
+                if dist < best:
+                    best = dist
+        return best < 48 and got.alpha() > 200
     want = BUILDINGS[kind]["color"]
     dist = abs(got.red() - want[0]) + abs(got.green() - want[1]) + abs(got.blue() - want[2])
     return dist < 48
