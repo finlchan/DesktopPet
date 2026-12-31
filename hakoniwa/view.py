@@ -1,15 +1,14 @@
-"""箱庭斜視 map widget — textured diamond tops (dirt／grass／海／淺灘) + overlays.
+"""箱庭 map widget — textured diamond tops (dirt／grass／海／淺灘) + overlays.
 
-Lattice is logical 1:1 diamonds with v9 stagger, then H/W≈0.65 oblique
-foreshortening (Y *= OBLIQUE_Y_SCALE) from ``hakoniwa.grid`` — NOT a flat
-top-down grid merely rotated 45°. Terrain uses flat top textures only; no
-under-tile thickness/skirts. Buildings／monsters default to solid color
-placeholders; optional user PNGs from ``Data/hakoniwa/user/`` or ``assets/user/``
-replace them when present.
+Lattice is logical 1:1 diamonds with v9 stagger. Screen height is
+width × OBLIQUE_Y_SCALE from ``hakoniwa.grid``, set from the solar-farm
+ground tips. Terrain uses flat top textures only; no under-tile
+thickness/skirts. Buildings／monsters default to solid color placeholders;
+optional user PNGs from ``Data/hakoniwa/user/`` or ``assets/user/`` replace
+them when present. Production buildings, harbor buildings, and ``solar_farm`` ship bundled sprites.
 
-After any map/view change, run smoke (oblique invariant) and reject equal-
-diagonal flat rotate (wrong-flat-rotated-grid.png). Prior
-correct-hakoniwa-oblique-45.png was the old 0.707 reference; formal scale is 0.65.
+After any map/view change, run smoke and measure one cell: H/W must match
+``OBLIQUE_Y_SCALE``.
 """
 
 from __future__ import annotations
@@ -175,7 +174,7 @@ class HakoniwaMapWidget(QWidget):
         cy: float,
         poly: QPolygonF,
     ) -> None:
-        """Draw flat top texture clipped to the foreshortened diamond (no skirts).
+        """Draw flat top texture clipped to the cell diamond (no skirts).
 
         Source uses the alpha-content AABB (not full PNG canvas) so dirt／mountain
         user overlays with padding still fill W↔E and bottom to the S tip.
@@ -211,11 +210,20 @@ class HakoniwaMapWidget(QWidget):
         painter.setPen(QPen(edge, 1.0))
         painter.drawPolygon(poly)
 
-    def _paint_unclipped_sprite(self, painter: QPainter, pix, cx: float, cy: float) -> None:
+    def _paint_unclipped_sprite(
+        self,
+        painter: QPainter,
+        pix,
+        cx: float,
+        cy: float,
+        *,
+        tip_align: bool = False,
+    ) -> None:
         """Place a PNG by alpha AABB: left=W, right=E, bottom=S, may exceed N.
 
         No diamond clip. Shared by building art and the mountain prop so both
-        use one placement.
+        use one placement. ``tip_align`` scales by left-tip to right-tip span
+        so those ground tips land on the cell west and east tips.
         """
         bw, bh = cell_screen_size(self.cell)
         south_y = cy + bh / 2.0
@@ -224,9 +232,11 @@ class HakoniwaMapWidget(QWidget):
             content = QRect(0, 0, pix.width(), pix.height())
         cw = max(1.0, float(content.width()))
         ch = max(1.0, float(content.height()))
-        scale = bw / cw
+        tip_span = max(1.0, cw - 1.0)
+        scale = bw / (tip_span if tip_align else cw)
         sprite_h = ch * scale
-        dest = QRectF(cx - bw / 2.0, south_y - sprite_h, bw, sprite_h)
+        dest_w = cw * scale
+        dest = QRectF(cx - dest_w / 2.0, south_y - sprite_h, dest_w, sprite_h)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPixmap(dest, pix, QRectF(content))
 
@@ -344,7 +354,13 @@ class HakoniwaMapWidget(QWidget):
             if paint_building and paint_building in BUILDINGS:
                 bpix = self._atlas.building_pixmap(paint_building)
                 if bpix is not None and not bpix.isNull():
-                    self._paint_unclipped_sprite(painter, bpix, cx, cy)
+                    self._paint_unclipped_sprite(
+                        painter,
+                        bpix,
+                        cx,
+                        cy,
+                        tip_align=(paint_building == "solar_farm"),
+                    )
                 else:
                     bcol = BUILDINGS[paint_building]["color"]
                     if bcol:

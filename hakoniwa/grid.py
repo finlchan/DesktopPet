@@ -1,4 +1,4 @@
-"""箱庭斜視 grid: 1:1 logical diamonds + v9 stagger + H/W≈0.65 oblique foreshortening.
+"""箱庭 grid: 1:1 logical diamonds + v9 stagger.
 
 Lattice (see docs/hakoniwa-oblique-view.md, internal v13 notes):
   pos(i, j) = i·u + j·v + (i odd ? ½v : 0)
@@ -6,20 +6,18 @@ Lattice (see docs/hakoniwa-oblique-view.md, internal v13 notes):
   v = (W/2, −H/2)   # up-right (blue-arrow axis)
 Odd strips shift +½ along v so vertices meet mid-edges (brick stagger).
 
-View invariant (箱庭斜視 — NOT flat top-down rotated squares):
-  Logical cell top is a 1:1 square diamond (W_logical == H_logical).
-  Screen projection applies depth foreshortening:
-      H_screen = W_screen * OBLIQUE_Y_SCALE   # OBLIQUE_Y_SCALE = 0.65
-  so the island reads as a flatter oblique (closer to common isometric /
-  dimetric than the prior sin(45°)≈0.707 squash). A pure rotate(45°) of an
-  orthographic grid (H_screen == W_screen) is a regression — reject it.
+View invariant:
+  Logical cell top is a 1:1 diamond (W_logical == H_logical).
+  Screen cell height comes from the solar-farm ground tips:
+      left–right tip distance, then vertical distance from that
+      line to the bottom tip, times 2.
+      H_screen = W_screen * OBLIQUE_Y_SCALE
+  Tiles stay flat: no under-tile thickness and no side walls.
 
 Logical adjacency is 6-neighbor (hex), matching Hakoniwa Islands topology.
 
-After any map/view change: compare foreshortening against H/W≈0.65 (reject
-equal-diagonal flat rotate); fail smoke if transform is orthographic-only
-(see smoke_test). Prior reference media/correct-hakoniwa-oblique-45.png was
-the old 0.707 reference — formal scale is now 0.65.
+After any map/view change: measure one cell and confirm
+H/W == OBLIQUE_Y_SCALE (see smoke_test).
 """
 
 from __future__ import annotations
@@ -29,38 +27,42 @@ from typing import Dict, Iterable, List, Sequence, Tuple, Union
 
 GRID_SIZE = 20
 
-# Screen diamond base size (pixels) before oblique Y squash. Logical top is 1:1.
+# Screen diamond width (pixels). Height follows the solar-farm tips.
 DEFAULT_CELL = 120
 
-# Formal foreshortening: screen diamond H = W · OBLIQUE_Y_SCALE.
-# User-locked H/W ≈ 0.65 (flatter than prior sin(45°)≈0.707; between that and
-# classic 2:1 isometric at 0.5). Scale is authoritative.
-OBLIQUE_Y_SCALE = 0.65
+# Solar-farm ground tips on the keyed sprite (pixels).
+# Left (2.0, 112.5), right (319.0, 115.5), bottom (161.0, 211.0).
+SOLAR_FARM_LR_DISTANCE = 317.0141952657641
+SOLAR_FARM_LR_TO_BOTTOM = 96.99092488342137
+
+# Formal screen diamond: H = W · OBLIQUE_Y_SCALE.
+# Height = 2 × (left–right line to bottom tip), after left/right match cell width.
+OBLIQUE_Y_SCALE = (2.0 * SOLAR_FARM_LR_TO_BOTTOM) / SOLAR_FARM_LR_DISTANCE
 # Diagnostic elevation equivalent (degrees); not used to derive y_scale.
-OBLIQUE_ELEVATION_DEG = math.degrees(math.asin(OBLIQUE_Y_SCALE))
+OBLIQUE_ELEVATION_DEG = math.degrees(math.asin(min(1.0, OBLIQUE_Y_SCALE)))
 
 Coord = Tuple[int, int]
 
 
 def oblique_projection_params() -> Dict[str, Union[float, str]]:
-    """Export the locked 箱庭斜視 projection for tests / diagnostics.
+    """Export the locked solar-farm diamond projection for tests / diagnostics.
 
-    Invariant: y_scale == 0.65 (formal H/W), and screen diamond height/width
-    == y_scale (foreshortened). Orthographic-only (y_scale == 1, pure rotate)
-    is forbidden.
+    Invariant: y_scale equals twice the scaled left–right-to-bottom distance
+    divided by cell width. Tiles stay flat.
     """
     return {
-        "kind": "oblique_affine",
+        "kind": "solar_farm_diamond",
         "elevation_deg": OBLIQUE_ELEVATION_DEG,
         "y_scale": OBLIQUE_Y_SCALE,
         "logical_top": "1:1",
-        # Reject orthographic rotate-only regressions explicitly.
-        "forbidden": "orthographic_rotate_only",
+        "forbidden": "cell_height_ignores_solar_farm_tips",
+        "solar_farm_lr_distance": SOLAR_FARM_LR_DISTANCE,
+        "solar_farm_lr_to_bottom": SOLAR_FARM_LR_TO_BOTTOM,
     }
 
 
 def cell_screen_size(cell: float = DEFAULT_CELL) -> Tuple[float, float]:
-    """Return (width, height) of one cell diamond after oblique foreshortening."""
+    """Return (width, height) of one cell diamond. Height is width × y_scale."""
     w = float(cell)
     h = float(cell) * OBLIQUE_Y_SCALE
     return w, h
@@ -82,7 +84,7 @@ def cell_center(i: int, j: int, cell: float = DEFAULT_CELL) -> Tuple[float, floa
 def diamond_vertices(
     cx: float, cy: float, cell: float = DEFAULT_CELL
 ) -> List[Tuple[float, float]]:
-    """Foreshortened rhombus (logical 1:1 top after oblique squash): N, E, S, W."""
+    """Square diamond (equal diagonals): N, E, S, W."""
     w, h = cell_screen_size(cell)
     hw, hh = w / 2.0, h / 2.0
     return [
@@ -176,7 +178,7 @@ def point_in_diamond(
     cy: float,
     cell: float = DEFAULT_CELL,
 ) -> bool:
-    """Hit-test a foreshortened diamond (Manhattan in scaled axes)."""
+    """Hit-test a square diamond (Manhattan in scaled axes)."""
     w, h = cell_screen_size(cell)
     # Transform: diamond is |dx|/(w/2) + |dy|/(h/2) <= 1
     dx = abs(px - cx) / (w / 2.0)

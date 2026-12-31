@@ -1,8 +1,8 @@
 """Terrain top textures for 箱庭斜視 map cells (flat tops only; no skirts).
 
 Bundled under ``hakoniwa/assets/tiles/`` (from project store
-``media/tiles/active/``). Logical 1:1 diamond art is drawn into foreshortened
-screen diamonds (H = W · OBLIQUE_Y_SCALE, 0.65) via clip — never under-tile thickness.
+``media/tiles/active/``). Logical 1:1 diamond art is drawn into square
+screen diamonds (H = W · OBLIQUE_Y_SCALE) via clip — never under-tile thickness.
 
 Optional user overrides (``Data/hakoniwa/user/`` or ``assets/user/``) are
 checked first via :mod:`hakoniwa.user_art`; missing files keep bundled tops.
@@ -37,8 +37,27 @@ ELEVATED_SPRITE_FILES: Dict[str, str] = {
     "onsen_mountain": "onsen_mountain.png",
 }
 # Buildings that ship a bundled sprite. User drop still wins.
+# 採掘場／養殖場 use the extracted sheet names mine.png / aquaculture.png.
+# 大船塢／水門 use the extracted sheet names drydock.png / sluice.png.
 BUNDLED_BUILDING_SPRITES: Dict[str, str] = {
     "onsen_village": "onsen_village.png",
+    "solar_farm": "solar_farm.png",
+    "farm": "farm.png",
+    "factory": "factory.png",
+    "quarry": "mine.png",
+    "aquafarm": "aquaculture.png",
+    "power_plant": "power_plant.png",
+    "industrial_park": "industrial_park.png",
+    "seed_vault": "seed_vault.png",
+    "harbor": "harbor.png",
+    "shipyard": "shipyard.png",
+    "breakwater": "breakwater.png",
+    "seawall": "seawall.png",
+    "dockyard": "drydock.png",
+    "floodgate": "sluice.png",
+    "tide_gate": "tide_gate.png",
+    "lighthouse": "lighthouse.png",
+    "wharf_office": "wharf_office.png",
 }
 
 # Primary terrain → active top PNG (flat diamond on black; black keyed out).
@@ -236,8 +255,9 @@ class TileAtlas:
     def building_pixmap(self, kind: str) -> Optional[QPixmap]:
         """User building art, else a shipped sprite, else None (color diamond).
 
-        ``onsen_village`` ships at ``assets/sprites/``. A drop of the same
-        name in the user-art folders still replaces it.
+        ``onsen_village``, ``solar_farm``, the production sheet sprites, and
+        the harbor sheet sprites ship at ``assets/sprites/``. A drop of the
+        same name in the user-art folders still replaces them.
         """
         user_pix = USER_ART.building_pixmap(kind)
         if user_pix is not None and not user_pix.isNull():

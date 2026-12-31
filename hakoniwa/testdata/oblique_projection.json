@@ -1,7 +1,9 @@
 {
-  "elevation_deg": 40.541601873504526,
-  "forbidden": "orthographic_rotate_only",
-  "kind": "oblique_affine",
+  "elevation_deg": 37.7272098499873,
+  "forbidden": "cell_height_ignores_solar_farm_tips",
+  "kind": "solar_farm_diamond",
   "logical_top": "1:1",
-  "y_scale": 0.65
+  "solar_farm_lr_distance": 317.0141952657641,
+  "solar_farm_lr_to_bottom": 96.99092488342137,
+  "y_scale": 0.611902724432327
 }
