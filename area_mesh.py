@@ -1,10 +1,12 @@
 """Area — triangle mesh from design E / N / Lv, then query level difference.
 
 A design Excel lists every mesh vertex as easting, northing, and level
-(headers E / N / Lv or easting / northing / level). The mesh is a Delaunay
-triangulation of those plan points. A query (E, N, Lv) that sits inside a
-triangle gets the barycentric interpolation of the three vertex levels.
-Level difference is query Lv minus that mesh Lv.
+(headers E / N / Lv or easting / northing / level). After import, every
+worksheet name is listed so the user can pick which sheet supplies those
+points. The mesh is a Delaunay triangulation of the chosen sheet's plan
+points. A query (E, N, Lv) that sits inside a triangle gets the barycentric
+interpolation of the three vertex levels. Level difference is query Lv minus
+that mesh Lv.
 
 A query outside every triangle is reported as outside the mesh. The mesh
 level is not invented for those points.
@@ -157,17 +159,57 @@ def _parse_enl_rows(
     return points
 
 
-def parse_enl_workbook(path: str | Path) -> List[MeshPoint]:
-    """Read every E / N / Lv (or easting / northing / level) row from Excel."""
+def list_workbook_sheet_names(path: str | Path) -> List[str]:
+    """Return every worksheet name in workbook order."""
+    return list(_load_workbook_sheets(Path(path)).keys())
+
+
+def _points_from_sheet_rows(
+    rows: Sequence[Sequence[Any]], sheet_name: str
+) -> List[MeshPoint]:
+    located = _locate_enl_header(rows)
+    if located is None:
+        raise ValueError(
+            f"Sheet '{sheet_name}' has no usable E / N / Lv points"
+        )
+    header_at, columns = located
+    points = _parse_enl_rows(rows, header_at, columns)
+    if not points:
+        raise ValueError(
+            f"Sheet '{sheet_name}' has no usable E / N / Lv points"
+        )
+    return points
+
+
+def parse_enl_sheet(path: str | Path, sheet_name: str) -> List[MeshPoint]:
+    """Read E / N / Lv points from one named worksheet."""
     sheets = _load_workbook_sheets(Path(path))
-    for rows in sheets.values():
-        located = _locate_enl_header(rows)
-        if located is None:
+    if sheet_name not in sheets:
+        raise ValueError(f"Sheet '{sheet_name}' was not found")
+    return _points_from_sheet_rows(sheets[sheet_name], sheet_name)
+
+
+def first_meshable_sheet(path: str | Path) -> Optional[str]:
+    """First sheet that can build a triangle mesh, or None."""
+    sheets = _load_workbook_sheets(Path(path))
+    for name, rows in sheets.items():
+        try:
+            points = _points_from_sheet_rows(rows, name)
+            build_mesh(points)
+        except ValueError:
             continue
-        header_at, columns = located
-        points = _parse_enl_rows(rows, header_at, columns)
-        if points:
-            return points
+        return name
+    return None
+
+
+def parse_enl_workbook(path: str | Path) -> List[MeshPoint]:
+    """Read E / N / Lv rows from the first sheet that has usable points."""
+    sheets = _load_workbook_sheets(Path(path))
+    for name, rows in sheets.items():
+        try:
+            return _points_from_sheet_rows(rows, name)
+        except ValueError:
+            continue
     raise ValueError(
         "No E / N / Lv header row "
         "(E, N, Lv or easting, northing, level)"
@@ -427,11 +469,22 @@ def format_query_result(result: Dict[str, Any]) -> str:
     )
 
 
-def load_design_mesh(path: str | Path) -> Dict[str, Any]:
-    """Import a design Excel and build the triangle mesh."""
-    points = parse_enl_workbook(path)
+def load_design_mesh(
+    path: str | Path, sheet_name: Optional[str] = None
+) -> Dict[str, Any]:
+    """Import a design Excel and build the triangle mesh.
+
+    When ``sheet_name`` is given, only that worksheet supplies E / N / Lv
+    points. Otherwise the first sheet with usable points is used.
+    """
+    if sheet_name is None:
+        points = parse_enl_workbook(path)
+    else:
+        points = parse_enl_sheet(path, sheet_name)
     mesh = build_mesh(points)
     mesh["source"] = str(path)
+    if sheet_name is not None:
+        mesh["sheet"] = sheet_name
     return mesh
 
 

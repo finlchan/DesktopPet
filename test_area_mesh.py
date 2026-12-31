@@ -33,6 +33,28 @@ def _write_book(path: Path, headers, rows) -> None:
     wb.close()
 
 
+def _write_sheets(path: Path, sheets) -> None:
+    """Write {sheet_name: (headers or None, rows)} in insertion order."""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    first = True
+    for name, payload in sheets:
+        headers, rows = payload
+        if first:
+            ws = wb.active
+            ws.title = name
+            first = False
+        else:
+            ws = wb.create_sheet(name)
+        if headers:
+            ws.append(list(headers))
+        for row in rows:
+            ws.append(list(row))
+    wb.save(path)
+    wb.close()
+
+
 def main() -> int:
     failures = []
 
@@ -160,6 +182,69 @@ def main() -> int:
             repr(hk_q["mesh_level"]),
         )
 
+        pad_b = [
+            (0.0, 0.0, 20.0),
+            (10.0, 0.0, 22.0),
+            (0.0, 10.0, 24.0),
+            (10.0, 10.0, 26.0),
+        ]
+        multi = Path(tmp) / "multi.xlsx"
+        _write_sheets(
+            multi,
+            [
+                ("Notes", (None, [("cover",)])),
+                ("Pad A", (("E", "N", "Lv"), _DESIGN)),
+                ("Pad B", (("Easting", "Northing", "Level"), pad_b)),
+                ("Empty", (("E", "N", "Lv"), [])),
+            ],
+        )
+        names = am.list_workbook_sheet_names(multi)
+        check(
+            "lists every sheet name",
+            names == ["Notes", "Pad A", "Pad B", "Empty"],
+            repr(names),
+        )
+        check(
+            "first meshable sheet skips notes",
+            am.first_meshable_sheet(multi) == "Pad A",
+            repr(am.first_meshable_sheet(multi)),
+        )
+        pad_a_mesh = am.load_design_mesh(multi, sheet_name="Pad A")
+        pad_a_q = am.query_point(pad_a_mesh, 5.0, 5.0, 13.0)
+        check(
+            "Pad A mesh Lv",
+            abs(pad_a_q["mesh_level"] - 13.0) < 1e-9,
+            repr(pad_a_q),
+        )
+        pad_b_mesh = am.load_design_mesh(multi, sheet_name="Pad B")
+        pad_b_q = am.query_point(pad_b_mesh, 5.0, 5.0, 23.0)
+        check(
+            "Pad B mesh Lv",
+            abs(pad_b_q["mesh_level"] - 23.0) < 1e-9,
+            repr(pad_b_q),
+        )
+        try:
+            am.load_design_mesh(multi, sheet_name="Notes")
+            check("notes sheet rejected", False)
+        except ValueError as exc:
+            check(
+                "notes sheet says no usable points",
+                "no usable E / N / Lv points" in str(exc),
+                str(exc),
+            )
+        try:
+            am.load_design_mesh(multi, sheet_name="Empty")
+            check("empty sheet rejected", False)
+        except ValueError as exc:
+            check(
+                "empty sheet says no usable points",
+                "no usable E / N / Lv points" in str(exc),
+                str(exc),
+            )
+
+        dialog_ok = _check_dialog(multi, pad_b, check)
+        check("dialog sheet picker", dialog_ok)
+
     try:
         am.build_mesh([(0.0, 0.0, 1.0), (1.0, 0.0, 1.0)])
         check("too few points rejected", False)
@@ -171,6 +256,113 @@ def main() -> int:
         return 1
     print("all passed")
     return 0
+
+
+def _check_dialog(multi: Path, pad_b, check) -> bool:
+    """Open Area, import a multi-sheet book, switch sheets, keep calc paths."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_pet as dp
+
+    app = QApplication.instance() or QApplication([])
+    dialog = dp.AreaCalcDialog()
+    try:
+        check(
+            "sheet box starts empty",
+            dialog.sheet_combo.count() == 0 and not dialog.sheet_combo.isEnabled(),
+        )
+        mesh = dialog.load_design(multi, seed_inputs=True)
+        listed = [
+            dialog.sheet_combo.itemText(i) for i in range(dialog.sheet_combo.count())
+        ]
+        check(
+            "dialog lists every sheet",
+            listed == ["Notes", "Pad A", "Pad B", "Empty"],
+            repr(listed),
+        )
+        check(
+            "dialog starts on first meshable sheet",
+            dialog.sheet_combo.currentText() == "Pad A",
+            dialog.sheet_combo.currentText(),
+        )
+        check("dialog Pad A triangles", mesh["meta"]["triangles"] == 2, repr(mesh["meta"]))
+
+        dialog.e_in.setValue(5.0)
+        dialog.n_in.setValue(5.0)
+        dialog.lv_in.setValue(13.5)
+        single = dialog.calculate_query()
+        check(
+            "single calc uses Pad A",
+            abs(single["mesh_level"] - 13.0) < 1e-9,
+            repr(single),
+        )
+
+        dialog.choose_sheet("Pad B")
+        check("dialog mesh switched to Pad B", dialog._mesh is not None)
+        check(
+            "Pad B status names the sheet",
+            "Pad B" in dialog.status.text(),
+            dialog.status.text(),
+        )
+        dialog.e_in.setValue(5.0)
+        dialog.n_in.setValue(5.0)
+        dialog.lv_in.setValue(23.5)
+        switched = dialog.calculate_query()
+        check(
+            "single calc uses Pad B",
+            abs(switched["mesh_level"] - 23.0) < 1e-9,
+            repr(switched),
+        )
+
+        bulk = Path(multi).with_name("bulk_dialog.xlsx")
+        _write_book(
+            bulk,
+            ("E", "N", "Lv"),
+            [(5.0, 5.0, 23.5), (0.0, 0.0, 20.0)],
+        )
+        dialog.load_bulk(bulk)
+        results = dialog.compute_bulk()
+        check("bulk still computes", len(results) == 2, repr(results))
+        check(
+            "bulk uses Pad B mesh",
+            abs(results[0]["mesh_level"] - 23.0) < 1e-9,
+            repr(results[0]),
+        )
+
+        empty = dialog.choose_sheet("Empty")
+        check("empty sheet returns no mesh", empty is None)
+        check("empty sheet clears previous mesh", dialog._mesh is None)
+        check(
+            "empty sheet says so",
+            "no usable E / N / Lv points" in dialog.status.text(),
+            dialog.status.text(),
+        )
+        try:
+            dialog.calculate_query()
+            check("empty sheet blocks single calc", False)
+        except ValueError as exc:
+            check(
+                "empty sheet blocks single calc",
+                "usable E / N / Lv" in str(exc),
+                str(exc),
+            )
+        try:
+            dialog.compute_bulk()
+            check("empty sheet blocks bulk calc", False)
+        except ValueError:
+            check("empty sheet blocks bulk calc", True)
+
+        notes = dialog.choose_sheet("Notes")
+        check("notes sheet returns no mesh", notes is None)
+        check("notes sheet keeps mesh cleared", dialog._mesh is None)
+        return True
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
 
 
 if __name__ == "__main__":

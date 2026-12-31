@@ -5799,7 +5799,8 @@ class Alignment3CalcDialog(FramelessCalcDialog):
 class AreaCalcDialog(FramelessCalcDialog):
     """Area — triangle mesh from design E / N / Lv, then query level difference.
 
-    Import a design Excel of easting, northing, and level. The mesh is a
+    Import a design Excel of easting, northing, and level. Every worksheet
+    name is listed; the chosen sheet supplies the mesh points. The mesh is a
     Delaunay triangulation of those points. A query inside a triangle gets
     the interpolated mesh Lv; level diff is query Lv minus mesh Lv.
     A query outside the mesh is reported as outside, with no invented level.
@@ -5845,9 +5846,31 @@ class AreaCalcDialog(FramelessCalcDialog):
                 background-color: rgba(24, 48, 68, 230);
                 border: none;
             }
+            QComboBox#areaSheet {
+                background-color: rgba(16, 36, 54, 230);
+                color: #f5e6c8;
+                border: 1px solid #c9a84c;
+                border-radius: 3px;
+                padding: 1px 6px;
+                min-height: 22px;
+                max-height: 24px;
+                min-width: 140px;
+            }
+            QComboBox#areaSheet:disabled {
+                color: #8aa0b0;
+                border: 1px solid rgba(201, 168, 76, 90);
+            }
+            QComboBox#areaSheet QAbstractItemView {
+                background-color: rgba(16, 36, 54, 245);
+                color: #f5e6c8;
+                selection-background-color: #3d5a80;
+                selection-color: #ffffff;
+            }
             """
         )
         self._mesh = None
+        self._design_path = None
+        self._filling_sheets = False
         self._bulk_rows = None
         self._bulk_results = None
         self._bulk_source_path = None
@@ -5868,6 +5891,15 @@ class AreaCalcDialog(FramelessCalcDialog):
         )
         import_btn.clicked.connect(self._import_design)
         import_row.addWidget(import_btn)
+        self.sheet_combo = QComboBox()
+        self.sheet_combo.setObjectName("areaSheet")
+        self.sheet_combo.setFixedHeight(24)
+        self.sheet_combo.setEnabled(False)
+        self.sheet_combo.setToolTip(
+            "Choose which worksheet supplies the E / N / Lv mesh points"
+        )
+        self.sheet_combo.currentIndexChanged.connect(self._on_sheet_changed)
+        import_row.addWidget(self.sheet_combo)
         self.status = QLabel("No design mesh loaded")
         self.status.setObjectName("calcFieldCaption")
         self.status.setWordWrap(True)
@@ -5969,17 +6001,75 @@ class AreaCalcDialog(FramelessCalcDialog):
 
     def _require_mesh(self):
         if not self._mesh or not self._mesh.get("triangles"):
+            if self._design_path:
+                raise ValueError(
+                    "Choose a worksheet with usable E / N / Lv points"
+                )
             raise ValueError("Import a design Excel first")
 
-    def load_design(self, path, *, seed_inputs=True):
-        """Load a design Excel and build the mesh. Used by Import and tests."""
+    def _clear_mesh(self):
+        self._mesh = None
+        self.result1.hide()
+        self.result1.setText("")
+        if self._bulk_results is not None:
+            self._bulk_results = None
+            if self._bulk_rows:
+                self.bulk_table.setRowCount(0)
+                self.bulk_status.setText(
+                    f"Bulk loaded · {len(self._bulk_rows)} data rows · "
+                    "results empty until Compute"
+                )
+
+    def _fill_sheet_combo(self, names):
+        self._filling_sheets = True
+        self.sheet_combo.blockSignals(True)
+        self.sheet_combo.clear()
+        for name in names:
+            self.sheet_combo.addItem(name)
+        self.sheet_combo.setEnabled(bool(names))
+        self.sheet_combo.blockSignals(False)
+        self._filling_sheets = False
+
+    def _select_sheet(self, sheet_name):
+        index = self.sheet_combo.findText(sheet_name)
+        if index < 0:
+            return
+        self._filling_sheets = True
+        self.sheet_combo.blockSignals(True)
+        self.sheet_combo.setCurrentIndex(index)
+        self.sheet_combo.blockSignals(False)
+        self._filling_sheets = False
+
+    def _apply_selected_sheet(self, *, seed_inputs=True):
+        """Rebuild the mesh from the chosen worksheet. Clears a previous mesh."""
         import area_mesh as am
 
-        mesh = am.load_design_mesh(path)
+        sheet_name = self.sheet_combo.currentText()
+        if not self._design_path or not sheet_name:
+            self._clear_mesh()
+            self.status.setText("No design mesh loaded")
+            return None
+        try:
+            mesh = am.load_design_mesh(self._design_path, sheet_name=sheet_name)
+        except Exception as exc:
+            self._clear_mesh()
+            self.status.setText(str(exc))
+            return None
         self._mesh = mesh
+        if self._bulk_results is not None:
+            self._bulk_results = None
+            if self._bulk_rows:
+                self.bulk_table.setRowCount(0)
+                self.bulk_status.setText(
+                    f"Bulk loaded · {len(self._bulk_rows)} data rows · "
+                    "results empty until Compute"
+                )
+        self.result1.hide()
+        self.result1.setText("")
         meta = mesh["meta"]
         self.status.setText(
-            f"Loaded {meta['count']} design pts  ·  {meta['triangles']} triangles"
+            f"Sheet '{sheet_name}'  ·  "
+            f"{meta['count']} design pts  ·  {meta['triangles']} triangles"
         )
         if seed_inputs and mesh["points"]:
             east = sum(p[0] for p in mesh["points"]) / len(mesh["points"])
@@ -5994,6 +6084,42 @@ class AreaCalcDialog(FramelessCalcDialog):
                 pass
         return mesh
 
+    def load_design(self, path, *, seed_inputs=True, sheet_name=None):
+        """Load a design Excel, list its sheets, and build the mesh.
+
+        Used by Import and tests. After import, the sheet box lists every
+        worksheet. ``sheet_name`` selects that sheet; otherwise the first
+        sheet that can build a mesh is chosen.
+        """
+        import area_mesh as am
+
+        names = am.list_workbook_sheet_names(path)
+        if not names:
+            raise ValueError("Workbook has no worksheets")
+        self._design_path = str(path)
+        self._fill_sheet_combo(names)
+        if sheet_name is None:
+            sheet_name = am.first_meshable_sheet(path) or names[0]
+        elif sheet_name not in names:
+            raise ValueError(f"Sheet '{sheet_name}' was not found")
+        self._select_sheet(sheet_name)
+        mesh = self._apply_selected_sheet(seed_inputs=seed_inputs)
+        if mesh is None:
+            raise ValueError(self.status.text() or "Import failed")
+        return mesh
+
+    def choose_sheet(self, sheet_name, *, seed_inputs=True):
+        """Select a worksheet and rebuild the mesh. Used by tests."""
+        if self.sheet_combo.findText(sheet_name) < 0:
+            raise ValueError(f"Sheet '{sheet_name}' was not found")
+        self._select_sheet(sheet_name)
+        return self._apply_selected_sheet(seed_inputs=seed_inputs)
+
+    def _on_sheet_changed(self, _index):
+        if self._filling_sheets or not self._design_path:
+            return
+        self._apply_selected_sheet(seed_inputs=True)
+
     def _import_design(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -6006,6 +6132,9 @@ class AreaCalcDialog(FramelessCalcDialog):
         try:
             self.load_design(path, seed_inputs=True)
         except Exception as exc:
+            if self._design_path == str(path) and self.sheet_combo.count():
+                QMessageBox.warning(self, "Area", str(exc))
+                return
             self.status.setText(f"Import failed: {exc}")
             QMessageBox.warning(self, "Area", f"Import failed:\n{exc}")
 
