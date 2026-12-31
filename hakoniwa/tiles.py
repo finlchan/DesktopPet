@@ -38,6 +38,7 @@ ELEVATED_SPRITE_FILES: Dict[str, str] = {
 }
 # Buildings that ship a bundled sprite. User drop still wins.
 # 採掘場／養殖場 use the extracted sheet names mine.png / aquaculture.png.
+# 大船塢／水門 use the extracted sheet names drydock.png / sluice.png.
 BUNDLED_BUILDING_SPRITES: Dict[str, str] = {
     "onsen_village": "onsen_village.png",
     "solar_farm": "solar_farm.png",
@@ -48,6 +49,15 @@ BUNDLED_BUILDING_SPRITES: Dict[str, str] = {
     "power_plant": "power_plant.png",
     "industrial_park": "industrial_park.png",
     "seed_vault": "seed_vault.png",
+    "harbor": "harbor.png",
+    "shipyard": "shipyard.png",
+    "breakwater": "breakwater.png",
+    "seawall": "seawall.png",
+    "dockyard": "drydock.png",
+    "floodgate": "sluice.png",
+    "tide_gate": "tide_gate.png",
+    "lighthouse": "lighthouse.png",
+    "wharf_office": "wharf_office.png",
 }
 
 # Primary terrain → active top PNG (flat diamond on black; black keyed out).
@@ -245,9 +255,9 @@ class TileAtlas:
     def building_pixmap(self, kind: str) -> Optional[QPixmap]:
         """User building art, else a shipped sprite, else None (color diamond).
 
-        ``onsen_village``, ``solar_farm``, and the production sheet sprites
-        ship at ``assets/sprites/``. A drop of the same name in the user-art
-        folders still replaces them.
+        ``onsen_village``, ``solar_farm``, the production sheet sprites, and
+        the harbor sheet sprites ship at ``assets/sprites/``. A drop of the
+        same name in the user-art folders still replaces them.
         """
         user_pix = USER_ART.building_pixmap(kind)
         if user_pix is not None and not user_pix.isNull():

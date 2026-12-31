@@ -5,7 +5,7 @@ width × OBLIQUE_Y_SCALE from ``hakoniwa.grid``, set from the solar-farm
 ground tips. Terrain uses flat top textures only; no under-tile
 thickness/skirts. Buildings／monsters default to solid color placeholders;
 optional user PNGs from ``Data/hakoniwa/user/`` or ``assets/user/`` replace
-them when present. Production buildings and ``solar_farm`` ship bundled sprites.
+them when present. Production buildings, harbor buildings, and ``solar_farm`` ship bundled sprites.
 
 After any map/view change, run smoke and measure one cell: H/W must match
 ``OBLIQUE_Y_SCALE``.

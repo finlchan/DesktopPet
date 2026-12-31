@@ -17,13 +17,14 @@ Tiles stay flat: no under-tile thickness and no side walls.
 | Cell size | `DEFAULT_CELL=120` (width); wheel zoom `MIN_CELL…MAX_CELL` (12…256); height = width × `OBLIQUE_Y_SCALE` |
 | Solar farm | Bundled `assets/sprites/solar_farm.png`. Ground left／right tips match cell west／east; bottom tip sits on the south tip. User drop of `solar_farm.png` still wins |
 | Production sprites | Bundled `farm.png` `factory.png` `mine.png` (採掘場) `aquaculture.png` (養殖場) `power_plant.png` `industrial_park.png` `seed_vault.png`. User drop of the catalog filename still wins |
+| Harbor sprites | Bundled `harbor.png` `shipyard.png` `breakwater.png` `seawall.png` `drydock.png` (大船塢／`dockyard`) `sluice.png` (水門／`floodgate`) `tide_gate.png` `lighthouse.png` `wharf_office.png`. User drop of the catalog filename still wins |
 | Forest | 植林 50→森(100本)；每回合+100本(上限20000)；伐採免費瞬售 100本≈5資金 |
 | Mountain | 造山 100／噴火→山；整地山→荒地；地面仍是山格（泥面＋色洗），可見高度是 `sprites/mountain.png`（建築放置、不裁切）；採掘場 300（僅山上，含溫泉山）產資 |
 | Onsen mountain | 普通山每回合 2% 異變為溫泉山（`onsen_mountain`）；地面仍是山格，高度是 `sprites/onsen_mountain.png`（同一套不裁切放置）；分數與採掘場視同山 |
 | Onsen village | 溫泉村（`onsen_village`）是建築、費用 0、不可直接建設，目錄列硬鎖。平地鄰溫泉山時以生村機率出現；分數與鄰格生村視同村。貼圖走建築路徑（`sprites/onsen_village.png`） |
 | Labor | 回合勞動：農場優先，再工場、採掘場；產能依就業比例 |
-| Harbor | 港灣 800／造船所 500（臨海平地色塊）；有其一可貿易輸出 100噸≈5資金 |
-| Breakwater | 防波堤 200（臨海平地色塊）；鄰格減海嘯；自身不被海嘯摧毀 |
+| Harbor | 港灣 800／造船所 500（臨海平地；捆綁貼圖 `harbor.png`／`shipyard.png`）；有其一可貿易輸出 100噸≈5資金 |
+| Breakwater | 防波堤 200（臨海平地；捆綁貼圖 `breakwater.png`）；鄰格減海嘯；自身不被海嘯摧毀 |
 | Oilfield | 掘削 200：陸→淺灘／淺灘→海／海→探油；油田被動產資；機率枯竭→海；地面為 `oilfield-01.png`（海面油膜） |
 | Crater | 飛彈落空於空的荒地／平地→彈坑（`crater-01.png`）；防衛範圍內落空不留坑；整地→平地。森／山／溫泉山與海域不改。村／町／都市是建築，所在平地仍會變彈坑 |
 | Monument | 紀念碑 9999（平地色塊）；加島分數／安穩；抗怪獸踩踏；鄰格抑火災如森 |
