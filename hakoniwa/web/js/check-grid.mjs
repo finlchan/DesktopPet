@@ -1,8 +1,10 @@
-/** Node check: lattice matches Python, diamond H/W is 1 (equal height and width). */
+/** Node check: lattice matches Python, cell height follows solar-farm tips. */
 
 import {
   DEFAULT_CELL,
   OBLIQUE_Y_SCALE,
+  SOLAR_FARM_LR_DISTANCE,
+  SOLAR_FARM_LR_TO_BOTTOM,
   cellCenterScreen,
   cellCenterWorld,
   cellScreenSize,
@@ -15,18 +17,20 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
+const expected = (2 * SOLAR_FARM_LR_TO_BOTTOM) / SOLAR_FARM_LR_DISTANCE;
 assert(DEFAULT_CELL === 120, "DEFAULT_CELL");
-assert(OBLIQUE_Y_SCALE === 1.0, "OBLIQUE_Y_SCALE");
+assert(Math.abs(OBLIQUE_Y_SCALE - expected) < 1e-12, "OBLIQUE_Y_SCALE");
 
 const { w, h } = cellScreenSize(120);
 assert(w === 120, "width");
-assert(Math.abs(h - 120) < 1e-9, "height equals width");
+assert(Math.abs(h - 120 * expected) < 1e-9, "height from solar-farm tips");
+assert(Math.abs(h - 2 * SOLAR_FARM_LR_TO_BOTTOM * (120 / SOLAR_FARM_LR_DISTANCE)) < 1e-9, "height is twice aligned half");
 
 const n = diamondVerticesScreen(0, 0, 120);
 const width = n[1].x - n[3].x;
 const height = n[2].y - n[0].y;
-assert(Math.abs(height / width - 1) < 1e-9, `ratio ${height / width}`);
-assert(Math.abs(height - width) < 1e-9, "equal height and width");
+assert(Math.abs(height / width - expected) < 1e-9, `ratio ${height / width}`);
+assert(Math.abs(height - width * expected) < 1e-9, "height matches y scale");
 
 const c00 = cellCenterScreen(0, 0, 120);
 assert(c00.x === 0 && c00.y === 0, "origin cell");
@@ -42,6 +46,11 @@ assert(hit && hit.i === 0 && hit.j === 0, "hit origin");
 
 const island = makeDemoIsland();
 assert(island.cells[island.casino.i][island.casino.j].building === "casino", "casino placed");
+assert(island.solarFarm, "solar farm placed");
+assert(
+  island.cells[island.solarFarm.i][island.solarFarm.j].building === "solar_farm",
+  "solar farm cell",
+);
 assert(island.monster, "monster placed");
 
 console.log("check-grid ok", { width, height, ratio: height / width });

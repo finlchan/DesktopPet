@@ -12,6 +12,7 @@ export const TERRAIN = {
 export const BUILDINGS = {
   farm: { label: "農場", color: [210, 190, 60] },
   casino: { label: "賭場", color: [168, 72, 96] },
+  solar_farm: { label: "太陽能農場", color: [196, 186, 74] },
 };
 
 export const MONSTERS = {
@@ -53,9 +54,17 @@ export function makeDemoIsland() {
       ([i, j]) =>
         (i !== grass[0] || j !== grass[1]) && (i !== dirt[0] || j !== dirt[1]),
     ) || land[2];
+  const solarCell =
+    land.find(
+      ([i, j]) =>
+        (i !== grass[0] || j !== grass[1]) &&
+        (i !== dirt[0] || j !== dirt[1]) &&
+        (i !== monsterCell[0] || j !== monsterCell[1]),
+    ) || land[3];
 
   cells[grass[0]][grass[1]].building = "casino";
   cells[dirt[0]][dirt[1]].building = "farm";
+  cells[solarCell[0]][solarCell[1]].building = "solar_farm";
 
   return {
     size,
@@ -69,6 +78,7 @@ export function makeDemoIsland() {
     cells,
     casino: { i: grass[0], j: grass[1] },
     farm: { i: dirt[0], j: dirt[1] },
+    solarFarm: { i: solarCell[0], j: solarCell[1] },
     monster: { kind: "inora", i: monsterCell[0], j: monsterCell[1] },
   };
 }
