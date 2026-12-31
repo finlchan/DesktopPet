@@ -1277,5 +1277,108 @@ INSERT INTO sim_constants (key, value) VALUES
   ('pop_growth_min_surplus', '1'),
   -- 每一次踐踏的最少資金支出。怪獸自己的倍率再低（例如拾穗鬼幾乎不碰資金），
   -- 也要留下這一筆，否則會出現「踩了卻什麼都沒掉」的零損失踐踏。
-  ('monster_stomp_min_funds', '1');
+  ('monster_stomp_min_funds', '1'),
+  -- 友好島際貿易：關係到友好之後，有港灣的島每小時可能跟鄰島換糧換資。
+  ('friendly_trade_min_relation', '40'),
+  ('friendly_trade_chance_bp', '1200'),
+  ('friendly_trade_food', '24'),
+  ('friendly_trade_funds', '10');
+
+-- 箱庭諸島2／S.E 補上的每小時變化。數字只在這些表裡，程式只負責執行。
+-- 天氣每小時抽一次；島嶼事件各自擲機率。季節改天氣權重與事件權重。
+
+CREATE TABLE weathers (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  weight INTEGER NOT NULL,
+  blurb TEXT NOT NULL
+);
+
+CREATE TABLE season_weather_mods (
+  season_id TEXT NOT NULL REFERENCES seasons(id),
+  weather_id TEXT NOT NULL REFERENCES weathers(id),
+  weight_delta INTEGER NOT NULL,
+  PRIMARY KEY (season_id, weather_id)
+);
+
+-- kind：forest_trees 雨後林木增加；blackout_funds 雷電停電扣資金；
+-- quarry_funds 雪天採掘減收；drought_pop 晴天日照、都市人口下降。
+CREATE TABLE weather_effects (
+  weather_id TEXT NOT NULL REFERENCES weathers(id),
+  kind TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  chance_bp INTEGER NOT NULL,
+  PRIMARY KEY (weather_id, kind)
+);
+
+CREATE TABLE island_events (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  chance_bp INTEGER NOT NULL,
+  min_land INTEGER NOT NULL DEFAULT 0,
+  min_turn INTEGER NOT NULL DEFAULT 1,
+  chain_bp INTEGER NOT NULL DEFAULT 0,
+  chain_max INTEGER NOT NULL DEFAULT 1,
+  keep_land INTEGER NOT NULL DEFAULT 5,
+  funds_min INTEGER NOT NULL DEFAULT 0,
+  funds_max INTEGER NOT NULL DEFAULT 0,
+  blurb TEXT NOT NULL
+);
+
+CREATE TABLE season_event_mods (
+  season_id TEXT NOT NULL REFERENCES seasons(id),
+  event_id TEXT NOT NULL REFERENCES island_events(id),
+  chance_delta_bp INTEGER NOT NULL,
+  PRIMARY KEY (season_id, event_id)
+);
+
+INSERT INTO weathers (id, label, weight, blurb) VALUES
+  ('clear', '晴', 50, '日照可能讓都市少一些人'),
+  ('cloudy', '曇', 20, '平穩的一小時'),
+  ('rain', '雨', 15, '林木長得比較快'),
+  ('thunder', '雷', 10, '可能停電，工場收入受損'),
+  ('snow', '雪', 5, '採掘場收入可能下降');
+
+INSERT INTO season_weather_mods (season_id, weather_id, weight_delta) VALUES
+  ('summer', 'clear', 12),
+  ('summer', 'thunder', 8),
+  ('summer', 'snow', -5),
+  ('autumn', 'rain', 10),
+  ('autumn', 'cloudy', 6),
+  ('autumn', 'clear', -8),
+  ('winter', 'snow', 18),
+  ('winter', 'clear', -10),
+  ('winter', 'rain', -6),
+  ('spring', 'rain', 4);
+
+INSERT INTO weather_effects (weather_id, kind, amount, chance_bp) VALUES
+  ('rain', 'forest_trees', 80, 10000),
+  ('thunder', 'blackout_funds', 12, 2000),
+  ('snow', 'quarry_funds', 6, 4000),
+  ('clear', 'drought_pop', 4, 1000);
+
+INSERT INTO island_events (
+  id, label, chance_bp, min_land, min_turn, chain_bp, chain_max,
+  keep_land, funds_min, funds_max, blurb
+) VALUES
+  ('meteor', '隕石', 55, 0, 2, 5000, 3, 5, 0, 0,
+   '落點變成海，一半機會再落一發'),
+  ('giant_meteor', '巨大隕石', 18, 8, 6, 0, 1, 6, 0, 0,
+   '爆心變海，鄰格變淺灘，再外圈變荒地'),
+  ('subsidence', '地盤沈下', 70, 36, 24, 0, 1, 28, 0, 0,
+   '大島的臨海陸地陷成淺灘，部分淺灘退回海'),
+  ('buried_treasure', '埋藏金', 90, 0, 1, 0, 1, 0, 80, 220,
+   '島上忽然挖到一筆資金'),
+  ('ore_vein', '礦脈', 60, 0, 4, 0, 1, 0, 120, 280,
+   '有山或採掘場時可能挖到礦脈'),
+  ('famine_ruin', '飢荒毀損', 1800, 0, 1, 0, 1, 0, 0, 0,
+   '糧食不足時，農場工場與軍事設施可能荒廢');
+
+INSERT INTO season_event_mods (season_id, event_id, chance_delta_bp) VALUES
+  ('summer', 'subsidence', 40),
+  ('summer', 'meteor', 20),
+  ('autumn', 'buried_treasure', 20),
+  ('winter', 'ore_vein', 15),
+  ('winter', 'meteor', 10),
+  ('spring', 'ore_vein', 10);
 
