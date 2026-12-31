@@ -35,6 +35,9 @@ Features
    pair Prelim/Mirror/Reject/Use mirror; BS4 left blank for manual entry),
    Alignment(1) (point-list interpolate + 大量運算 batch), Alignment(2)
    (OSCH design densify, interval, OSCH2_AOut Excel with LEVEL columns),
+   Alignment(3) (query an OSCH2_AOut workbook, including bulk survey),
+   Area (triangle mesh from design E/N/Lv; query mesh Lv and level diff,
+   including bulk Excel),
    Bridge (deck soffit O/S and level differences).
 8. Pomodoro — Now / Target / Countdown, duration presets and End-at mode.
 9. Translate — auto-detect source; EN / 繁中 / 简中 / 日本語 / 한국어 /
