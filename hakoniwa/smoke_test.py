@@ -412,6 +412,8 @@ def _autonomy_delta(notes, word: str) -> int:
         "寶船",
         "海賊掠奪",
         "豐漁",
+        "豐作",
+        "移住希望",
     )
     total = 0
     for note in notes:
@@ -6552,8 +6554,14 @@ def test_week_history_reconciles_with_reel():
             if "日照乾旱" in line
             for match in re.finditer(r"人口 -(\d+)", line)
         )
+        immigrants = sum(
+            int(match.group(1))
+            for line in state.history
+            if "移住希望" in line
+            for match in re.finditer(r"人口 \+(\d+)", line)
+        )
         assert (
-            start_pop + stub - starved + policy + refugees - drought
+            start_pop + stub - starved + policy + refugees - drought + immigrants
             == state.population
         ), pair
         cash = 0

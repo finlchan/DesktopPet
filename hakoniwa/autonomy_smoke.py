@@ -680,6 +680,12 @@ def _test_advisor_history_reconciles() -> None:
             if "日照乾旱" in line
             for m in re.finditer(r"人口 -(\d+)", line)
         )
+        immigrants = sum(
+            int(m.group(1))
+            for line in state.history
+            if "移住希望" in line
+            for m in re.finditer(r"人口 \+(\d+)", line)
+        )
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:
@@ -698,7 +704,7 @@ def _test_advisor_history_reconciles() -> None:
         start = IslandState.new_game()
         assert start.food + food == state.food, (pair, start.food + food, state.food)
         assert (
-            start.population + stub - starved + people + refugees - drought
+            start.population + stub - starved + people + refugees - drought + immigrants
             == state.population
         ), (pair, state.population)
         start_cash = start.funds + start.bank_deposit
@@ -2241,6 +2247,8 @@ def _test_island_events_are_sql_driven() -> None:
         "treasure_ship",
         "pirate_raid",
         "good_catch",
+        "good_harvest",
+        "immigrants",
     ):
         assert event_id in event_ids, event_id
         assert island_event(event_id) is not None
@@ -2359,6 +2367,8 @@ def _test_island_events_are_sql_driven() -> None:
                 "寶船",
                 "海賊掠奪",
                 "豐漁",
+                "豐作",
+                "移住希望",
             )
         ):
             saw_event = True

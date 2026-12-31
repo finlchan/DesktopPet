@@ -394,6 +394,26 @@ def _apply_sea_events(state) -> List[str]:
         if gain:
             state.food = int(state.food) + gain
             notes.append(f"豐漁 糧食 +{gain}")
+    harvest = _roll_event(state, "good_harvest")
+    farms = state.building_count("farm")
+    if harvest is not None and farms > 0:
+        rng = _rng(state, "good-harvest")
+        lo = int(harvest["funds_min"])
+        hi = max(lo, int(harvest["funds_max"]))
+        per = lo if hi <= lo else rng.randint(lo, hi)
+        gain = per * farms
+        if gain:
+            state.food = int(state.food) + gain
+            notes.append(f"豐作 糧食 +{gain}")
+    movers = _roll_event(state, "immigrants")
+    if movers is not None and int(state.food) > int(state.population):
+        rng = _rng(state, "immigrants")
+        lo = int(movers["funds_min"])
+        hi = max(lo, int(movers["funds_max"]))
+        gain = lo if hi <= lo else rng.randint(lo, hi)
+        if gain:
+            state.population = int(state.population) + gain
+            notes.append(f"移住希望 人口 +{gain}")
     return notes
 
 

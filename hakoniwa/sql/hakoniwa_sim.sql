@@ -1406,7 +1406,11 @@ INSERT INTO island_events (
   ('pirate_raid', '海賊船', 45, 0, 22, 0, 1, 0, 8, 18,
    '有港灣時，海賊可能掠走資金與糧食'),
   ('good_catch', '豐漁', 80, 0, 10, 0, 1, 0, 16, 36,
-   '有港灣或養殖場時，近海可能豐收');
+   '有港灣或養殖場時，近海可能豐收'),
+  ('good_harvest', '豐作', 75, 0, 8, 0, 1, 0, 14, 32,
+   '有農場時，田裡可能多收一季'),
+  ('immigrants', '移住希望', 55, 0, 16, 0, 1, 0, 2, 6,
+   '糧食有餘時，可能有人想搬來島上');
 
 INSERT INTO season_event_mods (season_id, event_id, chance_delta_bp) VALUES
   ('summer', 'subsidence', 40),
@@ -1417,5 +1421,8 @@ INSERT INTO season_event_mods (season_id, event_id, chance_delta_bp) VALUES
   ('winter', 'ore_vein', 15),
   ('winter', 'meteor', 10),
   ('spring', 'ore_vein', 10),
-  ('spring', 'good_catch', 15);
+  ('spring', 'good_catch', 15),
+  ('summer', 'good_harvest', 20),
+  ('autumn', 'good_harvest', 25),
+  ('spring', 'immigrants', 15);
 
