@@ -1308,7 +1308,9 @@ INSERT INTO sim_constants (key, value) VALUES
   ('friendly_trade_funds', '10'),
   -- 交戰時鄰島可能派來機巧伊諾拉。
   ('mecha_dispatch_chance_bp', '400'),
-  ('mecha_dispatch_relation', '-40');
+  ('mecha_dispatch_relation', '-40'),
+  -- 海賊船掠奪的糧食。資金區間寫在 island_events 的 pirate_raid 列。
+  ('pirate_raid_food', '12');
 
 -- 箱庭諸島2／S.E 補上的每小時變化。數字只在這些表裡，程式只負責執行。
 -- 天氣每小時抽一次；島嶼事件各自擲機率。季節改天氣權重與事件權重。
@@ -1398,13 +1400,22 @@ INSERT INTO island_events (
   ('ore_vein', '礦脈', 60, 0, 4, 0, 1, 0, 120, 280,
    '有山或採掘場時可能挖到礦脈'),
   ('famine_ruin', '飢荒毀損', 1800, 0, 1, 0, 1, 0, 0, 0,
-   '糧食不足時，農場工場與軍事設施可能荒廢');
+   '糧食不足時，農場工場與軍事設施可能荒廢'),
+  ('treasure_ship', '寶船', 70, 0, 18, 0, 1, 0, 50, 120,
+   '有港灣或造船所時，寶船可能靠岸留下資金'),
+  ('pirate_raid', '海賊船', 45, 0, 22, 0, 1, 0, 8, 18,
+   '有港灣時，海賊可能掠走資金與糧食'),
+  ('good_catch', '豐漁', 80, 0, 10, 0, 1, 0, 16, 36,
+   '有港灣或養殖場時，近海可能豐收');
 
 INSERT INTO season_event_mods (season_id, event_id, chance_delta_bp) VALUES
   ('summer', 'subsidence', 40),
   ('summer', 'meteor', 20),
+  ('summer', 'good_catch', 25),
   ('autumn', 'buried_treasure', 20),
+  ('autumn', 'treasure_ship', 20),
   ('winter', 'ore_vein', 15),
   ('winter', 'meteor', 10),
-  ('spring', 'ore_vein', 10);
+  ('spring', 'ore_vein', 10),
+  ('spring', 'good_catch', 15);
 

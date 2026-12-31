@@ -2238,6 +2238,9 @@ def _test_island_events_are_sql_driven() -> None:
         "buried_treasure",
         "ore_vein",
         "famine_ruin",
+        "treasure_ship",
+        "pirate_raid",
+        "good_catch",
     ):
         assert event_id in event_ids, event_id
         assert island_event(event_id) is not None
@@ -2290,6 +2293,34 @@ def _test_island_events_are_sql_driven() -> None:
         set_trade_chance(chance_before)
         reset_cache()
 
+    sea = IslandState.new_game()
+    sea.sim_seed = 5
+    sea.turn = 24
+    sea.funds = 800
+    sea.food = 400
+    spots = _force_grass(sea, 1)
+    sea.cell(*spots[0]).building = "harbor"
+    con = connect()
+    old_ship = con.execute(
+        "SELECT chance_bp FROM island_events WHERE id = 'treasure_ship'"
+    ).fetchone()[0]
+    con.execute(
+        "UPDATE island_events SET chance_bp = 10000, min_turn = 1 WHERE id = 'treasure_ship'"
+    )
+    con.commit()
+    try:
+        before = sea.funds
+        hit = apply_terrain_events(sea)
+        assert any("寶船" in note for note in hit), hit
+        assert sea.funds > before
+    finally:
+        con.execute(
+            "UPDATE island_events SET chance_bp = ? WHERE id = 'treasure_ship'",
+            (old_ship,),
+        )
+        con.commit()
+        reset_cache()
+
     import hakoniwa.model as model_mod
 
     old_fire = model_mod.FIRE_BASE_CHANCE
@@ -2318,7 +2349,17 @@ def _test_island_events_are_sql_driven() -> None:
         joined = "\n".join(hour_notes)
         if any(
             word in joined
-            for word in ("隕石", "埋藏金", "礦脈", "地盤沈下", "友好貿易", "飢荒毀損")
+            for word in (
+                "隕石",
+                "埋藏金",
+                "礦脈",
+                "地盤沈下",
+                "友好貿易",
+                "飢荒毀損",
+                "寶船",
+                "海賊掠奪",
+                "豐漁",
+            )
         ):
             saw_event = True
         assert lived.funds >= 0 and lived.food >= 0 and lived.population > 0

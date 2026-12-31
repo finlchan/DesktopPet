@@ -356,6 +356,44 @@ def apply_terrain_events(state) -> List[str]:
         if mountains or quarries:
             gain = _grant_funds(state, vein, _rng(state, "ore-amount"))
             notes.append(f"礦脈發現 資金 +{gain}")
+    notes.extend(_apply_sea_events(state))
+    return notes
+
+
+def _has_port(state) -> bool:
+    return state.building_count("harbor") > 0 or state.building_count("shipyard") > 0
+
+
+def _apply_sea_events(state) -> List[str]:
+    """Treasure ships, pirates, and a good catch, only on a harbour island."""
+    notes: List[str] = []
+    ship = _roll_event(state, "treasure_ship")
+    if ship is not None and _has_port(state):
+        gain = _grant_funds(state, ship, _rng(state, "treasure-ship"))
+        notes.append(f"寶船靠岸 資金 +{gain}")
+    pirate = _roll_event(state, "pirate_raid")
+    if pirate is not None and state.building_count("harbor") > 0:
+        rng = _rng(state, "pirate-raid")
+        lo = int(pirate["funds_min"])
+        hi = max(lo, int(pirate["funds_max"]))
+        want_funds = lo if hi <= lo else rng.randint(lo, hi)
+        lost_funds = state.take_funds(want_funds)
+        want_food = max(0, constant_int("pirate_raid_food", 0))
+        lost_food = min(want_food, max(0, int(state.food)))
+        state.food = int(state.food) - lost_food
+        if lost_funds or lost_food:
+            notes.append(f"海賊掠奪 資金 -{lost_funds}、糧食 -{lost_food}")
+    catch = _roll_event(state, "good_catch")
+    if catch is not None and (
+        _has_port(state) or state.building_count("aquafarm") > 0
+    ):
+        rng = _rng(state, "good-catch")
+        lo = int(catch["funds_min"])
+        hi = max(lo, int(catch["funds_max"]))
+        gain = lo if hi <= lo else rng.randint(lo, hi)
+        if gain:
+            state.food = int(state.food) + gain
+            notes.append(f"豐漁 糧食 +{gain}")
     return notes
 
 
