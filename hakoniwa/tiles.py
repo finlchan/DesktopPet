@@ -1,8 +1,8 @@
 """Terrain top textures for 箱庭斜視 map cells (flat tops only; no skirts).
 
 Bundled under ``hakoniwa/assets/tiles/`` (from project store
-``media/tiles/active/``). Logical 1:1 diamond art is drawn into foreshortened
-screen diamonds (H = W · OBLIQUE_Y_SCALE, 0.65) via clip — never under-tile thickness.
+``media/tiles/active/``). Logical 1:1 diamond art is drawn into square
+screen diamonds (H = W · OBLIQUE_Y_SCALE, 1.0) via clip — never under-tile thickness.
 
 Optional user overrides (``Data/hakoniwa/user/`` or ``assets/user/``) are
 checked first via :mod:`hakoniwa.user_art`; missing files keep bundled tops.

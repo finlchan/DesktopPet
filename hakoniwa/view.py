@@ -1,15 +1,13 @@
-"""箱庭斜視 map widget — textured diamond tops (dirt／grass／海／淺灘) + overlays.
+"""箱庭 map widget — textured diamond tops (dirt／grass／海／淺灘) + overlays.
 
-Lattice is logical 1:1 diamonds with v9 stagger, then H/W≈0.65 oblique
-foreshortening (Y *= OBLIQUE_Y_SCALE) from ``hakoniwa.grid`` — NOT a flat
-top-down grid merely rotated 45°. Terrain uses flat top textures only; no
-under-tile thickness/skirts. Buildings／monsters default to solid color
-placeholders; optional user PNGs from ``Data/hakoniwa/user/`` or ``assets/user/``
-replace them when present.
+Lattice is logical 1:1 square diamonds with v9 stagger. Screen height equals
+width (H/W = 1, OBLIQUE_Y_SCALE from ``hakoniwa.grid``). Terrain uses flat
+top textures only; no under-tile thickness/skirts. Buildings／monsters default
+to solid color placeholders; optional user PNGs from ``Data/hakoniwa/user/``
+or ``assets/user/`` replace them when present.
 
-After any map/view change, run smoke (oblique invariant) and reject equal-
-diagonal flat rotate (wrong-flat-rotated-grid.png). Prior
-correct-hakoniwa-oblique-45.png was the old 0.707 reference; formal scale is 0.65.
+After any map/view change, run smoke and measure one cell: height and width
+must be equal.
 """
 
 from __future__ import annotations
@@ -175,7 +173,7 @@ class HakoniwaMapWidget(QWidget):
         cy: float,
         poly: QPolygonF,
     ) -> None:
-        """Draw flat top texture clipped to the foreshortened diamond (no skirts).
+        """Draw flat top texture clipped to the square diamond (no skirts).
 
         Source uses the alpha-content AABB (not full PNG canvas) so dirt／mountain
         user overlays with padding still fill W↔E and bottom to the S tip.

@@ -169,7 +169,7 @@ def test_grid_geometry():
     ci, cj = land[0]
     assert len(neighbors(ci, cj)) == 6
 
-    # T-junction: W of (1,0) equals mid of E–S on (0,0) for logical 1:1 + oblique.
+    # T-junction: W of (1,0) equals mid of E–S on (0,0) for square diamonds.
     cell = 64.0
     w, h = cell_screen_size(cell)
     c00 = cell_center(0, 0, cell)
@@ -187,27 +187,26 @@ def test_grid_geometry():
 
 
 def test_oblique_foreshortening_invariant():
-    """箱庭斜視 must foreshorten depth — reject flat rotate(45°) orthographic.
+    """Screen diamonds must be square: height equals width (H/W = 1).
 
-    Correct: screen diamond H/W == OBLIQUE_Y_SCALE == 0.65 (oblique affine).
-    Wrong regression: H/W == 1.0 (top-down squares rotated 45° only).
+    Correct: screen diamond H/W == OBLIQUE_Y_SCALE == 1.0.
+    Wrong regression: flattened foreshortening (0.65 / 0.707).
     """
     import math
 
     params = oblique_projection_params()
-    assert params["kind"] == "oblique_affine"
-    assert params["forbidden"] == "orthographic_rotate_only"
-    assert OBLIQUE_Y_SCALE == 0.65
-    assert abs(float(params["y_scale"]) - 0.65) < 1e-12
+    assert params["kind"] == "square_diamond"
+    assert params["forbidden"] == "foreshortened_hw_not_1"
+    assert OBLIQUE_Y_SCALE == 1.0
+    assert abs(float(params["y_scale"]) - 1.0) < 1e-12
     assert abs(params["elevation_deg"] - OBLIQUE_ELEVATION_DEG) < 1e-12
-    assert abs(OBLIQUE_ELEVATION_DEG - math.degrees(math.asin(0.65))) < 1e-12
-    # Hard floor: must not be orthographic (y_scale == 1) or classic 2:1-only.
-    assert OBLIQUE_Y_SCALE < 0.95, OBLIQUE_Y_SCALE
-    assert OBLIQUE_Y_SCALE > 0.5, OBLIQUE_Y_SCALE
+    assert abs(OBLIQUE_ELEVATION_DEG - math.degrees(math.asin(1.0))) < 1e-12
+    assert abs(OBLIQUE_Y_SCALE - 1.0) < 1e-12, OBLIQUE_Y_SCALE
 
     cell = 64.0
     w, h = cell_screen_size(cell)
     assert abs(w - cell) < 1e-9
+    assert abs(h - w) < 1e-9
     assert abs(h / w - OBLIQUE_Y_SCALE) < 1e-9
 
     n, e, s, west = diamond_vertices(0.0, 0.0, cell)
@@ -215,20 +214,22 @@ def test_oblique_foreshortening_invariant():
     height = s[1] - n[1]
     ratio = height / width
     assert abs(ratio - OBLIQUE_Y_SCALE) < 1e-6, (ratio, OBLIQUE_Y_SCALE)
-    # Regression guard vs wrong-flat-rotated-grid (equal diagonals).
-    assert abs(ratio - 1.0) > 0.1, ratio
+    assert abs(ratio - 1.0) < 1e-9, ratio
+    assert abs(height - width) < 1e-9, (height, width)
 
-    # Lattice Y basis must also be foreshortened (not only the polygon).
+    # Lattice Y basis must match the square diamond (not only the polygon).
     # Even→even along j: step is v = (W/2, −H/2).
     c00 = cell_center(0, 0, cell)
     c01 = cell_center(0, 1, cell)
     assert abs((c01[0] - c00[0]) - w / 2.0) < 1e-6
     assert abs((c01[1] - c00[1]) - (-h / 2.0)) < 1e-6
-    # Map height span must be shorter than width span (foreshortened island disc).
+    # Map height span matches width span for equal-diagonal cells.
     from hakoniwa.grid import map_bounds
 
     min_x, min_y, max_x, max_y = map_bounds(GRID_SIZE, cell)
-    assert (max_y - min_y) < (max_x - min_x) * 0.95
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+    assert abs(span_y - span_x) / span_x < 0.05, (span_x, span_y)
 
 
 def test_catalog_costs():
@@ -3904,15 +3905,19 @@ def test_building_sprite_ew_south_align_offscreen():
                 return QColor(0, 0, 0)
             return QColor(rendered.pixel(px, py))
 
-        mid_sprite_dy = south_y - cy - sprite_h * 0.5
-        # Sample inset from W/E tips: neighboring terrain diamonds can cover the
-        # exact tip pixels when the sprite is short (flat breakwater).
+        # Sample near the sprite top: nearer cells paint later and can cover the
+        # lower sides of a short unclipped sprite on a square diamond. Clamp onto
+        # the canvas because a tall sprite top can sit above the widget.
+        sprite_top_dy = south_y - cy - sprite_h
+        min_dy_on_canvas = 2.0 - rendered.height() / 2.0
+        width_sample_dy = max(sprite_top_dy + 4.0, min_dy_on_canvas)
+        width_sample_dy = min(width_sample_dy, south_y - cy - 4.0)
         edge_inset = min(16.0, bw * 0.12)
         assert _is_magenta(
-            _sample(dx=-(bw / 2.0) + edge_inset, dy=mid_sprite_dy)
+            _sample(dx=-(bw / 2.0) + edge_inset, dy=width_sample_dy)
         ), f"{label}: missing near West (content width should be full cell W)"
         assert _is_magenta(
-            _sample(dx=(bw / 2.0) - edge_inset, dy=mid_sprite_dy)
+            _sample(dx=(bw / 2.0) - edge_inset, dy=width_sample_dy)
         ), f"{label}: missing near East (content width should be full cell W)"
         assert _is_magenta(_sample(dy=south_y - cy - 3.0)), (
             f"{label}: missing just above South tip (content bottom should sit on S)"
@@ -4111,10 +4116,11 @@ def test_mountain_sprite_building_placement():
         # Content bottom sits on S; nothing leaks below the tip.
         assert _is_magenta(_sample(0.0, south_rel - 4.0)), "mountain bottom missing at S"
         assert not _is_magenta(_sample(0.0, south_rel + 8.0)), "mountain sprite leaked below S"
-        # Side rails span the cell width (left=W, right=E).
-        mid_dy = dest_top + (40.0 / 80.0) * sprite_h
-        assert _is_magenta(_sample(-(bw / 2.0) + 6.0, mid_dy)), "missing near West"
-        assert _is_magenta(_sample((bw / 2.0) - 6.0, mid_dy)), "missing near East"
+        # Side rails span the cell width (left=W, right=E). Sample near the
+        # sprite top so later neighbor diamonds do not cover the rails.
+        rail_dy = dest_top + 6.0
+        assert _is_magenta(_sample(-(bw / 2.0) + 6.0, rail_dy)), "missing near West"
+        assert _is_magenta(_sample((bw / 2.0) - 6.0, rail_dy)), "missing near East"
         # Clear center of the footprint shows the ground tile, not the sprite.
         assert not _is_magenta(_sample(0.0, 0.0)), "sprite covered the mountain ground tile"
     finally:
@@ -4618,9 +4624,9 @@ def test_oblique_preview_png_if_possible():
 
 
 def _write_foreshorten_proof_png(path: Path) -> None:
-    """PNG proving foreshortened diamond ≠ pure rotate (equal W/H).
+    """PNG proving the formal diamond has equal height and width.
 
-    Left: wrong orthographic rotate (H/W=1). Right: 箱庭斜視 (H/W=sin45).
+    Left: obsolete flattened foreshortening (H/W=0.65). Right: square diamond (H/W=1).
     Minimal uncompressed RGB PNG, no third-party deps.
     """
     import struct
@@ -4631,15 +4637,15 @@ def _write_foreshorten_proof_png(path: Path) -> None:
     for y in range(height):
         row = bytearray()
         for x in range(width):
-            # Split canvas: left = wrong, right = correct.
+            # Split canvas: left = obsolete flatten, right = square diamond.
             if x < width // 2:
                 cx, cy = 80.0, 80.0
-                hw, hh = 48.0, 48.0  # flat rotate (bad)
+                hw, hh = 48.0, 48.0 * 0.65  # obsolete foreshortening
                 bg = (40, 48, 56)
                 fill = (70, 130, 200)
             else:
                 cx, cy = 240.0, 80.0
-                hw, hh = 48.0, 48.0 * OBLIQUE_Y_SCALE  # foreshortened (good)
+                hw, hh = 48.0, 48.0 * OBLIQUE_Y_SCALE  # H/W = 1 (good)
                 bg = (28, 48, 72)
                 fill = (64, 160, 210)
             # Point-in-diamond via Manhattan in scaled axes.

@@ -1,7 +1,7 @@
 {
-  "elevation_deg": 40.541601873504526,
-  "forbidden": "orthographic_rotate_only",
-  "kind": "oblique_affine",
+  "elevation_deg": 90.0,
+  "forbidden": "foreshortened_hw_not_1",
+  "kind": "square_diamond",
   "logical_top": "1:1",
-  "y_scale": 0.65
+  "y_scale": 1.0
 }
