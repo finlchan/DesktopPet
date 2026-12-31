@@ -1,8 +1,8 @@
-/** 箱庭斜視 lattice — same constants as hakoniwa/grid.py. */
+/** 箱庭 lattice — same constants as hakoniwa/grid.py. Screen H/W = 1. */
 
 export const GRID_SIZE = 20;
 export const DEFAULT_CELL = 120;
-export const OBLIQUE_Y_SCALE = 0.65;
+export const OBLIQUE_Y_SCALE = 1.0;
 export const MIN_CELL = 12;
 export const MAX_CELL = 256;
 export const ZOOM_STEP = 1.12;
@@ -31,7 +31,7 @@ export function cellCenterScreen(i, j, cell = DEFAULT_CELL) {
 /**
  * World XZ center. Logical 1:1 diamond on the ground:
  * i steps down-right, j steps up-right, odd i shifts +½ along v.
- * Camera elevation asin(0.65) then yields screen H/W ≈ 0.65.
+ * Camera elevation asin(1.0) then yields screen H/W = 1.
  */
 export function cellCenterWorld(i, j, cell = DEFAULT_CELL) {
   const half = Number(cell) / 2;

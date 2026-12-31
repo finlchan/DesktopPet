@@ -1,4 +1,4 @@
-/** Hakoniwa web v1: locked oblique camera, pan/zoom, cell pick, animated casino. */
+/** Hakoniwa web v1: locked square-diamond camera, pan/zoom, cell pick, animated casino. */
 
 import * as THREE from "three/webgpu";
 import {
@@ -164,12 +164,18 @@ function applyCamera() {
   camera.bottom = -h / 2;
   camera.updateProjectionMatrix();
 
-  const elev = Math.asin(OBLIQUE_Y_SCALE);
+  const elev = Math.asin(Math.min(1, Math.max(-1, OBLIQUE_Y_SCALE)));
   const dist = Math.max(w, h) * 1.8;
   // Screen: +X right, +Y down. World: +X right, +Z south (screen down).
   // Lattice (0,0) should land on screen (origin.x, origin.y).
   const target = new THREE.Vector3(w / 2 - origin.x, 0, h / 2 - origin.y);
-  camera.up.set(0, 1, 0);
+  // Looking straight down (H/W = 1) makes camera.up (0,1,0) parallel to the
+  // view axis, so use world −Z as screen-up.
+  if (elev >= Math.PI / 2 - 1e-6) {
+    camera.up.set(0, 0, -1);
+  } else {
+    camera.up.set(0, 1, 0);
+  }
   camera.position.set(
     target.x,
     target.y + dist * Math.sin(elev),
@@ -317,7 +323,7 @@ async function boot() {
   await createRenderer();
 
   const backend = renderer.backend?.isWebGPUBackend ? "WebGPU" : "WebGL";
-  backendEl.textContent = `${backend} · 斜視 H/W≈0.65 · 格 ${DEFAULT_CELL}`;
+  backendEl.textContent = `${backend} · 正菱形 H/W=1 · 格 ${DEFAULT_CELL}`;
 
   scene = new THREE.Scene();
   camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 8000);
