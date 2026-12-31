@@ -674,6 +674,18 @@ def _test_advisor_history_reconciles() -> None:
             if "島際難民" in line
             for m in re.finditer(r"人口 \+(\d+)", line)
         )
+        drought = sum(
+            int(m.group(1))
+            for line in state.history
+            if "日照乾旱" in line
+            for m in re.finditer(r"人口 -(\d+)", line)
+        )
+        immigrants = sum(
+            int(m.group(1))
+            for line in state.history
+            if "移住希望" in line
+            for m in re.finditer(r"人口 \+(\d+)", line)
+        )
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:
@@ -692,7 +704,8 @@ def _test_advisor_history_reconciles() -> None:
         start = IslandState.new_game()
         assert start.food + food == state.food, (pair, start.food + food, state.food)
         assert (
-            start.population + stub - starved + people + refugees == state.population
+            start.population + stub - starved + people + refugees - drought + immigrants
+            == state.population
         ), (pair, state.population)
         start_cash = start.funds + start.bank_deposit
         assert start_cash + cash == state.funds + state.bank_deposit, (
@@ -866,6 +879,7 @@ def test_autonomous_turn() -> None:
         _test_week_balance_keeps_meters_off_the_edges()
         _test_island_relations_and_attacks()
         _test_hourly_commands_run_themselves()
+        _test_island_events_are_sql_driven()
     finally:
         reset_cache()
         random.setstate(rng_state)
@@ -1919,6 +1933,80 @@ def _test_monster_kinds_are_sql_driven() -> None:
             """
         )
     assert Monster(kind="inora").label() == "伊諾拉"
+
+    # Classic later kinds: harden, extra step, and war dispatch stay in SQL.
+    by_id = {str(row["id"]): row for row in rows}
+    assert int(by_id["sanjira"]["harden_parity"]) == 1
+    assert int(by_id["dark_inora"]["extra_step_bp"]) > 0
+    assert int(by_id["ghost_inora"]["extra_step_bp"]) > 0
+    assert int(by_id["mecha_inora"]["spawn_weight"]) == 0
+    from hakoniwa.model import _monster_gates
+
+    assert _monster_gates() == (3, 150), _monster_gates()
+    grown.turn = 20
+    grown.population = 900
+    assert "mecha_inora" not in {kind for kind, _w in mc.spawnable_kinds(grown)}
+    grown.turn = 100
+    grown.population = 900
+    late = {kind for kind, _w in mc.spawnable_kinds(grown)}
+    assert {"sanjira", "dark_inora", "ghost_inora"} <= late, late
+
+    hard = IslandState.new_game()
+    hard.turn = 1
+    hard.funds = 500
+    spot = next(
+        (i, j)
+        for i in range(hard.size)
+        for j in range(hard.size)
+        if hard.is_land(i, j)
+    )
+    hard.spawn_monster(spot[0], spot[1], kind="sanjira")
+    hp = hard.monsters[0].hp
+    assert hard.fire_missile(*spot) == "ok"
+    assert hard.monsters and hard.monsters[0].hp == hp, "odd-turn sanjira must harden"
+    hard.turn = 2
+    assert hard.fire_missile(*spot) == "ok"
+    assert (not hard.monsters) or hard.monsters[0].hp < hp
+
+    walker = IslandState.new_game()
+    walker.turn = 20
+    walker.funds = 4000
+    walker.food = 4000
+    land = next(
+        (i, j)
+        for i in range(walker.size)
+        for j in range(walker.size)
+        if walker.is_land(i, j)
+    )
+    walker.spawn_monster(land[0], land[1], kind="dark_inora")
+    extra_seen = False
+    random.seed(1)
+    for _ in range(40):
+        if not walker.monsters:
+            walker.spawn_monster(land[0], land[1], kind="dark_inora")
+        notes = walker._advance_monsters()
+        if any("連走兩格" in note for note in notes):
+            extra_seen = True
+            break
+    assert extra_seen, "dark inora never took a second step"
+
+    from hakoniwa.commands import run_open_commands
+
+    storm = IslandState.new_game()
+    storm.turn = 8
+    storm.funds = 800
+    storm.weather = "thunder"
+    storm_land = next(
+        (i, j)
+        for i in range(storm.size)
+        for j in range(storm.size)
+        if storm.is_land(i, j)
+    )
+    storm.spawn_monster(storm_land[0], storm_land[1], kind="inora")
+    before = len(storm.monsters)
+    storm_notes = run_open_commands(storm)
+    assert len(storm.monsters) == before
+    assert any("雷雪停射" in note for note in storm_notes), storm_notes
     print(f"monster kinds are SQL-driven OK ({len(ids)} kinds)")
 
 
@@ -2133,6 +2221,182 @@ def _force_grass(state, count: int = 4):
                 if len(found) >= count:
                     return found
     return found
+
+
+def _test_island_events_are_sql_driven() -> None:
+    """Weather and classic island events come from SQL and change the hour."""
+    from hakoniwa.events import (
+        apply_friendly_trade,
+        apply_terrain_events,
+        apply_weather,
+        events_silenced,
+    )
+    from hakoniwa.model import IslandState
+    from hakoniwa.simdb import island_event, island_events, weathers
+
+    labels = {str(row["id"]): str(row["label"]) for row in weathers()}
+    assert set(labels) == {"clear", "cloudy", "rain", "thunder", "snow"}
+    event_ids = {str(row["id"]) for row in island_events()}
+    for event_id in (
+        "meteor",
+        "giant_meteor",
+        "subsidence",
+        "buried_treasure",
+        "ore_vein",
+        "famine_ruin",
+        "treasure_ship",
+        "pirate_raid",
+        "good_catch",
+        "good_harvest",
+        "immigrants",
+        "tourism_boom",
+    ):
+        assert event_id in event_ids, event_id
+        assert island_event(event_id) is not None
+
+    random.seed(0)
+    state = IslandState.new_game()
+    state.sim_seed = 11
+    state.turn = 8
+    notes = apply_weather(state)
+    assert state.weather in labels, state.weather
+    assert any(note.startswith("天氣：") for note in notes), notes
+
+    # Force a meteor by raising the table chance, then restore.
+    con = connect()
+    old = con.execute(
+        "SELECT chance_bp FROM island_events WHERE id = 'meteor'"
+    ).fetchone()[0]
+    con.execute("UPDATE island_events SET chance_bp = 10000, min_turn = 1 WHERE id = 'meteor'")
+    con.commit()
+    try:
+        land_before = state.land_count()
+        hit = apply_terrain_events(state)
+        assert any("隕石" in note for note in hit), hit
+        assert state.land_count() <= land_before
+    finally:
+        con.execute(
+            "UPDATE island_events SET chance_bp = ? WHERE id = 'meteor'", (old,)
+        )
+        con.commit()
+        reset_cache()
+
+    trade = IslandState.new_game()
+    trade.sim_seed = 3
+    trade.turn = 12
+    trade.food = 400
+    trade.funds = 800
+    trade.relations = {"npc-coral": 55}
+    trade.neighbors = {"npc-coral": {"name": "珊瑚灘島"}}
+    spots = _force_grass(trade, 1)
+    trade.cell(*spots[0]).building = "harbor"
+    # Raise chance so the friendly swap is observable.
+    chance_before = constant_trade_chance()
+    set_trade_chance(10000)
+    try:
+        traded = apply_friendly_trade(trade)
+        assert any("友好貿易" in note for note in traded), traded
+        assert trade.food == 376
+        assert trade.funds == 810
+    finally:
+        set_trade_chance(chance_before)
+        reset_cache()
+
+    sea = IslandState.new_game()
+    sea.sim_seed = 5
+    sea.turn = 24
+    sea.funds = 800
+    sea.food = 400
+    spots = _force_grass(sea, 1)
+    sea.cell(*spots[0]).building = "harbor"
+    con = connect()
+    old_ship = con.execute(
+        "SELECT chance_bp FROM island_events WHERE id = 'treasure_ship'"
+    ).fetchone()[0]
+    con.execute(
+        "UPDATE island_events SET chance_bp = 10000, min_turn = 1 WHERE id = 'treasure_ship'"
+    )
+    con.commit()
+    try:
+        before = sea.funds
+        hit = apply_terrain_events(sea)
+        assert any("寶船" in note for note in hit), hit
+        assert sea.funds > before
+    finally:
+        con.execute(
+            "UPDATE island_events SET chance_bp = ? WHERE id = 'treasure_ship'",
+            (old_ship,),
+        )
+        con.commit()
+        reset_cache()
+
+    import hakoniwa.model as model_mod
+
+    old_fire = model_mod.FIRE_BASE_CHANCE
+    old_ts = model_mod.TSUNAMI_BASE_CHANCE
+    model_mod.FIRE_BASE_CHANCE = 0.0
+    model_mod.TSUNAMI_BASE_CHANCE = 0.0
+    try:
+        assert events_silenced()
+        quiet = IslandState.new_game()
+        quiet.sim_seed = 11
+        assert apply_weather(quiet) == []
+        assert apply_terrain_events(quiet) == []
+    finally:
+        model_mod.FIRE_BASE_CHANCE = old_fire
+        model_mod.TSUNAMI_BASE_CHANCE = old_ts
+
+    lived = IslandState.new_game()
+    lived.sim_seed = 11
+    assert lived.set_direction("econ_01", "saf_01") == "ok"
+    seen_weather = set()
+    saw_event = False
+    for _ in range(168):
+        hour_notes = lived.next_turn()
+        if lived.weather:
+            seen_weather.add(lived.weather)
+        joined = "\n".join(hour_notes)
+        if any(
+            word in joined
+            for word in (
+                "隕石",
+                "埋藏金",
+                "礦脈",
+                "地盤沈下",
+                "友好貿易",
+                "飢荒毀損",
+                "寶船",
+                "海賊掠奪",
+                "豐漁",
+                "豐作",
+                "移住希望",
+                "觀光熱潮",
+            )
+        ):
+            saw_event = True
+        assert lived.funds >= 0 and lived.food >= 0 and lived.population > 0
+        assert lived.land_count() >= 5
+    assert len(seen_weather) >= 2, seen_weather
+    assert saw_event, "a week produced no classic island event"
+    print(
+        f"island events run themselves OK "
+        f"(weather {len(seen_weather)}, land {lived.land_count()})"
+    )
+
+
+def constant_trade_chance() -> int:
+    from hakoniwa.simdb import constant_int
+
+    return constant_int("friendly_trade_chance_bp", 0)
+
+
+def set_trade_chance(value: int) -> None:
+    con = connect()
+    con.execute(
+        "UPDATE sim_constants SET value = ? WHERE key = 'friendly_trade_chance_bp'",
+        (str(int(value)),),
+    )
+    con.commit()
 
 
 def _test_hourly_commands_run_themselves() -> None:

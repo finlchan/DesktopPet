@@ -163,8 +163,20 @@ def _try_defense_blast(state) -> str:
     return _delta_note(f"防衛自爆 ({spot[0]},{spot[1]})", funds_before, food_before, state)
 
 
+def _weather_blocks_missiles(state) -> bool:
+    """Thunder or snow from the last settled hour keeps missiles grounded."""
+    weather = str(getattr(state, "weather", "") or "")
+    return weather in ("thunder", "snow")
+
+
 def _try_missile_or_wait(state) -> List[str]:
     notes: List[str] = []
+    if _weather_blocks_missiles(state):
+        if state.monsters and state.wait_monster() == "ok":
+            notes.append("自主：雷雪停射，觀望怪獸")
+        elif state.monsters:
+            notes.append("自主：雷雪停射")
+        return notes
     if not state.monsters:
         decoy = _first_cell(
             state, lambda i, j: state.cell(i, j).building == "decoy"
@@ -187,6 +199,12 @@ def _try_missile_or_wait(state) -> List[str]:
         return notes
 
     target = state.monsters[0]
+    from .monster_cost import monster_hardened
+
+    if monster_hardened(target.kind, int(state.turn)):
+        if state.wait_monster() == "ok":
+            notes.append("自主：硬化觀望")
+        return notes
     cost = state.missile_cost() if hasattr(state, "missile_cost") else COST_MISSILE
     if _can_spend(state, cost, reserve=40):
         funds_before, food_before = state.funds, state.food

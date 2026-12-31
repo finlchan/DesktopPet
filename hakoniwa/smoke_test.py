@@ -399,13 +399,27 @@ def _land_tax(state) -> int:
 
 
 def _autonomy_delta(notes, word: str) -> int:
-    """Meter change posted by this hour's 自主： command lines."""
+    """Meter change posted by this hour's 自主： command lines and island events."""
     import re
 
+    event_marks = (
+        "雷電停電",
+        "雪阻採掘",
+        "埋藏金",
+        "礦脈",
+        "友好貿易",
+        "日照乾旱",
+        "寶船",
+        "海賊掠奪",
+        "豐漁",
+        "豐作",
+        "移住希望",
+        "觀光熱潮",
+    )
     total = 0
     for note in notes:
         text = str(note)
-        if not text.startswith("自主："):
+        if not text.startswith("自主：") and not any(mark in text for mark in event_marks):
             continue
         for match in re.finditer(word + r" ([+-]\d+)", text):
             total += int(match.group(1))
@@ -6256,10 +6270,13 @@ def test_monster_kinds_look_different_on_the_map():
             from hakoniwa.hud_art import monster_portrait
 
             pix = monster_portrait(kind)
-            assert pix is not None and not pix.isNull(), kind
-            assert not dlg.hud.sel_portrait.isHidden(), kind
-            shown = dlg.hud.sel_portrait.pixmap()
-            assert shown is not None and not shown.isNull(), kind
+            if pix is None or pix.isNull():
+                # New kinds keep the color block until a portrait is drawn.
+                assert dlg.hud.sel_portrait.isHidden(), kind
+            else:
+                assert not dlg.hud.sel_portrait.isHidden(), kind
+                shown = dlg.hud.sel_portrait.pixmap()
+                assert shown is not None and not shown.isNull(), kind
         dlg.state.monsters = []
         from hakoniwa.session import drop_session
 
@@ -6532,7 +6549,22 @@ def test_week_history_reconciles_with_reel():
             if "島際難民" in line
             for match in re.finditer(r"人口 \+(\d+)", line)
         )
-        assert start_pop + stub - starved + policy + refugees == state.population, pair
+        drought = sum(
+            int(match.group(1))
+            for line in state.history
+            if "日照乾旱" in line
+            for match in re.finditer(r"人口 -(\d+)", line)
+        )
+        immigrants = sum(
+            int(match.group(1))
+            for line in state.history
+            if "移住希望" in line
+            for match in re.finditer(r"人口 \+(\d+)", line)
+        )
+        assert (
+            start_pop + stub - starved + policy + refugees - drought + immigrants
+            == state.population
+        ), pair
         cash = 0
         for line in state.history:
             if "銀行緩衝存款" in line:

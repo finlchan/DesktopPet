@@ -343,9 +343,12 @@ def _monster_gates() -> Tuple[int, int]:
         return MONSTER_MIN_TURN, MONSTER_MIN_POP
     if not rows:
         return MONSTER_MIN_TURN, MONSTER_MIN_POP
+    natural = [row for row in rows if int(row["spawn_weight"]) > 0]
+    if not natural:
+        return MONSTER_MIN_TURN, MONSTER_MIN_POP
     return (
-        min(int(row["min_turn"]) for row in rows),
-        min(int(row["min_pop"]) for row in rows),
+        min(int(row["min_turn"]) for row in natural),
+        min(int(row["min_pop"]) for row in natural),
     )
 
 # Settlement evolution (catalog 村／町／都市 as buildings; pop thresholds scaled).
@@ -367,6 +370,9 @@ VOLCANO_BASE_CHANCE = 0.04  # 噴火：隨機陸格→山（可整備採掘場�
 # 衛星與研究所的減災係數不套用在這條。
 ONSEN_MOUNTAIN_CHANCE = 0.02
 TSUNAMI_BASE_CHANCE = 0.04  # 海嘯：臨海設施→荒地
+# 天氣、隕石、地盤沈下、埋藏金、礦脈、飢荒毀損、友好貿易、寶船、海賊、豐漁。
+# 測試把火災與海嘯一起關掉時，這些事件也停，舊的靜音回合維持原樣。
+ISLAND_EVENTS_ENABLED = True
 TSUNAMI_PER_SEA_NEIGHBOR = 0.03  # 鄰海域越多越危險
 FOREST_FIRE_FACTOR = 0.25     # any adjacent 森 → fire chance × this
 FOREST_TYPHOON_FACTOR = 0.35  # any adjacent 森 → typhoon chance × this
@@ -704,6 +710,30 @@ MONSTERS = {
         "color": (96, 148, 196),
         "glyph": "tri",
         "hp": 1,
+    },
+    "sanjira": {
+        "label": "珊吉拉",
+        "color": (200, 70, 70),
+        "glyph": "ring",
+        "hp": 2,
+    },
+    "dark_inora": {
+        "label": "暗伊諾拉",
+        "color": (40, 50, 90),
+        "glyph": "square",
+        "hp": 2,
+    },
+    "ghost_inora": {
+        "label": "霧影伊諾拉",
+        "color": (180, 190, 210),
+        "glyph": "tri",
+        "hp": 1,
+    },
+    "mecha_inora": {
+        "label": "機巧伊諾拉",
+        "color": (120, 120, 130),
+        "glyph": "diamond",
+        "hp": 2,
     },
 }
 
@@ -1625,6 +1655,29 @@ _HISTORY_MARKS = (
     "警報：",
     # 每小時自主指令。行裡寫資金／糧食實際差額，歷史對帳才加得回去。
     "自主：",
+    # 天氣與經典島嶼事件。改量表的行必須留在歷史裡，對帳才加得回去。
+    "天氣：",
+    "降雨潤林",
+    "雷電停電",
+    "雪阻採掘",
+    "日照乾旱",
+    "隕石",
+    "巨大隕石",
+    "地盤沈下",
+    "埋藏金",
+    "礦脈",
+    "飢荒毀損",
+    "友好貿易",
+    "寶船",
+    "海賊掠奪",
+    "豐漁",
+    "豐作",
+    "移住希望",
+    "觀光熱潮",
+    "硬化",
+    "連走兩格",
+    "怪獸派遣",
+    "雷雪停射",
 )
 
 
@@ -1705,6 +1758,8 @@ class IslandState:
     pair_relations: Dict[str, int] = field(default_factory=dict)
     pair_bands: Dict[str, str] = field(default_factory=dict)
     pair_cooldowns: Dict[str, int] = field(default_factory=dict)
+    # 上一小時抽到的天氣 id（clear／cloudy／rain／thunder／snow）。
+    weather: str = ""
 
     def __post_init__(self) -> None:
         if not str(self.created_at or "").strip():
@@ -1751,6 +1806,7 @@ class IslandState:
             str(k): max(0, int(v))
             for k, v in dict(self.pair_cooldowns or {}).items()
         }
+        self.weather = str(self.weather or "")
         # 鄰島自己過回合，但不再往下帶一層島際，避免巢狀結算。
         self._skip_archipelago = str(self.island_id or "home") != "home"
         fresh = not self.cells
@@ -3334,6 +3390,15 @@ class IslandState:
             c.building = None
 
         m = self.monster_at(i, j)
+        if m is not None:
+            from .monster_cost import monster_hardened
+
+            if monster_hardened(m.kind, int(self.turn)):
+                self._log(
+                    f"回合 {self.turn}：飛彈打在硬化的{m.label()}上 ({i},{j})"
+                    f"{base_note}（−{cost} 資金，怪獸仍在）"
+                )
+                return "ok"
         if m is None:
             if decoy_hit:
                 self._log(
@@ -3569,19 +3634,28 @@ class IslandState:
         (``dwell_turns``) both come from the ``monsters`` row, so a slow
         wrecker and a quick gleaner behave differently without any branch here.
         """
-        from .monster_cost import kind_move_bp
+        from .monster_cost import kind_extra_step_bp, kind_move_bp
 
         notes: List[str] = []
         for m in list(self.monsters):
-            opts = [
-                (ni, nj)
-                for ni, nj in neighbors(m.i, m.j, self.size)
-                if self.is_land(ni, nj) and self.monster_at(ni, nj) is None
-            ]
-            move_bp = kind_move_bp(m.kind)
-            if opts and move_bp > 0 and random.random() * 10000 < move_bp:
-                ni, nj = random.choice(opts)
-                m.i, m.j = ni, nj
+            def _step(monster) -> bool:
+                opts = [
+                    (ni, nj)
+                    for ni, nj in neighbors(monster.i, monster.j, self.size)
+                    if self.is_land(ni, nj) and self.monster_at(ni, nj) is None
+                ]
+                move_bp = kind_move_bp(monster.kind)
+                if opts and move_bp > 0 and random.random() * 10000 < move_bp:
+                    ni, nj = random.choice(opts)
+                    monster.i, monster.j = ni, nj
+                    return True
+                return False
+
+            walked = _step(m)
+            extra_bp = kind_extra_step_bp(m.kind)
+            if extra_bp > 0 and random.random() * 10000 < extra_bp:
+                if _step(m) and walked:
+                    notes.append(f"{m.label()}連走兩格 ({m.i},{m.j})")
             notes.extend(self._stomp_cell(m.i, m.j, m))
             m.turns_on_map += 1
             stay = m.dwell_turns()
@@ -3781,6 +3855,16 @@ class IslandState:
                 if c.building != "farm":
                     continue
                 chance = TYPHOON_BASE_CHANCE
+                from .season import current_season
+
+                season = current_season(self)
+                if season is not None and str(season["id"]) == "autumn":
+                    chance *= 1.35
+                weather = str(getattr(self, "weather", "") or "")
+                if weather in ("cloudy", "rain"):
+                    chance *= 1.25
+                elif weather in ("clear", "snow"):
+                    chance *= 0.55
                 if self._has_forest_for_typhoon(i, j):
                     chance *= FOREST_TYPHOON_FACTOR
                 if random.random() >= chance:
@@ -4017,7 +4101,10 @@ class IslandState:
         # 防衛自爆、飛彈或觀望。玩家快捷鍵仍可在結算之間手動做同一批事。
         from .commands import run_close_commands, run_open_commands
 
+        from .events import apply_weather
+
         notes.extend(run_open_commands(self))
+        notes.extend(apply_weather(self))
         farms = self.building_count("farm")
         factories = self.building_count("factory")
         quarries = self.building_count("quarry")
@@ -4231,6 +4318,9 @@ class IslandState:
             )
             if attract_bonus:
                 notes.append("誘致活動因糧食不足未能增人")
+            from .events import apply_famine_ruin
+
+            notes.extend(apply_famine_ruin(self))
 
         # Forest growth (catalog +100本／回合，上限 TREE_MAX).
         notes.extend(self._grow_forests())
@@ -4240,6 +4330,9 @@ class IslandState:
 
         # Disaster stubs (fire / typhoon / quake).
         notes.extend(self._apply_disasters())
+        from .events import apply_terrain_events
+
+        notes.extend(apply_terrain_events(self))
 
         # Monster phase: existing monsters act; otherwise chance to appear.
         if self.monsters:
@@ -4315,6 +4408,9 @@ class IslandState:
         from .relations import run_archipelago
 
         notes.extend(run_archipelago(self))
+        from .events import apply_friendly_trade
+
+        notes.extend(apply_friendly_trade(self))
         self.dialogue_dismissed = ""
 
         self.turn += 1
@@ -4435,6 +4531,7 @@ class IslandState:
             }
             if str(self.island_id or "home") == "home"
             else {},
+            "weather": str(self.weather or ""),
         }
 
     @classmethod
@@ -4605,6 +4702,7 @@ class IslandState:
             pair_relations=raw_pair_rel,
             pair_bands=raw_pair_bands,
             pair_cooldowns=raw_pair_cool,
+            weather=str(data.get("weather") or ""),
         )
         # Drop monsters that somehow landed on non-land (corrupt save).
         state.monsters = [

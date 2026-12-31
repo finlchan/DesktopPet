@@ -199,6 +199,33 @@ def kind_move_bp(kind: str, default: int = 7500) -> int:
     return int(row["move_bp"]) if row is not None else int(default)
 
 
+def kind_extra_step_bp(kind: str) -> int:
+    row = kind_row(kind)
+    if row is None:
+        return 0
+    try:
+        return int(row["extra_step_bp"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
+
+
+def kind_harden_parity(kind: str) -> int:
+    row = kind_row(kind)
+    if row is None:
+        return -1
+    try:
+        return int(row["harden_parity"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return -1
+
+
+def monster_hardened(kind: str, turn: int) -> bool:
+    parity = kind_harden_parity(kind)
+    if parity < 0:
+        return False
+    return int(turn) % 2 == int(parity)
+
+
 def kind_dwell_turns(kind: str) -> int:
     row = kind_row(kind)
     return int(row["dwell_turns"]) if row is not None else 0

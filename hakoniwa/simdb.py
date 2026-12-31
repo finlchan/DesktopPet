@@ -482,7 +482,8 @@ def monster_rows() -> List[sqlite3.Row]:
     return _rows(
         """
         SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
-               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb,
+               extra_step_bp, harden_parity
         FROM monsters
         ORDER BY spawn_weight DESC, id
         """
@@ -495,7 +496,8 @@ def monster_row(monster_id: str) -> Optional[sqlite3.Row]:
     return connect().execute(
         """
         SELECT id, label, color_r, color_g, color_b, glyph, hp, move_bp,
-               dwell_turns, spawn_weight, min_turn, min_pop, blurb
+               dwell_turns, spawn_weight, min_turn, min_pop, blurb,
+               extra_step_bp, harden_parity
         FROM monsters
         WHERE id = ?
         """,
@@ -725,6 +727,85 @@ def island_attack_effects(attack_id: str) -> List[sqlite3.Row]:
         )
     except sqlite3.OperationalError:
         return []
+
+
+def weathers() -> List[sqlite3.Row]:
+    try:
+        return _rows("SELECT id, label, weight, blurb FROM weathers ORDER BY id")
+    except sqlite3.OperationalError:
+        return []
+
+
+def weather_effects(weather_id: str) -> List[sqlite3.Row]:
+    if not weather_id:
+        return []
+    try:
+        return _rows(
+            """
+            SELECT weather_id, kind, amount, chance_bp
+            FROM weather_effects
+            WHERE weather_id = ?
+            ORDER BY kind
+            """,
+            (weather_id,),
+        )
+    except sqlite3.OperationalError:
+        return []
+
+
+def season_weather_delta(season_id: str, weather_id: str) -> int:
+    if not season_id or not weather_id:
+        return 0
+    try:
+        row = connect().execute(
+            """
+            SELECT weight_delta FROM season_weather_mods
+            WHERE season_id = ? AND weather_id = ?
+            """,
+            (season_id, weather_id),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return 0
+    return int(row["weight_delta"]) if row is not None else 0
+
+
+def island_events() -> List[sqlite3.Row]:
+    try:
+        return _rows("SELECT * FROM island_events ORDER BY id")
+    except sqlite3.OperationalError:
+        return []
+
+
+def island_event(event_id: str) -> Optional[sqlite3.Row]:
+    if not event_id:
+        return None
+    try:
+        return connect().execute(
+            "SELECT * FROM island_events WHERE id = ?", (event_id,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+
+
+def season_event_delta(season_id: str, event_id: str) -> int:
+    if not season_id or not event_id:
+        return 0
+    try:
+        row = connect().execute(
+            """
+            SELECT chance_delta_bp FROM season_event_mods
+            WHERE season_id = ? AND event_id = ?
+            """,
+            (season_id, event_id),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return 0
+    return int(row["chance_delta_bp"]) if row is not None else 0
+
+
+def island_event_label(event_id: str) -> str:
+    row = island_event(event_id)
+    return str(row["label"]) if row is not None else event_id
 
 
 def achievement_spawn_weight_bp(building_id: str, earned: Sequence[str]) -> int:

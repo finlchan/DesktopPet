@@ -2476,8 +2476,14 @@ def _cell_disaster_line(cell) -> str:
     if mark == "raid":
         return "\n戰痕"
     visual = disaster_visual(mark)
-    name = str(visual["label"]) if visual is not None else mark
-    return f"\n災害：{name}"
+    if visual is not None:
+        return f"\n災害：{visual['label']}"
+    from .simdb import island_event_label
+
+    event_name = island_event_label(mark)
+    if event_name and event_name != mark:
+        return f"\n災害：{event_name}"
+    return f"\n災害：{mark}"
 
 
 class HakoniwaIslandDialog(QDialog):
@@ -3464,8 +3470,17 @@ class HakoniwaIslandDialog(QDialog):
             trees = c.trees if c.trees > 0 else TREE_MIN
             tree_line = f"\n林木：{trees} 本"
         extra = ("\n" + " · ".join(hints)) if hints else ""
+        weather_line = ""
+        weather_id = str(getattr(self.state, "weather", "") or "")
+        if weather_id:
+            from .simdb import weathers
+
+            for row in weathers():
+                if str(row["id"]) == weather_id:
+                    weather_line = f"\n天氣：{row['label']}"
+                    break
         self.sel_label.setText(
-            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{_cell_level_line(c)}{mline}{_cell_axis_line(c)}{_cell_disaster_line(c)}{_cell_struck_line(c)}{extra}"
+            f"格子 ({i},{j})\n地形：{t}{tree_line}\n建築：{b}{_cell_level_line(c)}{mline}{_cell_axis_line(c)}{_cell_disaster_line(c)}{_cell_struck_line(c)}{weather_line}{extra}"
         )
         self._set_monster_portrait(m)
         self.hud._layout_overlays()

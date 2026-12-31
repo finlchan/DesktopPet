@@ -419,9 +419,33 @@ def run_archipelago(home) -> List[str]:
         notes.extend(attack_notes)
         home.relation_cooldowns[nid] = cool
         _store_neighbor(home, neighbor)
+        notes.extend(_maybe_dispatch_mecha(home, neighbor, after))
 
     notes.extend(_settle_neighbor_pairs(home))
     notes.extend(_recover_war_military(home))
+    return notes
+
+
+def _maybe_dispatch_mecha(home, neighbor, relation: int) -> List[str]:
+    """Hostile neighbours may send a mecha monster onto the home island."""
+    notes: List[str] = []
+    threshold = constant_int("mecha_dispatch_relation", -40)
+    chance = constant_int("mecha_dispatch_chance_bp", 0)
+    if chance <= 0 or int(relation) > threshold:
+        return notes
+    if int(getattr(home, "turn", 1) or 1) < 56:
+        return notes
+    if home.monsters:
+        return notes
+    rng = turn_rng(int(home.sim_seed), int(home.turn), f"mecha:{neighbor.island_id}")
+    if rng.randrange(10000) >= chance:
+        return notes
+    monster = home.spawn_monster(kind="mecha_inora")
+    if monster is None:
+        return notes
+    notes.append(
+        f"怪獸派遣：{neighbor.name}派來{monster.label()} ({monster.i},{monster.j})"
+    )
     return notes
 
 
