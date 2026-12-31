@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>箱庭島 · 網頁畫面</title>
+    <link rel="stylesheet" href="./css/hud.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./vendor/three.webgpu.js",
+          "three/webgpu": "./vendor/three.webgpu.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="ocean-fallback" aria-hidden="true"></div>
+    <canvas id="view"></canvas>
+
+    <div id="status" class="hud" aria-label="狀態列"></div>
+    <div id="cell-info" class="hud" hidden></div>
+    <div id="icon-bar" class="hud" aria-label="五圖示"></div>
+    <div id="panel" class="hud" hidden></div>
+    <div id="backend" class="hud"></div>
+    <div id="boot-error"></div>
+
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>
