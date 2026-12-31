@@ -5796,6 +5796,358 @@ class Alignment3CalcDialog(FramelessCalcDialog):
         self.batch_status.setText(f"Saved batch Output → {saved}")
 
 
+class AreaCalcDialog(FramelessCalcDialog):
+    """Area — triangle mesh from design E / N / Lv, then query level difference.
+
+    Import a design Excel of easting, northing, and level. The mesh is a
+    Delaunay triangulation of those points. A query inside a triangle gets
+    the interpolated mesh Lv; level diff is query Lv minus mesh Lv.
+    A query outside the mesh is reported as outside, with no invented level.
+    Bulk Excel computes every row and can be saved as .xlsx.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Area")
+        self.setMinimumSize(860, 720)
+        self.resize(940, 780)
+        self.setStyleSheet(
+            self.styleSheet()
+            + """
+            QFrame#calcSection {
+                background-color: rgba(32, 58, 82, 220);
+                border: 1px solid rgba(201, 168, 76, 190);
+            }
+            QLabel#calcSectionTitle { color: #e8d48b; }
+            QPushButton#calcAction {
+                border: 1px solid #c9a84c;
+                color: #f5e6c8;
+            }
+            QTableWidget#areaBatch {
+                background-color: rgba(16, 36, 54, 230);
+                color: #f5e6c8;
+                gridline-color: rgba(201, 168, 76, 120);
+                border: 1px solid rgba(201, 168, 76, 160);
+                font-size: 8pt;
+            }
+            QTableWidget#areaBatch QHeaderView {
+                background-color: rgba(24, 48, 68, 230);
+                border: none;
+            }
+            QTableWidget#areaBatch QHeaderView::section {
+                background-color: rgba(24, 48, 68, 230);
+                color: #e8d48b;
+                border: none;
+                padding: 2px 4px;
+                font-size: 8pt;
+            }
+            QTableWidget#areaBatch QTableCornerButton::section {
+                background-color: rgba(24, 48, 68, 230);
+                border: none;
+            }
+            """
+        )
+        self._mesh = None
+        self._bulk_rows = None
+        self._bulk_results = None
+        self._bulk_source_path = None
+        root = install_ornate_calc_frame(self)
+        self._calc_window_center._fill = QColor(16, 36, 54, WINDOW_CENTER_ALPHA)
+        self._calc_ornate_inner._fill = QColor(24, 48, 68, CALC_PANEL_ALPHA)
+        root.setSpacing(6)
+        root.addWidget(make_draggable_title(self, "Area"))
+
+        import_row = QHBoxLayout()
+        import_row.setSpacing(6)
+        import_btn = QPushButton("Import design")
+        import_btn.setObjectName("calcAction")
+        import_btn.setFixedHeight(24)
+        import_btn.setToolTip(
+            "Import a design Excel of mesh vertices "
+            "(E / N / Lv, or easting / northing / level)"
+        )
+        import_btn.clicked.connect(self._import_design)
+        import_row.addWidget(import_btn)
+        self.status = QLabel("No design mesh loaded")
+        self.status.setObjectName("calcFieldCaption")
+        self.status.setWordWrap(True)
+        import_row.addWidget(self.status, 1)
+        root.addLayout(import_row)
+
+        box1, box1_l = self._section_frame(
+            "1", "Query Easting / Northing / level → mesh Lv and level diff"
+        )
+        cluster1, fields1 = build_calc_action_cluster(
+            [
+                ("Easting", 0.0, 3, 100),
+                ("Northing", 0.0, 3, 100),
+                ("Level", 0.0, 4, 90),
+            ],
+            "Calculate",
+            self._calc_query,
+        )
+        self.e_in, self.n_in, self.lv_in = fields1
+        box1_l.addWidget(cluster1, 0, Qt.AlignmentFlag.AlignLeft)
+        self.result1 = QLabel("")
+        self.result1.setObjectName("calcResult")
+        self.result1.setWordWrap(True)
+        self.result1.hide()
+        box1_l.addWidget(self.result1)
+        root.addWidget(box1)
+
+        box2, box2_l = self._section_frame(
+            "2", "Bulk — every query point vs the mesh"
+        )
+        batch_row = QHBoxLayout()
+        batch_row.setSpacing(6)
+        bulk_import_btn = QPushButton("Import bulk")
+        bulk_import_btn.setObjectName("calcAction")
+        bulk_import_btn.setFixedHeight(24)
+        bulk_import_btn.setToolTip(
+            "Import a bulk Excel of query points "
+            "(E / N / Lv, or easting / northing / level)"
+        )
+        bulk_import_btn.clicked.connect(self._import_bulk)
+        batch_row.addWidget(bulk_import_btn)
+        compute_btn = QPushButton("Compute")
+        compute_btn.setObjectName("calcAction")
+        compute_btn.setFixedHeight(24)
+        compute_btn.setToolTip(
+            "For every bulk row, interpolate mesh Lv and level diff"
+        )
+        compute_btn.clicked.connect(self._compute_bulk)
+        batch_row.addWidget(compute_btn)
+        save_btn = QPushButton("Save")
+        save_btn.setObjectName("calcAction")
+        save_btn.setFixedHeight(24)
+        save_btn.setToolTip("Save the computed bulk results as Excel")
+        save_btn.clicked.connect(self._save_bulk)
+        batch_row.addWidget(save_btn)
+        batch_row.addStretch()
+        box2_l.addLayout(batch_row)
+        self.bulk_status = QLabel("No bulk sheet loaded")
+        self.bulk_status.setObjectName("calcFieldCaption")
+        self.bulk_status.setWordWrap(True)
+        box2_l.addWidget(self.bulk_status)
+
+        self.bulk_table = QTableWidget(0, 7)
+        self.bulk_table.setObjectName("areaBatch")
+        self.bulk_table.setHorizontalHeaderLabels(
+            ["#", "Easting", "Northing", "Level", "Mesh Lv", "Level diff", "Status"]
+        )
+        self.bulk_table.verticalHeader().setVisible(False)
+        self.bulk_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.bulk_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.bulk_table.setWordWrap(False)
+        self.bulk_table.setMinimumHeight(280)
+        self.bulk_table.verticalHeader().setDefaultSectionSize(22)
+        self.bulk_table.horizontalHeader().setStretchLastSection(True)
+        self.bulk_table.horizontalHeader().setMinimumSectionSize(36)
+        for col, width in enumerate([36, 100, 100, 80, 80, 90, 120]):
+            self.bulk_table.setColumnWidth(col, width)
+        box2_l.addWidget(self.bulk_table)
+        root.addWidget(box2)
+
+        root.addStretch()
+        close_row = QHBoxLayout()
+        close_row.addStretch()
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        close_row.addWidget(close_btn)
+        root.addLayout(close_row)
+
+    def _section_frame(self, number, title):
+        frame = QFrame()
+        frame.setObjectName("calcSection")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(8, 6, 8, 8)
+        layout.setSpacing(4)
+        head = QLabel(f"{number}  {title}")
+        head.setObjectName("calcSectionTitle")
+        layout.addWidget(head)
+        return frame, layout
+
+    def _require_mesh(self):
+        if not self._mesh or not self._mesh.get("triangles"):
+            raise ValueError("Import a design Excel first")
+
+    def load_design(self, path, *, seed_inputs=True):
+        """Load a design Excel and build the mesh. Used by Import and tests."""
+        import area_mesh as am
+
+        mesh = am.load_design_mesh(path)
+        self._mesh = mesh
+        meta = mesh["meta"]
+        self.status.setText(
+            f"Loaded {meta['count']} design pts  ·  {meta['triangles']} triangles"
+        )
+        if seed_inputs and mesh["points"]:
+            east = sum(p[0] for p in mesh["points"]) / len(mesh["points"])
+            north = sum(p[1] for p in mesh["points"]) / len(mesh["points"])
+            self.e_in.setValue(east)
+            self.n_in.setValue(north)
+            try:
+                mesh_lv = am.interpolate_mesh_level(mesh, east, north)
+                if mesh_lv is not None:
+                    self.lv_in.setValue(mesh_lv)
+            except Exception:
+                pass
+        return mesh
+
+    def _import_design(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Area design mesh",
+            "",
+            "Excel workbooks (*.xlsx *.xlsm *.xls);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            self.load_design(path, seed_inputs=True)
+        except Exception as exc:
+            self.status.setText(f"Import failed: {exc}")
+            QMessageBox.warning(self, "Area", f"Import failed:\n{exc}")
+
+    def calculate_query(self):
+        """Compute the manual query. Used by Calculate and by tests."""
+        import area_mesh as am
+
+        self._require_mesh()
+        result = am.query_point(
+            self._mesh,
+            self.e_in.value(),
+            self.n_in.value(),
+            self.lv_in.value(),
+        )
+        self.result1.setText(am.format_query_result(result))
+        self.result1.show()
+        return result
+
+    def _calc_query(self):
+        try:
+            self.calculate_query()
+        except ValueError as exc:
+            self.result1.setText(f"Input error: {exc}")
+            self.result1.show()
+
+    def load_bulk(self, path):
+        """Load a bulk query workbook. Used by Import bulk and by tests."""
+        import area_mesh as am
+
+        rows = am.parse_bulk_points(path)
+        self._bulk_rows = rows
+        self._bulk_results = None
+        self._bulk_source_path = str(path)
+        self.bulk_table.setRowCount(0)
+        self.bulk_status.setText(
+            f"Bulk loaded · {len(rows)} data rows · results empty until Compute"
+        )
+        return rows
+
+    def _import_bulk(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Area bulk points",
+            "",
+            "Excel workbooks (*.xlsx *.xlsm *.xls);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            self.load_bulk(path)
+        except Exception as exc:
+            self.bulk_status.setText(f"Bulk import failed: {exc}")
+            QMessageBox.warning(self, "Area", f"Bulk import failed:\n{exc}")
+
+    def _show_bulk_table(self, lines):
+        keys = (
+            "point",
+            "easting",
+            "northing",
+            "level",
+            "mesh_level",
+            "level_diff",
+            "status",
+        )
+        self.bulk_table.setRowCount(len(lines))
+        for row, line in enumerate(lines):
+            for col, key in enumerate(keys):
+                item = QTableWidgetItem(line.get(key, ""))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.bulk_table.setItem(row, col, item)
+
+    def compute_bulk(self):
+        """Compute every bulk row against the loaded mesh."""
+        import area_mesh as am
+
+        self._require_mesh()
+        if not self._bulk_rows:
+            raise ValueError("Import a bulk Excel first")
+        results = am.compute_bulk(self._mesh, self._bulk_rows)
+        self._bulk_results = results
+        self._show_bulk_table(am.bulk_table_lines(results))
+        inside = sum(1 for row in results if row.get("inside"))
+        outside = sum(
+            1
+            for row in results
+            if row.get("status") == am.OUTSIDE_MESH
+        )
+        errors = len(results) - inside - outside
+        self.bulk_status.setText(
+            f"Computed · {len(results)} points  ·  "
+            f"inside {inside}  ·  outside {outside}  ·  errors {errors}"
+        )
+        return results
+
+    def _compute_bulk(self):
+        try:
+            self.compute_bulk()
+        except ValueError as exc:
+            self.bulk_status.setText(str(exc))
+            QMessageBox.warning(self, "Area", str(exc))
+        except Exception as exc:
+            self.bulk_status.setText(f"Compute failed: {exc}")
+            QMessageBox.warning(self, "Area", f"Compute failed:\n{exc}")
+
+    def save_bulk(self, path):
+        """Save computed bulk results. Used by Save and by tests."""
+        import area_mesh as am
+
+        if not self._bulk_results:
+            self.compute_bulk()
+        if not self._bulk_results:
+            raise ValueError("Compute the bulk sheet first")
+        return am.save_bulk_workbook(self._bulk_results, path)
+
+    def _save_bulk(self):
+        if not self._bulk_rows:
+            QMessageBox.warning(
+                self,
+                "Area",
+                "Import a bulk sheet first, then Save.",
+            )
+            return
+        if not self._bulk_results:
+            self._compute_bulk()
+            if not self._bulk_results:
+                return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Area bulk results",
+            "Area_bulk_out.xlsx",
+            "Excel workbooks (*.xlsx);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            saved = self.save_bulk(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Area", f"Save failed:\n{exc}")
+            return
+        self.bulk_status.setText(f"Saved bulk results → {saved}")
+
+
 class FreeStationDialog(FramelessCalcDialog):
     """
     Free Station (resection) — mirrors the Free_Station_FAI.xls sheet math.
@@ -7559,7 +7911,7 @@ class BridgeCalcDialog(FramelessCalcDialog):
 # Calculations submenu (third level under Mini programs)
 # ---------------------------------------------------------------------------
 class OperationsSubMenu(PopupPanel):
-    """Third-level menu: Level / Slope / Free station / Alignment(1)/(2)/(3) / Bridge."""
+    """Third-level menu: Level / Slope / Free station / Alignment(1)/(2)/(3) / Area / Bridge."""
 
     def __init__(self, config_manager=None):
         super().__init__()
@@ -7570,6 +7922,7 @@ class OperationsSubMenu(PopupPanel):
         self._alignment_dialog = None
         self._alignment2_dialog = None
         self._alignment3_dialog = None
+        self._area_dialog = None
         self._bridge_dialog = None
         self.build_ui()
 
@@ -7625,6 +7978,12 @@ class OperationsSubMenu(PopupPanel):
         btn_alignment3.setStyleSheet(menu_button_style("#2f6284"))
         btn_alignment3.clicked.connect(self.open_alignment3)
         layout.addWidget(btn_alignment3)
+
+        # Directly under Alignment(3). Triangle mesh level difference.
+        btn_area = QPushButton("Area")
+        btn_area.setStyleSheet(menu_button_style("#2a6a78"))
+        btn_area.clicked.connect(self.open_area)
+        layout.addWidget(btn_area)
 
         # Steel-blue tile; dialog chrome is the shared gilt frame.
         btn_bridge = QPushButton("Bridge")
@@ -7704,6 +8063,15 @@ class OperationsSubMenu(PopupPanel):
         self._alignment3_dialog.activateWindow()
         QTimer.singleShot(200, self._release_suppress)
 
+    def open_area(self):
+        self._suppress_hide = True
+        if self._area_dialog is None:
+            self._area_dialog = AreaCalcDialog(None)
+        self._area_dialog.show()
+        self._area_dialog.raise_()
+        self._area_dialog.activateWindow()
+        QTimer.singleShot(200, self._release_suppress)
+
     def open_bridge(self):
         self._suppress_hide = True
         if self._bridge_dialog is None:
@@ -7729,6 +8097,7 @@ class OperationsSubMenu(PopupPanel):
                 AlignmentCalcDialog,
                 Alignment2CalcDialog,
                 Alignment3CalcDialog,
+                AreaCalcDialog,
                 BridgeCalcDialog,
             ),
         ):
@@ -7744,6 +8113,8 @@ class OperationsSubMenu(PopupPanel):
         if self._alignment2_dialog is not None and self._alignment2_dialog.isVisible():
             return
         if self._alignment3_dialog is not None and self._alignment3_dialog.isVisible():
+            return
+        if self._area_dialog is not None and self._area_dialog.isVisible():
             return
         if self._bridge_dialog is not None and self._bridge_dialog.isVisible():
             return
